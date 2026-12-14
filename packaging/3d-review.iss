@@ -19,10 +19,10 @@
 #ifndef MyAppExe
   #define MyAppExe "3d-review.exe"
 #endif
-; The release file's stem — product.json's exeName, so the installer is named
-; <exeName>-<version>.exe, the same scheme as the macOS .dmg.
-#ifndef MyAppFileStem
-  #define MyAppFileStem "3d-review"
+; The installer's name without ".exe": product.json's update.asset, the one name
+; every release carries, which installed copies update themselves from.
+#ifndef MyOutputBase
+  #define MyOutputBase "3d-review-setup-windows-x64"
 #endif
 #ifndef MyAppProgId
   #define MyAppProgId "3DReview.fbx"
@@ -71,7 +71,7 @@ DisableProgramGroupPage=yes
 ; on it. An earlier all-users install stops Setup with a message (InitializeSetup).
 PrivilegesRequired=lowest
 OutputDir=..\dist
-OutputBaseFilename={#MyAppFileStem}-{#MyAppVersion}
+OutputBaseFilename={#MyOutputBase}
 SetupIconFile=..\assets\icons\application-logo.ico
 UninstallDisplayIcon={app}\{#MyAppExe}
 UninstallDisplayName={#MyAppName}

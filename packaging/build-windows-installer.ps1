@@ -23,13 +23,14 @@
          the review3d-update updater
       7. Verifies the committed shader bytecode matches the shader beside it.
       8. Checks the built exe is there, locates ISCC.exe (Inno Setup 6) and
-         compiles packaging\3d-review.iss, passing product metadata as /D defines.
-      9. Copies the installer to the name every release carries for the updater
-         (product.json's update.asset) and writes its SHA-256 beside it.
+         compiles packaging\3d-review.iss, passing product metadata as /D defines,
+         under the name every release carries for the updater (product.json's
+         update.asset).
+      9. Writes the installer's SHA-256 beside it.
 
-    Output: dist\<exeName>-<version>.exe (e.g. dist\3d-review-0.5.1.exe), the same
-    naming as the macOS .dmg, and dist\<update.asset> with its .sha256. Upload all
-    three to the GitHub release: installed copies update themselves from the last two.
+    Output: dist\<update.asset> (dist\3d-review-setup-windows-x64.exe) and its
+    .sha256. Upload both to the GitHub release: installed copies update themselves
+    from them. The version is in the release's tag, not the file's name.
 
     It edits no tracked files: everything it writes goes to target\ and dist\.
 
@@ -81,6 +82,11 @@ $releaseAsset = $meta.update.asset
 if ([string]::IsNullOrWhiteSpace($releaseAsset)) {
     throw "product.json is missing update.asset (the installer's name in every release)."
 }
+# ISCC adds ".exe" to OutputBaseFilename itself.
+if (-not $releaseAsset.EndsWith('.exe')) {
+    throw "product.json's update.asset must end in .exe: $releaseAsset"
+}
+$outputBase = $releaseAsset.Substring(0, $releaseAsset.Length - 4)
 
 # --- 3. Regenerate the app icon -------------------------------------------------
 # The .ico is read from disk by both crates/app/build.rs (exe resource icon) and
@@ -206,7 +212,7 @@ Write-Host "==> Packaging installer for $appName $appVersion..." -ForegroundColo
     "/DMyAppVersion=$appVersion" `
     "/DMyAppPublisher=$appPublisher" `
     "/DMyAppExe=$appExe" `
-    "/DMyAppFileStem=$appFileStem" `
+    "/DMyOutputBase=$outputBase" `
     "/DMyAppProgId=$appProgId" `
     "/DMyAppTypeName=$appTypeName" `
     "/DMyAppUrl=$appUrl" `
@@ -217,19 +223,16 @@ Write-Host "==> Packaging installer for $appName $appVersion..." -ForegroundColo
     $issScript
 if ($LASTEXITCODE -ne 0) { throw "ISCC failed (exit $LASTEXITCODE)." }
 
-$installer = Join-Path $distDir "$appFileStem-$appVersion.exe"
+$installer = Join-Path $distDir $releaseAsset
 if (-not (Test-Path $installer)) { throw "ISCC reported success but $installer is missing." }
 
-# --- 9. The updater's copy, and its SHA-256 --------------------------------------
+# --- 9. Its SHA-256 ---------------------------------------------------------------
 # Installed copies update themselves from the latest GitHub release (review3d-update):
 # they download <update.asset> from it by that fixed name, and check it against
 # <update.asset>.sha256 (sha256sum's format: "<hex>  <name>").
-Write-Host "==> Writing $releaseAsset and its .sha256..." -ForegroundColor Cyan
-$asset = Join-Path $distDir $releaseAsset
-Copy-Item -LiteralPath $installer -Destination $asset -Force
-$hash = (Get-FileHash -LiteralPath $asset -Algorithm SHA256).Hash.ToLowerInvariant()
-$sums = "$asset.sha256"
+Write-Host "==> Writing $releaseAsset.sha256..." -ForegroundColor Cyan
+$hash = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLowerInvariant()
+$sums = "$installer.sha256"
 [IO.File]::WriteAllText($sums, "$hash  $releaseAsset`n")
 
-Write-Host "==> Done: $installer" -ForegroundColor Green
-Write-Host "    For the GitHub release, also upload: $asset and $sums" -ForegroundColor Green
+Write-Host "==> Done. For the GitHub release, upload: $installer and $sums" -ForegroundColor Green

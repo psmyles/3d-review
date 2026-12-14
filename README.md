@@ -170,9 +170,9 @@ for you.
 the lighting maps. It needs a real GPU.
 
 - `packaging/build-windows-installer.ps1` builds the Windows installer, File
-  Explorer extension and updater included. Beside `dist/3d-review-<version>.exe`
-  it writes `dist/3d-review-setup-windows-x64.exe` and its `.sha256`: upload all
-  three to the GitHub release, and publish it only once they are up. Installed
+  Explorer extension and updater included, as
+  `dist/3d-review-setup-windows-x64.exe` with its `.sha256`: upload both to the
+  GitHub release, and publish it only once they are up. Installed
   copies update themselves from the latest release (`crates/update`, on
   [app-update](https://github.com/psmyles/app-update)); a pre-release is never
   offered.
