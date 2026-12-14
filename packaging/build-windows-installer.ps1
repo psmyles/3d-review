@@ -19,13 +19,17 @@
          are also include_bytes!'d, so they must be current before the build).
          The freshness gate keeps this a fast no-op unless a source HDR or the IBL
          precompute code changed; an actual re-bake needs a GPU.
-      6. cargo build --release -p review-app, and the review3d-cli console tool
+      6. cargo build --release -p review-app, and the review3d-cli console tool and
+         the review3d-update updater
       7. Verifies the committed shader bytecode matches the shader beside it.
       8. Checks the built exe is there, locates ISCC.exe (Inno Setup 6) and
          compiles packaging\3d-review.iss, passing product metadata as /D defines.
+      9. Copies the installer to the name every release carries for the updater
+         (product.json's update.asset) and writes its SHA-256 beside it.
 
     Output: dist\<exeName>-<version>.exe (e.g. dist\3d-review-0.5.1.exe), the same
-    naming as the macOS .dmg.
+    naming as the macOS .dmg, and dist\<update.asset> with its .sha256. Upload all
+    three to the GitHub release: installed copies update themselves from the last two.
 
     It edits no tracked files: everything it writes goes to target\ and dist\.
 
@@ -71,6 +75,12 @@ $shellDll = $meta.shellExtension.dllName
 $thumbnailGuid = $meta.shellExtension.thumbnailClsid.Trim('{', '}')
 $previewGuid = $meta.shellExtension.previewClsid.Trim('{', '}')
 $previewAppGuid = $meta.shellExtension.previewAppId.Trim('{', '}')
+# The installer every release carries for the updater (crates\update reads the same
+# field): installed copies download it by this name from the latest release.
+$releaseAsset = $meta.update.asset
+if ([string]::IsNullOrWhiteSpace($releaseAsset)) {
+    throw "product.json is missing update.asset (the installer's name in every release)."
+}
 
 # --- 3. Regenerate the app icon -------------------------------------------------
 # The .ico is read from disk by both crates/app/build.rs (exe resource icon) and
@@ -118,6 +128,9 @@ if (-not $SkipBuild) {
         # but unwinding on panic, since it runs inside processes Explorer owns.
         & cargo build --profile release-shell -p review-shell-windows
         if ($LASTEXITCODE -ne 0) { throw "cargo build of review-shell-windows failed (exit $LASTEXITCODE)." }
+        # The updater (crates\update), installed beside the viewer as review3d-update.exe.
+        & cargo build --release -p review-update
+        if ($LASTEXITCODE -ne 0) { throw "cargo build of review3d-update failed (exit $LASTEXITCODE)." }
     }
     finally {
         Pop-Location
@@ -165,6 +178,10 @@ $shellPath = Join-Path $repoRoot 'target\release-shell\review_shell.dll'
 if (-not (Test-Path $shellPath)) {
     throw "review_shell.dll not found at $shellPath. Run without -SkipBuild, or build first."
 }
+$updaterPath = Join-Path $repoRoot 'target\release\review3d-update.exe'
+if (-not (Test-Path $updaterPath)) {
+    throw "review3d-update.exe not found at $updaterPath. Run without -SkipBuild, or build first."
+}
 
 # ISCC (Inno Setup 6) reads packaging\3d-review.iss and takes the product metadata
 # above as /D defines.
@@ -201,4 +218,18 @@ Write-Host "==> Packaging installer for $appName $appVersion..." -ForegroundColo
 if ($LASTEXITCODE -ne 0) { throw "ISCC failed (exit $LASTEXITCODE)." }
 
 $installer = Join-Path $distDir "$appFileStem-$appVersion.exe"
+if (-not (Test-Path $installer)) { throw "ISCC reported success but $installer is missing." }
+
+# --- 9. The updater's copy, and its SHA-256 --------------------------------------
+# Installed copies update themselves from the latest GitHub release (review3d-update):
+# they download <update.asset> from it by that fixed name, and check it against
+# <update.asset>.sha256 (sha256sum's format: "<hex>  <name>").
+Write-Host "==> Writing $releaseAsset and its .sha256..." -ForegroundColor Cyan
+$asset = Join-Path $distDir $releaseAsset
+Copy-Item -LiteralPath $installer -Destination $asset -Force
+$hash = (Get-FileHash -LiteralPath $asset -Algorithm SHA256).Hash.ToLowerInvariant()
+$sums = "$asset.sha256"
+[IO.File]::WriteAllText($sums, "$hash  $releaseAsset`n")
+
 Write-Host "==> Done: $installer" -ForegroundColor Green
+Write-Host "    For the GitHub release, also upload: $asset and $sums" -ForegroundColor Green

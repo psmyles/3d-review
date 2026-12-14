@@ -114,6 +114,10 @@ Source: "..\target\release\{#MyAppExe}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\target\release\review3d-cli.exe"; DestDir: "{app}"; Flags: ignoreversion
 ; `review3d-cli render`'s engine, which review3d-cli looks for beside itself.
 Source: "..\target\release\review-snapshot.exe"; DestDir: "{app}"; DestName: "review3d-render.exe"; Flags: ignoreversion
+; The updater (crates\update, on app-update): the viewer starts it at launch, and
+; it installs newer GitHub releases in the background by running this Setup
+; silently, after renaming every installed file to .old so none is in use.
+Source: "..\target\release\review3d-update.exe"; DestDir: "{app}"; Flags: ignoreversion
 ; The manual's images are the one exception (invariant 12): embedding
 ; screenshots would put megabytes in a binary whose startup time is a feature.
 ; An install without them still shows every page — each image renders as its
@@ -123,7 +127,8 @@ Source: "..\docs\book\src\en\images\*"; DestDir: "{app}\docs\en\images"; Flags: 
 ; (thumbnails) and into a prevhost.exe of its own (the preview pane). Built with
 ; the release-shell profile, which unwinds on panic rather than aborting a process
 ; Explorer owns. A surrogate holding the old copy is closed by Setup's Restart
-; Manager pass on an upgrade; Explorer starts a new one on demand.
+; Manager pass on an upgrade; Explorer starts a new one on demand. (An update by
+; review3d-update meets none of this: it renames every installed file first.)
 Source: "..\target\release-shell\review_shell.dll"; DestDir: "{app}"; DestName: "{#MyShellDll}"; \
   Flags: ignoreversion; Tasks: shellext
 ; --- license notices ---------------------------------------------------------
@@ -146,6 +151,19 @@ Source: "..\licenses\*.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
 ; would linger beside review3d-cli.exe.
 Type: files; Name: "{app}\review-cli.exe"
 Type: files; Name: "{app}\3d-review-cli.exe"
+
+[UninstallDelete]
+; What the viewer and its updater write beside the viewer, which Setup didn't
+; install: this computer's settings (system.toml), the updater's log, state,
+; journal and lock, and the previous version's files an update renamed to .old
+; (or copied to .bak) that were still in use when it finished.
+Type: files; Name: "{app}\system.toml"
+Type: files; Name: "{app}\update.log"
+Type: files; Name: "{app}\update-state.txt"
+Type: files; Name: "{app}\update-journal.txt"
+Type: files; Name: "{app}\update.lock"
+Type: files; Name: "{app}\*.old"
+Type: files; Name: "{app}\*.bak"
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExe}"
