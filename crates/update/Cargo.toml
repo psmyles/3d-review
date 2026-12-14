@@ -1,0 +1,27 @@
+[package]
+name = "review-update"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "review3d-update: 3D Review's silent background updates from its GitHub releases"
+publish = false
+
+# `review3d-update.exe`, installed beside the viewer: app-update's updater with
+# 3D Review's identity (`APP`, from product.json). The viewer starts it when it
+# launches (`review_update::at_launch`); `review3d-update` in a terminal, or Asset
+# Check, runs it at once. A console program: the viewer starts it without a window.
+# Named like `review3d-cli`, since PowerShell reads a leading `3d` as a number;
+# build.rs holds the name to product.json's `update.updater`.
+[[bin]]
+name = "review3d-update"
+path = "src/main.rs"
+
+[dependencies]
+app-update.workspace = true
+
+[build-dependencies]
+# build.rs reads ../../product.json, the one place the product's metadata is set.
+serde_json.workspace = true
+
+[lints]
+workspace = true

@@ -18,6 +18,7 @@ members = [
     "crates/shell-windows",
     "crates/snapshot",
     "crates/ui",
+    "crates/update",
     "xtask",
 ]
 # `vendor/sokol-rust` is a pinned upstream copy (`docs/ARCHITECTURE.md`, Platform
@@ -55,6 +56,11 @@ anyhow = "1"
 # against unreleased changes, patch it to a checkout beside this one for a single
 # command, with `--config` (`docs/cli.md`).
 asset-rules = { git = "https://github.com/psmyles/asset-rules", tag = "v0.2.1" }
+# Silent background updates from the GitHub releases (Windows), shared with Fire
+# and Launcher: `review3d-update.exe` beside the viewer is its updater
+# (`crates/update`). By tag, never by branch; patch it for a single command like
+# asset-rules.
+app-update = { git = "https://github.com/psmyles/app-update", tag = "v0.1.0" }
 bytemuck = { version = "1", features = ["derive"] }
 cc = "1"
 # The local wall clock behind the log's timestamps and its day-named files
@@ -151,6 +157,8 @@ review-log = { path = "crates/log" }
 # macros panic when no client is running, so every crate that instruments itself
 # needs the same `Client::running()` guard around them.
 review-prof = { path = "crates/prof" }
+# The updater, `review3d-update.exe`, and the call the viewer starts it with.
+review-update = { path = "crates/update" }
 # The shared texture decoder (fire-decode plan, FD1; its step 4 is this repo's adoption), from its
 # own repository: every source format, PSD through its psd_sdk bridge and HEIC / HEIF / AVIF
 # through libheif, the two sanctioned FFI sites outside this workspace (invariant 9). A release

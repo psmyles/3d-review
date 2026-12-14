@@ -400,7 +400,8 @@ fn debug_menu(ui: &mut egui::Ui, state: &mut UiState, output: &mut UiOutput) {
     }
 }
 
-/// Help: about, the manual, updates, and the two project links.
+/// Help: about, the manual, updates (where the viewer doesn't update itself), and
+/// the two project links.
 fn help_menu(ui: &mut egui::Ui, state: &mut UiState, output: &mut UiOutput) {
     if ui.button(keys::ui_toolbar::MENU_ABOUT).clicked() {
         state.about.open = true;
@@ -409,9 +410,13 @@ fn help_menu(ui: &mut egui::Ui, state: &mut UiState, output: &mut UiOutput) {
         state.help.open_contents();
     }
     ui.separator();
-    if ui
-        .button(keys::ui_toolbar::MENU_CHECK_FOR_UPDATES)
-        .clicked()
+    // On Windows the viewer updates itself in the background (`review-update`), so
+    // asking by hand has nothing to add; elsewhere it's still the way to hear of a
+    // new release.
+    if !cfg!(windows)
+        && ui
+            .button(keys::ui_toolbar::MENU_CHECK_FOR_UPDATES)
+            .clicked()
     {
         output.menu = Some(MenuIntent::CheckForUpdates);
     }

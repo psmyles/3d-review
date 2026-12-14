@@ -59,11 +59,11 @@ workspace, and has four parts.
 - **About** shows which version of the viewer this is, which graphics system
   it is drawing with, and a link to the project's page on GitHub.
 - **Documentation** opens this manual.
-- **Check for Updates** asks GitHub whether a newer version has been released.
-  If there is one, the releases page opens in your web browser so you can
-  download it; if not, a note says you already have the latest version. It
-  needs an internet connection, and it is the only time the viewer goes online.
-  It never checks by itself.
+- **Check for Updates** (macOS) asks GitHub whether a newer version has been
+  released. If there is one, the releases page opens in your web browser so you
+  can download it; if not, a note says you already have the latest version. It
+  needs an internet connection. On Windows the menu has no such item: 3D Review
+  [updates itself](platforms.md).
 - **Report an Issue** opens a new issue on the project's GitHub page in your
   web browser, where you can describe a problem or ask for something.
 - **Credits** opens the list of the people and projects the viewer is built

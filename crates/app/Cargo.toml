@@ -79,6 +79,11 @@ path = "../audit"
 workspace = true
 
 
+# Starts `review3d-update.exe` in the background at launch (Windows, installed copies).
+[dependencies.review-update]
+workspace = true
+
+
 [dependencies.review-render]
 path = "../render"
 

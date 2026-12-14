@@ -18,5 +18,9 @@
     "thumbnailClsid": "{2B5CBA72-DC44-464E-AEFD-DEBD0A3F8066}",
     "previewClsid": "{D0953A88-C253-4DD5-B547-AD9B2E5471CA}",
     "previewAppId": "{9D74B0F7-5CA1-4539-B0A1-AE72A382E283}"
+  },
+  "update": {
+    "asset": "3d-review-setup-windows-x64.exe",
+    "updater": "review3d-update.exe"
   }
 }

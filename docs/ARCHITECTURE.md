@@ -86,7 +86,7 @@ One `impl App` block per concern, one file each:
 | `window_state.rs` | Window position/size restore (saved on exit, never in a gate run), the startup window's first show, monitor validation, refresh-rate query |
 | `settings.rs` | The per-user `settings.cfg`: the locale, **Remember settings** and the option values it keeps, the recent-files list. A read error other than "not found" skips the next save rather than overwriting lines the viewer does not own |
 | `recent.rs` | File > Open Recent |
-| `update.rs` | Help > Check for Updates, over the OS `curl` on a worker |
+| `update.rs` | Help > Check for Updates, over the OS `curl` on a worker (not on Windows, which updates itself: `review-update`) |
 | `logging.rs` | The log from `app`'s side: where the day's file lives, the session header, the handover into the Log window |
 | `docs_dir.rs` | Where the manual's images live on this install |
 | `undo.rs` | The unified undo/redo snapshot stack |
@@ -1243,6 +1243,23 @@ Its rules files are ordinary audit profiles, so the viewer's editor writes them.
 Its messages are `cli.ftl`, and the localization gate scans it with print macros
 and `console::say` / `console::warn` as text sinks: the terminal is its screen.
 `#![forbid(unsafe_code)]`.
+
+### `update` — `review-update`
+
+The updater shipped beside the viewer as `review3d-update` (the package keeps a
+`review-` name for the same reason as `review-cli`): the external `app-update`
+crate, by git tag, shared with Fire and Launcher, with 3D Review's identity from
+`product.json` (`update.asset`, the installer every release carries with a
+`.sha256` beside it, and `update.updater`, which build.rs holds to the `[[bin]]`
+name). `app`'s `main` calls `review_update::at_launch()` (not in a gate run): on
+an installed Windows copy it writes `system.toml` beside the viewer if it isn't
+there and starts `review3d-update --background`, which waits 30 s, checks the
+latest release at most once a day, and installs a newer one under the running
+viewer by renaming its files to `.old` first, undoing any failure. Nothing on a
+dev build or off Windows; `system.toml`'s `[update] enabled = false` turns it off
+on one computer. Help > Check for Updates (`app`'s `update.rs`) is hidden on
+Windows, where it has nothing to add. Its text is English, as app-update's: a log
+line and a terminal's, not the viewer's chrome.
 
 ### Vendored trees
 

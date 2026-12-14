@@ -152,6 +152,14 @@ fn main() -> anyhow::Result<()> {
         client
     });
 
+    // The updater (app-update, through `review-update`): off this thread, and it
+    // waits before doing anything itself, so it never competes with the first
+    // frame. Nothing on a dev build, off Windows, or where `system.toml` beside the
+    // viewer turns updates off. A gate run measures the viewer alone.
+    if gate_out.is_none() {
+        review_update::at_launch();
+    }
+
     let event_loop = EventLoop::<UserEvent>::with_user_event()
         .build()
         .context("failed to create winit event loop")?;

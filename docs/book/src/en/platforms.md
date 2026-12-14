@@ -14,6 +14,14 @@ differ:
   using `open`, or dropping a file on the Dock icon all open it.
 - **How it is installed.** Windows gets an installer that also teaches the
   system that `.fbx` files belong to 3D Review. macOS gets a signed `.dmg`.
+- **Updates.** On Windows 3D Review updates itself. Half a minute after it
+  starts, at most once a day, it asks GitHub for the latest release and, when
+  there is a newer one, installs it in the background while you keep working.
+  Nothing is closed and nothing is asked: the next time you open 3D Review it is
+  the new version. `update.log`, in the folder 3D Review is installed in, says
+  what happened. To turn updates off on one computer, set `enabled = false`
+  under `[update]` in `system.toml` in that same folder. On macOS, Help > Check
+  for Updates tells you when a new version is out.
 - **File browser pictures.** File Explorer on Windows and Finder on macOS show
   `.fbx` [thumbnails and a live preview](explorer.md). On a Mac the preview is
   Quick Look's, and neither shows textures that sit beside the model.
