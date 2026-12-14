@@ -64,9 +64,12 @@ AppSupportURL={#MyAppUrl}
 DefaultDirName={autopf}\{#MyAppName}
 DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
-; Let the user pick all-users (admin) vs just-me (no elevation) at install time.
+; Per-user only (no elevation), like Fire and Launcher. 3D Review updates itself by
+; running this Setup silently from its own folder (app-update): an all-users install
+; would need an administrator for every update, and the "only for me or all users?"
+; question can't be answered from the command line, so a silent update could hang
+; on it. An earlier all-users install stops Setup with a message (InitializeSetup).
 PrivilegesRequired=lowest
-PrivilegesRequiredOverridesAllowed=dialog
 OutputDir=..\dist
 OutputBaseFilename={#MyAppFileStem}-{#MyAppVersion}
 SetupIconFile=..\assets\icons\application-logo.ico
@@ -151,9 +154,8 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExe}"; Tasks: deskto
 
 [Registry]
 ; Register a ProgID and add it to the .fbx Open-With list instead of hijacking
-; the user's existing default handler. HKA resolves to HKLM (all-users) or HKCU
-; (just-me) to match the chosen install scope. uninsdeletekey removes these on
-; uninstall.
+; the user's existing default handler. HKA resolves to HKCU, the install being
+; per-user. uninsdeletekey removes these on uninstall.
 Root: HKA; Subkey: "Software\Classes\{#MyAppProgId}"; ValueType: string; ValueName: ""; \
   ValueData: "{#MyAppTypeName}"; Flags: uninsdeletekey; Tasks: associate
 Root: HKA; Subkey: "Software\Classes\{#MyAppProgId}\DefaultIcon"; ValueType: string; ValueName: ""; \
@@ -207,13 +209,27 @@ Filename: "{app}\{#MyAppExe}"; Description: "Launch {#MyAppName}"; \
   Flags: nowait postinstall skipifsilent
 
 [Code]
+// An all-users install from before 3D Review became per-user only. A per-user
+// Setup can't see it (it looks under HKCU), so it would install a second copy
+// beside it, and Windows would have two 3D Reviews registered. Stop instead, and
+// say how to move to a per-user install.
+function InitializeSetup(): Boolean;
+var
+  Key: string;
+begin
+  Key := 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{B6F4B0E9-2E1B-4C3A-9D2F-3D5E7A1C0F42}_is1';
+  Result := not (RegKeyExists(HKLM64, Key) or RegKeyExists(HKLM32, Key));
+  if not Result then
+    SuppressibleMsgBox('3D Review is installed for all users on this computer. It now installs ' +
+      'for one user at a time, and updates itself. Uninstall the all-users copy first ' +
+      '(Settings > Apps, as an administrator), then run this Setup again.',
+      mbError, MB_OK, IDOK);
+end;
+
 // The PATH entry behind the "addtopath" task, so `review3d-cli` runs from any
-// terminal. Only the per-user PATH is touched, whichever install scope was
-// chosen: an all-users install would need the machine variable, and appending to
-// that from a setup that may be running unelevated is not safe. Launcher and other
-// tools need none of it - they find review3d-cli.exe beside the viewer through the
-// Uninstall key. The entry is removed on uninstall. (The same code as Bite's
-// installer.)
+// terminal. Only the per-user PATH is touched. Launcher and other tools need none
+// of it - they find review3d-cli.exe beside the viewer through the Uninstall key.
+// The entry is removed on uninstall. (The same code as Bite's installer.)
 
 const
   EnvironmentKey = 'Environment';
