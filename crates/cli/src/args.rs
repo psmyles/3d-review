@@ -48,6 +48,7 @@ pub(crate) enum Parsed {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CommandName {
     Optimize,
+    /// `check`: the audit, against an engine's built-in rules or Asset Check's.
     Audit,
     Info,
     Rules,
@@ -68,7 +69,7 @@ impl CommandName {
     pub(crate) fn word(self) -> &'static str {
         match self {
             CommandName::Optimize => "optimize",
-            CommandName::Audit => "audit",
+            CommandName::Audit => "check",
             CommandName::Info => "info",
             CommandName::Rules => "rules",
             CommandName::Render => "render",
@@ -1439,7 +1440,7 @@ mod tests {
 
     #[test]
     fn values_may_follow_an_equals_sign_and_the_last_one_wins() {
-        let parsed = run("audit a.fbx --profile=unreal --fail-on=info --fail-on warning");
+        let parsed = run("check a.fbx --profile=unreal --fail-on=info --fail-on warning");
         let Command::Audit(args) = parsed.command else {
             panic!("not audit");
         };
@@ -1453,7 +1454,7 @@ mod tests {
     #[test]
     fn an_empty_value_is_the_option_left_out() {
         let parsed = parse(
-            ["audit", "a.fbx", "--profile", "", "--report", ""]
+            ["check", "a.fbx", "--profile", "", "--report", ""]
                 .into_iter()
                 .map(OsString::from),
         );
@@ -1473,7 +1474,7 @@ mod tests {
 
     #[test]
     fn a_profile_that_is_not_a_builtin_is_a_file() {
-        let Command::Audit(args) = run("audit a.fbx --profile team.json").command else {
+        let Command::Audit(args) = run("check a.fbx --profile team.json").command else {
             panic!("not audit");
         };
         assert_eq!(
@@ -1484,7 +1485,7 @@ mod tests {
 
     #[test]
     fn rules_pick_the_profile_and_a_warning_fails_the_run() {
-        let parsed = run("audit --staged --rules rules/rules.json --results r.json");
+        let parsed = run("check --staged --rules rules/rules.json --results r.json");
         assert!(parsed.common.inputs.is_empty());
         let Command::Audit(args) = parsed.command else {
             panic!("not audit");
@@ -1494,7 +1495,7 @@ mod tests {
         assert_eq!(args.results, Some(PathBuf::from("r.json")));
         assert!(args.staged);
         // An explicit --fail-on still wins.
-        let Command::Audit(args) = run("audit a.fbx --rules r.json --fail-on error").command else {
+        let Command::Audit(args) = run("check a.fbx --rules r.json --fail-on error").command else {
             panic!("not audit");
         };
         assert_eq!(args.fail_on, FailOn::At(Severity::Error));
@@ -1558,14 +1559,14 @@ mod tests {
             "optimize a.fbx --out o --reduce 0",
             "optimize a.fbx --out o --reduce 0.5 --packaging both",
             "optimize a.fbx --out o --reduce 0.5 --recurse=yes",
-            "audit a.fbx --out o",
-            "audit a.fbx --fail-on errors",
+            "check a.fbx --out o",
+            "check a.fbx --fail-on errors",
             "info a.fbx --profile unity",
             "--version extra",
-            "audit a.fbx --rules r.json --profile unity",
-            "audit --staged a.fbx",
-            "audit --staged --files-from list.txt",
-            "audit",
+            "check a.fbx --rules r.json --profile unity",
+            "check --staged a.fbx",
+            "check --staged --files-from list.txt",
+            "check",
             "info --staged",
             "info a.fbx --rules r.json",
             "optimize a.fbx --out o --lods 0.5 --results r.json",
@@ -1587,7 +1588,7 @@ mod tests {
     #[test]
     fn help_wins_and_names_its_command() {
         assert!(matches!(
-            parse_line("audit --bogus --help"),
+            parse_line("check --bogus --help"),
             Ok(Parsed::Help(Some(CommandName::Audit)))
         ));
         assert!(matches!(parse_line("--help"), Ok(Parsed::Help(None))));
@@ -1643,14 +1644,14 @@ mod tests {
             )
         };
         assert_eq!(
-            path("audit a.fbx --report r.json --fail-on sometimes"),
+            path("check a.fbx --report r.json --fail-on sometimes"),
             Some(PathBuf::from("r.json"))
         );
         assert_eq!(
-            path("audit --report=first.json --frobnicate --report=last.json"),
+            path("check --report=first.json --frobnicate --report=last.json"),
             Some(PathBuf::from("last.json"))
         );
-        assert_eq!(path("audit a.fbx --report --recurse"), None);
+        assert_eq!(path("check a.fbx --report --recurse"), None);
         assert_eq!(path("info a.fbx -- --report r.json"), None);
         assert_eq!(path("info a.fbx --reporting r.json"), None);
     }

@@ -1,112 +1,131 @@
-# 3D Review's rules catalog: every check review3d-cli runs, with its texts, settings and the
-# defaults of each engine's built-in set. Format: "The catalog file (format 1)" in
-# SandboxVR/exp-content-rules, docs/rule-editor-plan.md.
-#
-# Draft, generated from crates/audit (rule table, parameter specs, built-in defaults) and
-# crates/localization/locales/en/labels-audit.ftl. The code doesn't read it yet.
+# 3D Review's rules catalog: the category review3d-cli provides (Models) and every check it runs,
+# with its rule set, its one-line description (what Lookout shows for it), its texts, its settings
+# and the defaults of each engine's built-in set. The format is asset-rules' catalog format 2,
+# specified in Lookout's docs/CHECKERS.md (psmyles/lookout).
 
-catalog = 1
+catalog = 2
 tool = "review3d-cli"
-bases = ["unity", "unreal", "generic"]
 
-[[category]]
+[rules_format]
+version = 3
+since = "0.11.0"
+
+[viewer]
+name = "3D Review"
+program = "3d-review.exe"
+
+[[categories]]
+id = "models"
+name = "Models"
+formats = ["fbx", "gltf", "glb"]
+default_sets = ["unity", "unreal", "generic"]
+
+[[rule_sets]]
 id = "geometry"
 title = "Geometry"
 
-[[category]]
+[[rule_sets]]
 id = "transforms"
 title = "Transforms"
 
-[[category]]
+[[rule_sets]]
 id = "uv"
 title = "UVs"
 
-[[category]]
+[[rule_sets]]
 id = "skin"
 title = "Skin"
 
-[[category]]
+[[rule_sets]]
 id = "density"
 title = "Density"
 
-[[category]]
+[[rule_sets]]
 id = "naming"
 title = "Naming"
 
-[[category]]
+[[rule_sets]]
 id = "hierarchy"
 title = "Hierarchy"
 
-[[rule]]
+[[rules]]
 id = "geometry.degenerate_triangles"
-category = "geometry"
+category = "models"
+rule_set = "geometry"
 since = "0.9.0"
 title = "Degenerate triangles"
+description = "Triangles have no area: their corners sit on one point or on one line."
 what = "Triangles with no area: their corners sit on one point or on one line."
 why = "They draw nothing but still cost a GPU time, and they can break normals, tangents and lightmap baking."
 how = "Merge the collapsed corners, or delete the faces with your modelling program's mesh clean-up tool."
 
-[rule.default]
-enabled = true
+[rules.default]
+on = true
 severity = "warning"
 
-[rule.app]
+[rules.app]
 element = "triangle"
 marker = "dot"
 view = "issues"
 
-[[rule]]
+[[rules]]
 id = "geometry.non_manifold_edges"
-category = "geometry"
+category = "models"
+rule_set = "geometry"
 since = "0.9.0"
 title = "Non-manifold edges"
+description = "Edges are shared by more than two faces."
 what = "Edges shared by more than two faces, like a fin standing on a surface."
 why = "Smoothing, simplifying and baking all assume each edge has one face on each side. A non-manifold edge can shade wrongly and stops many tools working on the mesh."
 how = "Separate the extra face from the edge, or delete it."
 
-[rule.default]
-enabled = true
+[rules.default]
+on = true
 severity = "warning"
 
-[rule.app]
+[rules.app]
 element = "edge"
 marker = "edge"
 view = "issues"
 
-[[rule]]
+[[rules]]
 id = "geometry.isolated_vertices"
-category = "geometry"
+category = "models"
+rule_set = "geometry"
 since = "0.9.0"
 title = "Loose points"
+description = "Points aren't used by any face."
 what = "Points that no face uses."
 why = "They are invisible but still stored, and they make the bounding box and the pivot wrong."
 how = "Delete loose vertices with your modelling program's clean-up tool."
 
-[rule.default]
-enabled = true
+[rules.default]
+on = true
 severity = "info"
 
-[rule.app]
+[rules.app]
 element = "vertex"
 marker = "dot"
 view = "issues"
 
-[[rule]]
+[[rules]]
 id = "geometry.duplicate_vertices"
-category = "geometry"
+category = "models"
+rule_set = "geometry"
 since = "0.9.0"
 title = "Unwelded points"
+description = "Separate points in one part sit at the same place without being welded."
 what = "Separate points in one part that sit at the same place."
 why = "The surface looks joined but is not: it can split open when it bends, shade with a seam, and leak light in a lightmap."
 how = "Merge vertices by distance."
 
-[rule.default]
-enabled = true
+[rules.default]
+on = true
 severity = "warning"
-[rule.base.generic]
+[rules.default_sets.generic]
 severity = "info"
 
-[[rule.param]]
+[[rules.params]]
 key = "tolerance"
 kind = "number"
 unit = "m"
@@ -116,112 +135,122 @@ default = 1e-5
 label = "Tolerance"
 help = "How far a value may be from what the check expects before it counts."
 
-[rule.app]
+[rules.app]
 element = "vertex"
 marker = "dot"
 view = "issues"
 
-[[rule]]
+[[rules]]
 id = "geometry.ngons"
-category = "geometry"
+category = "models"
+rule_set = "geometry"
 since = "0.9.0"
 title = "N-gons"
+description = "Faces have more than four corners."
 what = "Faces with more than four corners."
 why = "Every engine triangulates them on import its own way, which can differ from how your modelling program showed them and bend shading or a bake."
 how = "Cut them into quads and triangles yourself, or triangulate the mesh before export."
 
-[rule.default]
-enabled = true
+[rules.default]
+on = true
 severity = "warning"
-[rule.base.unity]
+[rules.default_sets.unity]
 why = "Unity triangulates them on import its own way, which can differ from how your modelling program showed them and bend shading or a bake."
-[rule.base.unreal]
+[rules.default_sets.unreal]
 why = "Unreal triangulates them on import its own way, which can differ from how your modelling program showed them and bend shading or a bake."
-[rule.base.generic]
+[rules.default_sets.generic]
 severity = "info"
 
-[rule.app]
+[rules.app]
 element = "face"
 marker = "fill"
 view = "issues"
 
-[[rule]]
+[[rules]]
 id = "geometry.missing_normals"
-category = "geometry"
+category = "models"
+rule_set = "geometry"
 since = "0.9.0"
 title = "Missing normals"
+description = "Parts have no normals in the file."
 what = "Parts whose file carries no normals; the viewer worked them out."
 why = "The engine will calculate its own, so the shading you see in the game is not the shading you authored."
 how = "Turn on normals in your FBX export settings."
 
-[rule.default]
-enabled = true
+[rules.default]
+on = true
 severity = "info"
-[rule.base.unity]
+[rules.default_sets.unity]
 why = "Unity will calculate its own, so the shading you see in the game is not the shading you authored."
-[rule.base.unreal]
+[rules.default_sets.unreal]
 severity = "warning"
 why = "Unreal will calculate its own, so the shading you see in the game is not the shading you authored."
 
-[rule.app]
+[rules.app]
 element = "node"
 marker = "object"
 view = "issues"
 
-[[rule]]
+[[rules]]
 id = "geometry.missing_tangents"
-category = "geometry"
+category = "models"
+rule_set = "geometry"
 since = "0.9.0"
 title = "Missing tangents"
+description = "Parts have no tangents in the file."
 what = "Parts whose file carries no tangents."
 why = "A normal map is applied through the tangents. If the engine builds different ones from the baker, the normal map shows seams and wrong lighting."
 how = "Export tangents and binormals, using the same tangent space your baker used."
 
-[rule.default]
-enabled = true
+[rules.default]
+on = true
 severity = "info"
-[rule.base.generic]
-enabled = false
+[rules.default_sets.generic]
+on = false
 
-[rule.app]
+[rules.app]
 element = "node"
 marker = "object"
 view = "issues"
 
-[[rule]]
+[[rules]]
 id = "geometry.inverted_normals"
-category = "geometry"
+category = "models"
+rule_set = "geometry"
 since = "0.9.0"
 title = "Inside-out faces"
+description = "Faces are inside out: their normals point against their winding."
 what = "Faces whose normals point the opposite way to how they are wound."
 why = "The face is drawn from the wrong side: it disappears, or lights as if from behind."
 how = "Flip these faces, or conform the normals of the part."
 
-[rule.default]
-enabled = true
+[rules.default]
+on = true
 severity = "error"
-[rule.base.generic]
+[rules.default_sets.generic]
 severity = "warning"
 
-[rule.app]
+[rules.app]
 element = "face"
 marker = "fill"
 view = "issues"
 
-[[rule]]
+[[rules]]
 id = "geometry.hard_edges"
-category = "geometry"
+category = "models"
+rule_set = "geometry"
 since = "0.9.0"
 title = "Mostly hard edges"
+description = "Most of a part's edges are hard."
 what = "Parts where most edges are hard (the faces on each side shade separately)."
 why = "Every hard edge doubles the points along it on the GPU, so a part that is mostly hard edges is mostly duplicate points. Faceted shading is often a sign normals were lost."
 how = "Soften the edges that are not meant to be sharp, or set smoothing groups by angle."
 
-[rule.default]
-enabled = true
+[rules.default]
+on = true
 severity = "info"
 
-[[rule.param]]
+[[rules.params]]
 key = "max_ratio"
 kind = "number"
 min = 0.0
@@ -230,27 +259,29 @@ default = 0.5
 label = "Most hard edges"
 help = "The share of a part's edges that may be hard before it is reported."
 
-[rule.app]
+[rules.app]
 element = "edge"
 marker = "edge"
 view = "issues"
 
-[[rule]]
+[[rules]]
 id = "geometry.triangle_budget"
-category = "geometry"
+category = "models"
+rule_set = "geometry"
 since = "0.9.0"
 title = "Triangle budget"
+description = "A part, or the whole file, has more triangles than allowed."
 what = "Parts, or the whole file, with more triangles than the profile allows."
 why = "Triangles cost memory and draw time on every frame the asset is seen."
 how = "Reduce the mesh, or split detail into LODs. The Opt workspace can do both."
 
-[rule.default]
-enabled = true
+[rules.default]
+on = true
 severity = "warning"
-[rule.base.generic]
+[rules.default_sets.generic]
 severity = "info"
 
-[[rule.param]]
+[[rules.params]]
 key = "max_per_object"
 kind = "count"
 min = 1
@@ -259,7 +290,7 @@ default = 200000
 label = "Per part"
 help = "The most triangles one part may have."
 
-[[rule.param]]
+[[rules.params]]
 key = "max_total"
 kind = "count"
 min = 1
@@ -268,28 +299,30 @@ default = 2000000
 label = "Whole file"
 help = "The most triangles the whole file may have."
 
-[rule.app]
+[rules.app]
 element = "node"
 marker = "object"
 view = "triangle_density"
 see_also = "overdraw"
 
-[[rule]]
+[[rules]]
 id = "geometry.draw_call_budget"
-category = "geometry"
+category = "models"
+rule_set = "geometry"
 since = "0.9.0"
 title = "Draw calls"
+description = "The file needs more draw calls than allowed, one per part and material."
 what = "How many separate draws the file needs: one per part and material."
 why = "Each draw has a fixed cost on the CPU, whatever its size, so many small pieces are slower than a few big ones."
 how = "Merge parts that share a material, and share materials between parts."
 
-[rule.default]
-enabled = true
+[rules.default]
+on = true
 severity = "warning"
-[rule.base.generic]
+[rules.default_sets.generic]
 severity = "info"
 
-[[rule.param]]
+[[rules.params]]
 key = "max"
 kind = "count"
 min = 1
@@ -298,88 +331,96 @@ default = 32
 label = "Maximum"
 help = "The largest value that still passes."
 
-[rule.app]
+[rules.app]
 element = "scene"
 marker = "object"
 view = "issues"
 
-[[rule]]
+[[rules]]
 id = "transform.scale"
-category = "transforms"
+category = "models"
+rule_set = "transforms"
 since = "0.9.0"
 title = "Scaled objects"
+description = "Objects have a scale other than 1."
 what = "Objects whose scale is not 1."
 why = "Engines treat object scale differently, so the asset can arrive at the wrong size or carry the scale into everything attached to it."
 how = "Apply (freeze) the scale before export."
 
-[rule.default]
-enabled = true
+[rules.default]
+on = true
 severity = "info"
-[rule.base.unity]
+[rules.default_sets.unity]
 severity = "warning"
 why = "Unity carries the scale onto the imported object, so physics, effects and anything attached inherit it."
-[rule.base.unreal]
+[rules.default_sets.unreal]
 why = "Unreal bakes or carries the scale depending on import settings, so the same file can arrive at different sizes."
 
-[rule.app]
+[rules.app]
 element = "node"
 marker = "object"
 view = "issues"
 
-[[rule]]
+[[rules]]
 id = "transform.negative_scale"
-category = "transforms"
+category = "models"
+rule_set = "transforms"
 since = "0.9.0"
 title = "Mirrored objects"
+description = "Objects are mirrored by a negative scale."
 what = "Objects flipped by a negative scale. Only the object where the flip starts is listed."
 why = "A mirror turns the mesh inside out. Some engines correct it and some draw the faces from the wrong side."
 how = "Apply the scale, then check the faces still point outwards."
 
-[rule.default]
-enabled = true
+[rules.default]
+on = true
 severity = "warning"
 
-[rule.app]
+[rules.app]
 element = "node"
 marker = "object"
 view = "issues"
 
-[[rule]]
+[[rules]]
 id = "transform.unfrozen"
-category = "transforms"
+category = "models"
+rule_set = "transforms"
 since = "0.9.0"
 title = "Unfrozen transforms"
+description = "Meshes have a rotation, a geometric transform or an offset pivot left on them."
 what = "Meshes with a rotation, a geometric transform or an offset pivot left on them."
 why = "The geometry is not where its object says it is, so snapping, pivots and collision behave unexpectedly in the engine."
 how = "Freeze or apply the transforms and reset the pivot."
 
-[rule.default]
-enabled = true
+[rules.default]
+on = true
 severity = "info"
-[rule.base.unity]
+[rules.default_sets.unity]
 severity = "warning"
 
-[rule.app]
+[rules.app]
 element = "node"
 marker = "object"
 view = "issues"
 
-[[rule]]
+[[rules]]
 id = "transform.pivot_offset"
-category = "transforms"
+category = "models"
+rule_set = "transforms"
 since = "0.9.0"
 title = "Off-origin pivot"
+description = "Top-level objects have their pivot away from the world origin."
 what = "Top-level objects whose pivot is away from the world origin."
 why = "The engine places the asset by its pivot, so it lands somewhere other than where it was dropped."
 how = "Move the object back to the origin before export."
 
-[rule.default]
-enabled = true
+[rules.default]
+on = true
 severity = "info"
-[rule.base.unreal]
+[rules.default_sets.unreal]
 severity = "warning"
 
-[[rule.param]]
+[[rules.params]]
 key = "max_distance"
 kind = "number"
 unit = "m"
@@ -389,33 +430,35 @@ default = 0.01
 label = "Farthest from origin"
 help = "How far a top-level object's pivot may sit from the world origin."
 
-[rule.app]
+[rules.app]
 element = "node"
 marker = "dot"
 view = "issues"
 
-[[rule]]
+[[rules]]
 id = "scene.unit"
-category = "transforms"
+category = "models"
+rule_set = "transforms"
 since = "0.9.0"
 title = "Scene unit"
+description = "The file's unit doesn't match the target engine's."
 what = "Whether the file's unit matches the target engine's."
 why = "A file in a different unit from the engine is scaled on import, which either changes its size or adds a scale to the object."
 how = "Set the scene unit, or the export unit, to the engine's."
 
-[rule.default]
-enabled = true
+[rules.default]
+on = true
 severity = "info"
-[rule.base.unity]
+[rules.default_sets.unity]
 why = "Unity works in meters. A file in another unit is scaled on import, which either changes its size or adds a scale to the object."
-[rule.base.unreal]
+[rules.default_sets.unreal]
 severity = "warning"
 params = { target = 0.01 }
 why = "Unreal works in centimeters. A file in another unit is scaled on import, which either changes its size or adds a scale to the object."
-[rule.base.generic]
-enabled = false
+[rules.default_sets.generic]
+on = false
 
-[[rule.param]]
+[[rules.params]]
 key = "target"
 kind = "number"
 unit = "m"
@@ -433,33 +476,35 @@ default = 1.0
 label = "Target"
 help = "The unit files should be in, as meters per unit: 1 is meters, 0.01 is centimeters."
 
-[rule.app]
+[rules.app]
 element = "scene"
 marker = "none"
 view = "issues"
 
-[[rule]]
+[[rules]]
 id = "scene.up_axis"
-category = "transforms"
+category = "models"
+rule_set = "transforms"
 since = "0.9.0"
 title = "Up axis"
+description = "The file's up axis doesn't match the target engine's."
 what = "Whether the file's up axis matches the target engine's."
 why = "A file whose up axis differs from the engine's is rotated on import, which can leave a rotation on the root object."
 how = "Export with the engine's up axis."
 
-[rule.default]
-enabled = true
+[rules.default]
+on = true
 severity = "info"
-[rule.base.unity]
+[rules.default_sets.unity]
 severity = "warning"
 why = "Unity is Y-up. A Z-up file is rotated on import, which leaves a rotation on the root object."
-[rule.base.unreal]
+[rules.default_sets.unreal]
 params = { target = "positive_z" }
 why = "Unreal is Z-up. A Y-up file is rotated on import, which can leave a rotation on the root object."
-[rule.base.generic]
-enabled = false
+[rules.default_sets.generic]
+on = false
 
-[[rule.param]]
+[[rules.params]]
 key = "target"
 kind = "choice"
 options = [
@@ -474,66 +519,72 @@ default = "positive_y"
 label = "Target"
 help = "The axis files should have pointing up: +Y for Unity, +Z for Unreal."
 
-[rule.app]
+[rules.app]
 element = "scene"
 marker = "none"
 view = "issues"
 
-[[rule]]
+[[rules]]
 id = "uv.missing"
-category = "uv"
+category = "models"
+rule_set = "uv"
 since = "0.9.0"
 name = "UvMissing"
 title = "Missing UVs"
+description = "Parts have no UVs, lack a UV set the other parts have, or have their sets in another order."
 what = "Parts with no UVs, without UVs in a set the other parts fill, or with their sets in a different order."
 why = "Without UVs nothing can be textured. Parts with mismatched sets get the wrong UVs wherever they share a material or a lightmap."
 how = "Unwrap the part, and give every part the same UV sets in the same order."
 
-[rule.default]
-enabled = true
+[rules.default]
+on = true
 severity = "error"
-[rule.base.generic]
+[rules.default_sets.generic]
 severity = "warning"
 
-[rule.app]
+[rules.app]
 element = "node"
 marker = "object"
 view = "issues"
 
-[[rule]]
+[[rules]]
 id = "uv.out_of_range"
-category = "uv"
+category = "models"
+rule_set = "uv"
 since = "0.9.0"
 name = "UvOutOfRange"
 title = "UVs outside 0-1"
+description = "Faces' UVs reach outside the 0 to 1 square."
 what = "Faces whose UVs reach outside the 0 to 1 square."
 why = "Fine for tiling textures, but for a unique texture or a bake those faces read pixels that belong to something else."
 how = "If the texture is not meant to tile, pack these islands back into the square."
 
-[rule.default]
-enabled = true
+[rules.default]
+on = true
 severity = "info"
 
-[rule.app]
+[rules.app]
 element = "triangle"
 marker = "fill"
 view = "issues"
 
-[[rule]]
+[[rules]]
 id = "uv.overlap"
-category = "uv"
+category = "models"
+rule_set = "uv"
 since = "0.9.0"
 name = "UvOverlap"
 title = "Overlapping UVs"
+description = "Faces of one material share texture space."
 what = "Faces of one material that share texture space."
 why = "Overlaps share pixels, which is fine for mirrored or stacked parts but breaks texture painting and baking, where each face needs its own."
 how = "If the overlap is not deliberate, move the islands apart."
 
-[rule.default]
-enabled = true
+[rules.default]
+on = true
 severity = "info"
 
-[[rule.param]]
+[[rules.params]]
 key = "resolution"
 kind = "count"
 unit = "px"
@@ -543,50 +594,54 @@ default = 1024
 label = "Raster size"
 help = "The texture size the UV layout is checked at, in pixels. Bigger is more exact and slower."
 
-[rule.app]
+[rules.app]
 element = "triangle"
 marker = "fill"
 view = "issues"
 
-[[rule]]
+[[rules]]
 id = "uv.flipped"
-category = "uv"
+category = "models"
+rule_set = "uv"
 since = "0.9.0"
 name = "UvFlipped"
 title = "Flipped UVs"
+description = "UV islands are mirrored, or faces are folded over inside their island."
 what = "UV islands that are mirrored, and faces folded over inside their island."
 why = "Mirroring is a normal way to save texture space, but a normal map on a mirrored island needs tangents that agree with it, and a fold always shows as a seam."
 how = "Flip the island back, unless it is mirrored on purpose; unfold folded faces."
 
-[rule.default]
-enabled = true
+[rules.default]
+on = true
 severity = "info"
 
-[rule.app]
+[rules.app]
 element = "triangle"
 marker = "fill"
 view = "issues"
 
-[[rule]]
+[[rules]]
 id = "uv.lightmap_missing"
-category = "uv"
+category = "models"
+rule_set = "uv"
 since = "0.9.0"
 title = "Missing lightmap UVs"
+description = "Parts lack the UV set used for lightmaps."
 what = "Parts without the UV set the profile uses for lightmaps."
 why = "Baked lighting needs its own UV set with no overlaps; without one the engine has to generate it."
 how = "Add a second UV set laid out for lightmaps."
 
-[rule.default]
-enabled = true
+[rules.default]
+on = true
 severity = "info"
-[rule.base.unity]
+[rules.default_sets.unity]
 why = "Unity can generate lightmap UVs on import, but hand-made ones pack better and bleed less."
-[rule.base.unreal]
+[rules.default_sets.unreal]
 why = "Unreal generates lightmap UVs if there are none, but hand-made ones pack better and bleed less."
-[rule.base.generic]
-enabled = false
+[rules.default_sets.generic]
+on = false
 
-[[rule.param]]
+[[rules.params]]
 key = "channel"
 kind = "count"
 min = 0
@@ -595,28 +650,30 @@ default = 1
 label = "UV set"
 help = "Which UV set holds the lightmap UVs, counting from 0."
 
-[rule.app]
+[rules.app]
 element = "node"
 marker = "object"
 view = "issues"
 
-[[rule]]
+[[rules]]
 id = "uv.lightmap_overlap"
-category = "uv"
+category = "models"
+rule_set = "uv"
 since = "0.9.0"
 title = "Overlapping lightmap UVs"
+description = "Faces of one part share lightmap pixels."
 what = "Faces of one part that share lightmap pixels."
 why = "Each pixel of a lightmap stores the light for one place. Faces that share one get the same light, which shows as dark or bright patches."
 how = "Unwrap the lightmap UVs again so no two faces overlap."
 
-[rule.default]
-enabled = true
+[rules.default]
+on = true
 severity = "warning"
-[rule.base.unreal]
+[rules.default_sets.unreal]
 severity = "error"
 params = { resolution = 64 }
 
-[[rule.param]]
+[[rules.params]]
 key = "channel"
 kind = "count"
 min = 0
@@ -625,7 +682,7 @@ default = 1
 label = "UV set"
 help = "Which UV set holds the lightmap UVs, counting from 0."
 
-[[rule.param]]
+[[rules.params]]
 key = "resolution"
 kind = "count"
 unit = "px"
@@ -635,30 +692,32 @@ default = 128
 label = "Raster size"
 help = "The texture size the UV layout is checked at, in pixels. Bigger is more exact and slower."
 
-[rule.app]
+[rules.app]
 element = "triangle"
 marker = "fill"
 view = "issues"
 
-[[rule]]
+[[rules]]
 id = "uv.lightmap_padding"
-category = "uv"
+category = "models"
+rule_set = "uv"
 since = "0.9.0"
 title = "Lightmap padding"
+description = "Lightmap UV islands are closer together than the padding allowed."
 what = "Islands closer together than the padding, at the lightmap's resolution, in the UV set the profile names - the second one by default, where engines expect the lightmap."
 why = "Light bleeds from one island into its neighbour when the lightmap is filtered or shrunk, which shows as light leaks along edges."
 how = "Pack the lightmap UVs again with more spacing."
 
-[rule.default]
-enabled = true
+[rules.default]
+on = true
 severity = "warning"
-[rule.base.unreal]
+[rules.default_sets.unreal]
 params = { resolution = 64 }
-[rule.base.generic]
-enabled = false
+[rules.default_sets.generic]
+on = false
 severity = "info"
 
-[[rule.param]]
+[[rules.params]]
 key = "channel"
 kind = "count"
 min = 0
@@ -667,7 +726,7 @@ default = 1
 label = "UV set"
 help = "Which UV set holds the lightmap UVs, counting from 0."
 
-[[rule.param]]
+[[rules.params]]
 key = "resolution"
 kind = "count"
 unit = "px"
@@ -677,7 +736,7 @@ default = 128
 label = "Raster size"
 help = "The texture size the UV layout is checked at, in pixels. Bigger is more exact and slower."
 
-[[rule.param]]
+[[rules.params]]
 key = "min_padding"
 kind = "count"
 unit = "px"
@@ -687,27 +746,29 @@ default = 2
 label = "Padding"
 help = "The smallest gap, in pixels at the raster size, allowed between two islands."
 
-[rule.app]
+[rules.app]
 element = "triangle"
 marker = "fill"
 view = "issues"
 
-[[rule]]
+[[rules]]
 id = "uv.lightmap_out_of_range"
-category = "uv"
+category = "models"
+rule_set = "uv"
 since = "0.9.0"
 title = "Lightmap UVs outside 0-1"
+description = "Faces' lightmap UVs reach outside the 0 to 1 square."
 what = "Faces whose lightmap UVs reach outside the 0 to 1 square."
 why = "A lightmap never tiles, so those faces read light that belongs to another face."
 how = "Pack the lightmap UVs inside the square."
 
-[rule.default]
-enabled = true
+[rules.default]
+on = true
 severity = "error"
-[rule.base.generic]
+[rules.default_sets.generic]
 severity = "warning"
 
-[[rule.param]]
+[[rules.params]]
 key = "channel"
 kind = "count"
 min = 0
@@ -716,31 +777,33 @@ default = 1
 label = "UV set"
 help = "Which UV set holds the lightmap UVs, counting from 0."
 
-[rule.app]
+[rules.app]
 element = "triangle"
 marker = "fill"
 view = "issues"
 
-[[rule]]
+[[rules]]
 id = "skin.influences"
-category = "skin"
+category = "models"
+rule_set = "skin"
 since = "0.9.0"
 title = "Too many bone influences"
+description = "Points are moved by more bones than allowed."
 what = "Points moved by more bones than the profile allows."
 why = "Engines keep a fixed number of bones per point and drop the lightest ones, so the mesh bends differently in the game."
 how = "Limit the influences per vertex to the engine's number and normalize the weights."
 
-[rule.default]
-enabled = true
+[rules.default]
+on = true
 severity = "warning"
-[rule.base.unity]
+[rules.default_sets.unity]
 why = "Unity keeps 4 bones per point by default and drops the lightest ones, so the mesh bends differently in the game."
-[rule.base.unreal]
+[rules.default_sets.unreal]
 why = "Unreal keeps 8 bones per point by default and drops the lightest ones, so the mesh bends differently in the game."
-[rule.base.generic]
+[rules.default_sets.generic]
 severity = "info"
 
-[[rule.param]]
+[[rules.params]]
 key = "max"
 kind = "count"
 min = 1
@@ -749,25 +812,27 @@ default = 4
 label = "Maximum"
 help = "The largest value that still passes."
 
-[rule.app]
+[rules.app]
 element = "vertex"
 marker = "dot"
 view = "issues"
 
-[[rule]]
+[[rules]]
 id = "skin.unnormalized_weights"
-category = "skin"
+category = "models"
+rule_set = "skin"
 since = "0.9.0"
 title = "Unnormalized weights"
+description = "Points' bone weights don't add up to 1."
 what = "Points whose bone weights do not add up to 1."
 why = "The viewer, like most engines, quietly rescales them, so the bend you see is not the weights you painted."
 how = "Normalize the skin weights."
 
-[rule.default]
-enabled = true
+[rules.default]
+on = true
 severity = "info"
 
-[[rule.param]]
+[[rules.params]]
 key = "tolerance"
 kind = "number"
 min = 0.0
@@ -776,27 +841,29 @@ default = 0.01
 label = "Tolerance"
 help = "How far a value may be from what the check expects before it counts."
 
-[rule.app]
+[rules.app]
 element = "vertex"
 marker = "dot"
 view = "issues"
 
-[[rule]]
+[[rules]]
 id = "skin.bones_per_mesh"
-category = "skin"
+category = "models"
+rule_set = "skin"
 since = "0.9.0"
 title = "Bones per mesh"
+description = "Skinned parts are moved by more bones than allowed."
 what = "Skinned parts moved by more bones than the profile allows."
 why = "Some platforms limit how many bones one draw can use, so a mesh over the limit is split into more draws."
 how = "Split the mesh, or move weights onto fewer bones."
 
-[rule.default]
-enabled = true
+[rules.default]
+on = true
 severity = "info"
-[rule.base.unreal]
+[rules.default_sets.unreal]
 why = "On mobile, Unreal splits a mesh into sections of 75 bones or fewer, which costs extra draws."
 
-[[rule.param]]
+[[rules.params]]
 key = "max"
 kind = "count"
 min = 1
@@ -805,66 +872,72 @@ default = 80
 label = "Maximum"
 help = "The largest value that still passes."
 
-[rule.app]
+[rules.app]
 element = "node"
 marker = "object"
 view = "issues"
 
-[[rule]]
+[[rules]]
 id = "skin.unused_bones"
-category = "skin"
+category = "models"
+rule_set = "skin"
 since = "0.9.0"
 title = "Unused bones"
+description = "Bones move nothing: no weights on them or on any bone below them."
 what = "Bones that move nothing: no weights on them or on any bone below them."
 why = "The engine still updates them every frame. End joints are often left in by accident."
 how = "Delete the bones you do not need, unless they are sockets or used by animation."
 
-[rule.default]
-enabled = true
+[rules.default]
+on = true
 severity = "info"
 
-[rule.app]
+[rules.app]
 element = "node"
 marker = "dot"
 view = "issues"
 
-[[rule]]
+[[rules]]
 id = "skin.bind_pose_mismatch"
-category = "skin"
+category = "models"
+rule_set = "skin"
 since = "0.9.0"
 title = "Bind pose differs from the rest pose"
+description = "Bones' bind pose isn't where the skeleton stands."
 what = "Bones whose bind pose (where the mesh was skinned) is not where the skeleton stands."
 why = "Engines that rebuild the bind pose from the skeleton deform the mesh on import, or drift it as soon as an animation plays."
 how = "Return the skeleton to its bind pose, or re-bind the skin, before export."
 
-[rule.default]
-enabled = true
+[rules.default]
+on = true
 severity = "info"
-[rule.base.unreal]
+[rules.default_sets.unreal]
 severity = "warning"
 
-[rule.app]
+[rules.app]
 element = "node"
 marker = "dot"
 view = "issues"
 
-[[rule]]
+[[rules]]
 id = "density.texel"
-category = "density"
+category = "models"
+rule_set = "density"
 since = "0.9.0"
 name = "TexelDensity"
 title = "Texel density"
+description = "Parts' texture pixels per meter are far from the target texel density."
 what = "Parts whose texture pixels per meter are far from the profile's target, for the texture size it names."
 why = "Parts sharpen or blur next to each other when their texel density differs, which reads as an inconsistent asset."
 how = "Scale the part's UV islands towards the target density."
 
-[rule.default]
-enabled = true
+[rules.default]
+on = true
 severity = "warning"
-[rule.base.generic]
+[rules.default_sets.generic]
 severity = "info"
 
-[[rule.param]]
+[[rules.params]]
 key = "texture_size"
 kind = "count"
 unit = "px"
@@ -874,7 +947,7 @@ default = 1024
 label = "Texture size"
 help = "The size of the texture the density is worked out for, in pixels."
 
-[[rule.param]]
+[[rules.params]]
 key = "target"
 kind = "number"
 unit = "px/m"
@@ -884,7 +957,7 @@ default = 1024.0
 label = "Target"
 help = "The density each part should be close to, in texture pixels per meter at the texture size above."
 
-[[rule.param]]
+[[rules.params]]
 key = "tolerance"
 kind = "number"
 min = 1.0
@@ -893,25 +966,27 @@ default = 2.0
 label = "Tolerance"
 help = "How far a value may be from what the check expects before it counts."
 
-[rule.app]
+[rules.app]
 element = "node"
 marker = "object"
 view = "texel_density"
 
-[[rule]]
+[[rules]]
 id = "density.triangle_lod"
-category = "density"
+category = "models"
+rule_set = "density"
 since = "0.9.0"
 title = "Needs a LOD"
+description = "Parts' triangles get too small on screen below some size, so the part needs a LOD."
 what = "Parts whose triangles get too small on screen below some size, worked out from their size and triangle count. While Too dense for its size is off, parts too dense even at full screen are listed here too, at a size above 1."
 why = "Tiny triangles make the GPU shade many pixels for nothing. A LOD that switches in below the listed screen size keeps them big enough."
 how = "Add a LOD that switches in at the listed screen size. The Opt workspace can generate one. Above 1, no LOD can help: reduce the mesh instead."
 
-[rule.default]
-enabled = true
+[rules.default]
+on = true
 severity = "info"
 
-[[rule.param]]
+[[rules.params]]
 key = "min_pixel_area"
 kind = "number"
 unit = "px²"
@@ -921,7 +996,7 @@ default = 10.0
 label = "Smallest triangle"
 help = "How many pixels a triangle should cover on screen, on average. Smaller triangles are expensive for a GPU to draw."
 
-[[rule.param]]
+[[rules.params]]
 key = "screen_height"
 kind = "count"
 unit = "px"
@@ -931,7 +1006,7 @@ default = 1080
 label = "Screen height"
 help = "The height of the screen the game runs at, in pixels."
 
-[[rule.param]]
+[[rules.params]]
 key = "min_screen_size"
 kind = "number"
 min = 0.0
@@ -940,301 +1015,323 @@ default = 0.1
 label = "Smallest screen size"
 help = "Parts that would only need a LOD below this screen size are not reported."
 
-[rule.app]
+[rules.app]
 element = "node"
 marker = "object"
 view = "triangle_density"
 see_also = "quad_overdraw"
 
-[[rule]]
+[[rules]]
 id = "density.triangle_reduce"
-category = "density"
+category = "models"
+rule_set = "density"
 since = "0.9.0"
 title = "Too dense for its size"
+description = "Parts' triangles are too small on screen even when the part fills it."
 what = "Parts whose triangles are too small on screen even when the part fills the screen."
 why = "A LOD cannot help, because the full-detail mesh is already too dense. It costs draw time and memory for detail no one can see."
 how = "Reduce the mesh, or move the fine detail into a normal map. The Opt workspace can reduce it."
 
-[rule.default]
-enabled = true
+[rules.default]
+on = true
 severity = "warning"
-[rule.base.generic]
+[rules.default_sets.generic]
 severity = "info"
 
-[rule.app]
+[rules.app]
 element = "node"
 marker = "object"
 view = "triangle_density"
 see_also = "quad_overdraw"
 
-[[rule]]
+[[rules]]
 id = "naming.invalid_characters"
-category = "naming"
+category = "models"
+rule_set = "naming"
 since = "0.9.0"
 title = "Unsafe characters in names"
+description = "Names have spaces, accents or symbols."
 what = "Names with spaces, accents or symbols."
 why = "Engines, file systems and scripts handle them differently; some rename the object on import and break references to it."
 how = "Use only letters, digits, underscores, dashes and dots."
 
-[rule.default]
-enabled = true
+[rules.default]
+on = true
 severity = "info"
-[rule.base.unreal]
+[rules.default_sets.unreal]
 severity = "warning"
 
-[rule.app]
+[rules.app]
 element = "node"
 marker = "object"
 view = "issues"
 
-[[rule]]
+[[rules]]
 id = "naming.pattern"
-category = "naming"
+category = "models"
+rule_set = "naming"
 since = "0.9.0"
 name = "NamePattern"
 title = "Naming convention"
+description = "Names don't match the naming patterns for their kind of object."
 what = "Names that do not match the profile's patterns for their kind of object."
 why = "A shared naming convention is how a team and its tools find assets."
 how = "Rename the object to match."
 
-[rule.default]
-enabled = false
+[rules.default]
+on = false
 severity = "info"
 
-[[rule.param]]
+[[rules.params]]
 key = "mesh"
 kind = "patterns"
 default = []
 label = "Static meshes"
 help = "Name patterns a static mesh must match. Leave empty for no rule."
 
-[[rule.param]]
+[[rules.params]]
 key = "skinned"
 kind = "patterns"
 default = []
 label = "Skinned meshes"
 help = "Name patterns a skinned mesh must match. Leave empty for no rule."
 
-[[rule.param]]
+[[rules.params]]
 key = "bone"
 kind = "patterns"
 default = []
 label = "Bones"
 help = "Name patterns a bone must match. Leave empty for no rule."
 
-[[rule.param]]
+[[rules.params]]
 key = "empty"
 kind = "patterns"
 default = []
 label = "Empties"
 help = "Name patterns an empty must match. Leave empty for no rule."
 
-[[rule.param]]
+[[rules.params]]
 key = "light"
 kind = "patterns"
 default = []
 label = "Lights"
 help = "Name patterns a light must match. Leave empty for no rule."
 
-[[rule.param]]
+[[rules.params]]
 key = "camera"
 kind = "patterns"
 default = []
 label = "Cameras"
 help = "Name patterns a camera must match. Leave empty for no rule."
 
-[rule.app]
+[rules.app]
 element = "node"
 marker = "object"
 view = "issues"
 
-[[rule]]
+[[rules]]
 id = "naming.lod_suffix"
-category = "naming"
+category = "models"
+rule_set = "naming"
 since = "0.9.0"
 title = "LOD names"
+description = "LOD chains miss a level or LOD0, have two parts for one level, or sit beside their base name."
 what = "_LOD chains with a missing level, no LOD0, two parts for one level, or the base name beside its own LODs."
 why = "Engines build LOD groups from these names on import; a broken chain imports the wrong levels or none."
 how = "Number the levels from _LOD0 up with no gaps, one part per level."
 
-[rule.default]
-enabled = true
+[rules.default]
+on = true
 severity = "warning"
-[rule.base.unity]
+[rules.default_sets.unity]
 why = "Unity builds a LOD group from these names on import; a broken chain imports the wrong levels or none."
-[rule.base.unreal]
+[rules.default_sets.unreal]
 why = "Unreal builds a LOD group from these names on import; a broken chain imports the wrong levels or none."
-[rule.base.generic]
+[rules.default_sets.generic]
 severity = "info"
 
-[rule.app]
+[rules.app]
 element = "node"
 marker = "object"
 view = "issues"
 
-[[rule]]
+[[rules]]
 id = "naming.collision_prefix"
-category = "naming"
+category = "models"
+rule_set = "naming"
 since = "0.9.0"
 title = "Orphaned collision"
+description = "Collision meshes' names don't point at a render mesh."
 what = "Collision meshes whose name does not point at a render mesh."
 why = "Collision is attached to the mesh its name points at; one that points nowhere is dropped."
 how = "Rename the collision mesh after its render mesh, as UCX_<mesh>_01."
 
-[rule.default]
-enabled = true
+[rules.default]
+on = true
 severity = "info"
-[rule.base.unreal]
+[rules.default_sets.unreal]
 severity = "error"
 why = "Unreal attaches UCX_ collision to the mesh it names and drops one that names nothing, so the asset has no collision."
 
-[[rule.param]]
+[[rules.params]]
 key = "prefixes"
 kind = "patterns"
 default = ["UCX_*", "UBX_*", "USP_*", "UCP_*"]
 label = "Collision prefixes"
 help = "Name patterns that mark a collision mesh. The rest of the name must be a render mesh's name."
 
-[rule.app]
+[rules.app]
 element = "node"
 marker = "object"
 view = "issues"
 
-[[rule]]
+[[rules]]
 id = "naming.asset_prefix"
-category = "naming"
+category = "models"
+rule_set = "naming"
 since = "0.9.0"
 title = "Asset prefix"
+description = "Top-level assets' names lack the prefix for their kind."
 what = "Top-level assets whose name lacks the prefix for their kind."
 why = "A type prefix lets assets sort and search by type."
 how = "Rename the asset with the right prefix."
 
-[rule.default]
-enabled = false
+[rules.default]
+on = false
 severity = "info"
-[rule.base.unreal]
-enabled = true
+[rules.default_sets.unreal]
+on = true
 severity = "warning"
 why = "Unreal projects conventionally name static meshes SM_ and skeletal meshes SK_, so they sort and search by type."
 
-[[rule.param]]
+[[rules.params]]
 key = "static"
 kind = "patterns"
 default = ["SM_*"]
 label = "Static assets"
 help = "Name patterns a top-level static asset must match."
 
-[[rule.param]]
+[[rules.params]]
 key = "skinned"
 kind = "patterns"
 default = ["SK_*"]
 label = "Skinned meshes"
 help = "Name patterns a skinned mesh must match. Leave empty for no rule."
 
-[rule.app]
+[rules.app]
 element = "node"
 marker = "object"
 view = "issues"
 
-[[rule]]
+[[rules]]
 id = "hierarchy.empty_nodes"
-category = "hierarchy"
+category = "models"
+rule_set = "hierarchy"
 since = "0.9.0"
 title = "Empty groups"
+description = "Empty objects have nothing that draws or bends below them."
 what = "Empties with nothing that draws or bends below them."
 why = "They add objects to the scene and to every transform update for nothing."
 how = "Delete them, or rename them if they are sockets the engine needs."
 
-[rule.default]
-enabled = true
+[rules.default]
+on = true
 severity = "info"
 
-[[rule.param]]
+[[rules.params]]
 key = "ignore"
 kind = "patterns"
 default = ["SOCKET_*"]
 label = "Ignore"
 help = "Name patterns of empties that are there on purpose, such as sockets."
 
-[rule.app]
+[rules.app]
 element = "node"
 marker = "dot"
 view = "issues"
 
-[[rule]]
+[[rules]]
 id = "hierarchy.duplicate_names"
-category = "hierarchy"
+category = "models"
+rule_set = "hierarchy"
 since = "0.9.0"
 title = "Duplicate names"
+description = "Objects share a name."
 what = "Objects that share a name."
 why = "Engines and scripts find objects by name, so only one of them can be found; some importers rename the others."
 how = "Give each object a unique name."
 
-[rule.default]
-enabled = true
+[rules.default]
+on = true
 severity = "warning"
-[rule.base.generic]
+[rules.default_sets.generic]
 severity = "info"
 
-[rule.app]
+[rules.app]
 element = "node"
 marker = "object"
 view = "issues"
 
-[[rule]]
+[[rules]]
 id = "hierarchy.multiple_roots"
-category = "hierarchy"
+category = "models"
+rule_set = "hierarchy"
 since = "0.9.0"
 title = "Several top-level objects"
+description = "The file has more than one object at the top of its hierarchy."
 what = "Files with more than one object at the top of the hierarchy."
 why = "An engine may import them as separate assets, or under a root it adds itself."
 how = "Parent everything under one root, unless the file is meant to hold several assets."
 
-[rule.default]
-enabled = true
+[rules.default]
+on = true
 severity = "info"
 
-[rule.app]
+[rules.app]
 element = "scene"
 marker = "object"
 view = "issues"
 
-[[rule]]
+[[rules]]
 id = "hierarchy.lights_cameras"
-category = "hierarchy"
+category = "models"
+rule_set = "hierarchy"
 since = "0.9.0"
 title = "Lights and cameras"
+description = "The file has lights or cameras in it."
 what = "Lights and cameras in the file."
 why = "A model file usually should not carry them; they import as extra objects the scene has to manage."
 how = "Delete them, or leave them out of the export selection."
 
-[rule.default]
-enabled = true
+[rules.default]
+on = true
 severity = "info"
-[rule.base.unity]
+[rules.default_sets.unity]
 severity = "warning"
 
-[rule.app]
+[rules.app]
 element = "node"
 marker = "dot"
 view = "issues"
 
-[[rule]]
+[[rules]]
 id = "hierarchy.materials_per_mesh"
-category = "hierarchy"
+category = "models"
+rule_set = "hierarchy"
 since = "0.9.0"
 title = "Materials per mesh"
+description = "Parts use more materials than allowed."
 what = "Parts using more materials than the profile allows."
 why = "Each material on a part is a separate draw."
 how = "Combine materials into an atlas, or split the part."
 
-[rule.default]
-enabled = true
+[rules.default]
+on = true
 severity = "warning"
-[rule.base.generic]
+[rules.default_sets.generic]
 severity = "info"
 
-[[rule.param]]
+[[rules.params]]
 key = "max"
 kind = "count"
 min = 1
@@ -1243,26 +1340,28 @@ default = 4
 label = "Maximum"
 help = "The largest value that still passes."
 
-[rule.app]
+[rules.app]
 element = "node"
 marker = "object"
 view = "issues"
 
-[[rule]]
+[[rules]]
 id = "uv.stretch"
-category = "uv"
+category = "models"
+rule_set = "uv"
 since = "0.9.3"
 name = "UvStretch"
 title = "UV stretch"
+description = "Faces' texture layout stretches them one way more than the other, past the limit."
 what = "Faces whose texture layout stretches them one way more than the other, past the limit."
 why = "A texture on a stretched face is smeared along one direction: lines go soft, circles go oval."
 how = "Unwrap the part again, or relax the stretched islands. The Opt workspace's Unwrap UVs can make fresh ones."
 
-[rule.default]
-enabled = false
+[rules.default]
+on = false
 severity = "warning"
 
-[[rule.param]]
+[[rules.params]]
 key = "limit"
 kind = "number"
 min = 1.0
@@ -1271,25 +1370,27 @@ default = 2.0
 label = "Limit"
 help = "The most a face's texture may be longer one way than the other: 2 lets one direction be twice the other."
 
-[rule.app]
+[rules.app]
 element = "face"
 marker = "fill"
 view = "uv_stretch"
 
-[[rule]]
+[[rules]]
 id = "geometry.indexed_color"
-category = "geometry"
+category = "models"
+rule_set = "geometry"
 since = "0.9.3"
 title = "Indexed vertex color"
+description = "Faces' vertex colours aren't one palette index each."
 what = "Faces whose vertex color channel is not one palette index: a value that is not a whole number of 255ths, an index past the palette's last, or corners that disagree."
 why = "A game that reads the channel as an index into its palette gets a blend of two colors, or none, wherever the value is not one exact index."
 how = "Paint each face with one palette color, and export the color without blending (16-bit or float vertex colors keep the index exact)."
 
-[rule.default]
-enabled = false
+[rules.default]
+on = false
 severity = "error"
 
-[[rule.param]]
+[[rules.params]]
 key = "channel"
 kind = "count"
 min = 0
@@ -1298,7 +1399,7 @@ default = 0
 label = "Channel"
 help = "The vertex color channel holding the index: 0 red, 1 green, 2 blue, 3 alpha."
 
-[[rule.param]]
+[[rules.params]]
 key = "palette_size"
 kind = "count"
 min = 1
@@ -1307,71 +1408,75 @@ default = 256
 label = "Palette size"
 help = "How many colors the palette has: an index must be below this."
 
-[[rule.param]]
+[[rules.params]]
 key = "srgb"
 kind = "flag"
 default = false
 label = "Painted in sRGB"
 help = "The index was painted as an sRGB color and stored linear, as Blender's byte color attributes export it: read it back through the sRGB curve."
 
-[rule.app]
+[rules.app]
 element = "face"
 marker = "fill"
 view = "issues"
 
-[[rule]]
+[[rules]]
 id = "hierarchy.required_extras"
-category = "hierarchy"
+category = "models"
+rule_set = "hierarchy"
 since = "0.9.3"
 title = "Required extras"
+description = "Objects whose names match a pattern lack an extra the game needs, or have it as the wrong type."
 what = "Objects whose names match a pattern but which lack an extra the game needs, or carry it as the wrong type. An extra is a glTF node's extras entry, or an FBX object's custom (user) property."
 why = "A game reading its gameplay data from an object's extras finds nothing there, or the wrong kind of value."
 how = "Add the property to the object in the modelling program, with a value of the right type, and export with custom properties on."
 
-[rule.default]
-enabled = false
+[rules.default]
+on = false
 severity = "error"
 
-[[rule.param]]
+[[rules.params]]
 key = "objects"
 kind = "patterns"
 default = ["*"]
 label = "Objects"
 help = "Name patterns of the objects that must carry the extras."
 
-[[rule.param]]
+[[rules.params]]
 key = "keys"
 kind = "patterns"
 default = []
 label = "Keys"
 help = "Each extra an object must carry, as key or key:type, the type one of string, number, bool, array, object or null. An FBX vector or color property counts as an array."
 
-[rule.app]
+[rules.app]
 element = "node"
 marker = "object"
 view = "issues"
 
-[[rule]]
+[[rules]]
 id = "geometry.collider_vertices"
-category = "geometry"
+category = "models"
+rule_set = "geometry"
 since = "0.9.3"
 title = "Collider vertex limit"
+description = "Collision meshes have more vertices than allowed."
 what = "Collision meshes with more vertices than the limit."
 why = "A physics engine builds a convex hull from every vertex of a hull collider and limits how many it takes; past the limit it simplifies the shape itself, or refuses it."
 how = "Make the collider again from fewer points: the Opt workspace's Convex Hull operation builds one within a vertex limit."
 
-[rule.default]
-enabled = false
+[rules.default]
+on = false
 severity = "warning"
 
-[[rule.param]]
+[[rules.params]]
 key = "colliders"
 kind = "patterns"
 default = ["*_hull", "UCX_*"]
 label = "Colliders"
 help = "Name patterns that mark a collision mesh."
 
-[[rule.param]]
+[[rules.params]]
 key = "max"
 kind = "count"
 min = 4
@@ -1380,25 +1485,27 @@ default = 32
 label = "Most vertices"
 help = "The most vertices (distinct positions) a collision mesh may have."
 
-[rule.app]
+[rules.app]
 element = "node"
 marker = "object"
 view = "issues"
 
-[[rule]]
+[[rules]]
 id = "density.lod_budget"
-category = "density"
+category = "models"
+rule_set = "density"
 since = "0.9.3"
 title = "LOD triangle budget"
+description = "Objects have more triangles than the budget for their LOD level."
 what = "Objects with more triangles than their LOD level's budget, the level read from a _LOD<n> name (no suffix is level 0)."
 why = "Each level of a chain exists to cost less than the one before; one over its budget spends what the chain was meant to save."
 how = "Generate the level again in the Opt workspace with a triangle target at or under its budget."
 
-[rule.default]
-enabled = false
+[rules.default]
+on = false
 severity = "warning"
 
-[[rule.param]]
+[[rules.params]]
 key = "lod0"
 kind = "count"
 min = 0
@@ -1407,7 +1514,7 @@ default = 0
 label = "LOD0"
 help = "The most triangles an object at level 0 may have; 0 for no budget."
 
-[[rule.param]]
+[[rules.params]]
 key = "lod1"
 kind = "count"
 min = 0
@@ -1416,7 +1523,7 @@ default = 0
 label = "LOD1"
 help = "The same for level 1."
 
-[[rule.param]]
+[[rules.params]]
 key = "lod2"
 kind = "count"
 min = 0
@@ -1425,7 +1532,7 @@ default = 0
 label = "LOD2"
 help = "The same for level 2."
 
-[[rule.param]]
+[[rules.params]]
 key = "lod3"
 kind = "count"
 min = 0
@@ -1434,7 +1541,7 @@ default = 0
 label = "LOD3"
 help = "The same for level 3 and every level after it."
 
-[rule.app]
+[rules.app]
 element = "node"
 marker = "object"
 view = "issues"

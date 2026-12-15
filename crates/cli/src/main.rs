@@ -18,18 +18,19 @@
 //! review3d-cli --version | --help | <command> --help
 //! ```
 //!
-//! `--rules`, `--results`, `--staged` and the `rules` command are Asset
-//! Check's (`asset-check-plan.md` AC13), through the `asset-rules` crate that
-//! `fire-cli` shares, so both checkers resolve a file to the same profile and
-//! stage and write one results format.
+//! `check`'s `--rules`, `--results` and `--staged`, and the `rules` command,
+//! are Asset Check's (Lookout's `docs/CHECKERS.md`), through the `asset-rules`
+//! crate every checker shares, so they sort a file into the same category and
+//! type and write one results format.
 //!
 //! It keeps the contract every console tool Launcher drives keeps
 //! (`docs/cli.md`):
 //!
 //! * long options only, no prompts, no standard input;
 //! * exit status 2 for a command line it cannot follow, before anything runs
-//!   (a report an earlier run left at its `--report` path is still removed);
-//!   0 only when everything worked; 1 otherwise;
+//!   (a report an earlier run left at its `--report` path is still removed), or
+//!   for Asset Check's rules when they can't be used; 0 only when everything
+//!   worked; 1 otherwise;
 //! * `--report <file.json>`, an account of the run whose top-level fields a tool
 //!   reads as results;
 //! * plain lines, and `OSC 9;4` progress where it is shown.
@@ -89,25 +90,22 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let worked = match parsed {
+    let failed = |worked: bool| u8::from(!worked);
+    let code = match parsed {
         Parsed::Version => {
             console::say(&format!("{PROGRAM} {VERSION}"));
-            true
+            0
         }
         Parsed::Help(topic) => {
             console::say(&args::help(topic));
-            true
+            0
         }
         Parsed::Run(run) => match &run.command {
-            Command::Optimize(args) => optimize::run(&run.common, args),
+            Command::Optimize(args) => failed(optimize::run(&run.common, args)),
             Command::Audit(args) => audit::run(&run.common, args),
-            Command::Info => info::run(&run.common),
+            Command::Info => failed(info::run(&run.common)),
         },
         Parsed::Rules(args) => rules::run(&args),
     };
-    if worked {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
-    }
+    ExitCode::from(code)
 }

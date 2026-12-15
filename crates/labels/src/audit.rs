@@ -264,10 +264,13 @@ pub fn finding_line(rule: RuleId, level: Severity, count: u64) -> String {
     )
 }
 
-/// What to show the user for an audit error: a newer profile says what to do
-/// about it; everything else keeps the library's own diagnostic.
+/// What to show the user for an audit error: a profile of another version says
+/// what to do about it; everything else keeps the library's own diagnostic.
 pub fn explain_audit_error(error: &AuditError) -> String {
     match error {
+        AuditError::ProfileVersion { found, supported } if found < supported => {
+            k::profile_older(f64::from(*found), f64::from(*supported))
+        }
         AuditError::ProfileVersion { found, supported } => {
             k::profile_newer(f64::from(*found), f64::from(*supported))
         }

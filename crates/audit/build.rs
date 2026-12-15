@@ -3,9 +3,9 @@
 //!   profiles it writes;
 //! - the rules, from `rules-catalog.toml`: asset-rules checks the catalog (no rule may be newer
 //!   than this version) and generates `RuleId` and the rest of the shared rule code; this script
-//!   adds 3D Review's own facts about each rule (its category, what its offenders are, how they
-//!   are drawn, which views show them, and its parameters' widgets) from the catalog's
-//!   categories, `[rule.app]` and parameters. All of it goes to `$OUT_DIR/rules.rs`, which
+//!   adds 3D Review's own facts about each rule (its audit category, what its offenders are, how
+//!   they are drawn, which views show them, and its parameters' widgets) from the catalog's rule
+//!   sets, `[rules.app]` and parameters. All of it goes to `$OUT_DIR/rules.rs`, which
 //!   `rule.rs` includes.
 
 use std::fmt::Write as _;
@@ -47,8 +47,8 @@ fn main() {
     std::fs::write(&out, code).unwrap_or_else(|e| panic!("{}: {e}", out.display()));
 }
 
-/// The variants of 3D Review's own enums that the categories and `[rule.app]` may name, in the
-/// catalog's spelling.
+/// The variants of 3D Review's own enums that the rule sets and `[rules.app]` may name, in the
+/// catalog's spelling. A rule set is what the audit calls a category.
 const CATEGORIES: &[&str] = &[
     "geometry",
     "transforms",
@@ -87,7 +87,7 @@ fn app_code(catalog: &Catalog) -> Result<String, String> {
                 None => Err(format!("rule \"{}\" has no {what}", rule.id)),
             }
         };
-        let category = one_of("category", Some(&rule.category), CATEGORIES)?;
+        let category = one_of("rule_set", Some(&rule.rule_set), CATEGORIES)?;
         let element = one_of("[rule.app] element", field("element"), ELEMENTS)?;
         let marker = one_of("[rule.app] marker", field("marker"), MARKERS)?;
         let view = one_of("[rule.app] view", field("view"), VIEWS)?;
@@ -129,9 +129,12 @@ fn app_code(catalog: &Catalog) -> Result<String, String> {
     let _ = writeln!(o);
     let _ = writeln!(
         o,
-        "// 3D Review's own facts about each rule, from the catalog's categories,"
+        "// 3D Review's own facts about each rule, from the catalog's rule sets,"
     );
-    let _ = writeln!(o, "// `[rule.app]` and parameters (crates/audit/build.rs).");
+    let _ = writeln!(
+        o,
+        "// `[rules.app]` and parameters (crates/audit/build.rs)."
+    );
     let _ = writeln!(o);
     let _ = writeln!(o, "use crate::profile::{{ParamKind, ParamSpec}};");
     let _ = writeln!(

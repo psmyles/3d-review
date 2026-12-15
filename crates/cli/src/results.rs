@@ -1,5 +1,5 @@
-//! `--results <file.json>`: Asset Check's results (AC10), the one format both
-//! checkers write, as `asset-rules` defines and writes it.
+//! `--results <file.json>`: Asset Check's results, version 2, the one format
+//! every checker writes, as `asset-rules` defines and writes it.
 //!
 //! Each failing check of a model becomes one finding, in the artist's words
 //! (AC11): a title, **what** was found with its figures, **why** it matters in
@@ -15,7 +15,6 @@
 
 use std::path::PathBuf;
 
-use asset_rules::Mode;
 use asset_rules::results::{
     ContextInfo, FileResult, Finding, Results, RulesInfo, Severity as ResultSeverity, Status,
     ToolInfo,
@@ -29,11 +28,11 @@ use crate::args::PROGRAM;
 use crate::keys::cli as k;
 use crate::report::discard_stale;
 
-/// The type a model has in results written without `--rules`, where no
-/// `rules.json` names one: what Asset Check's rules call it.
-pub(crate) const MODEL_TYPE: &str = "model";
+/// The category a model has in results written without `--rules`, where no
+/// rules say one: the one review3d-cli provides.
+pub(crate) const MODELS: &str = "models";
 
-/// This tool, as results and `rules.json`'s `requires` name it.
+/// This tool, as results, category files and `requires` name it.
 pub(crate) fn tool() -> ToolInfo {
     ToolInfo {
         name: PROGRAM.to_owned(),
@@ -199,10 +198,7 @@ impl ResultsOut {
                 commit: None,
                 digest,
             },
-            context: ContextInfo {
-                branch,
-                mode: Mode::Advise,
-            },
+            context: ContextInfo { branch },
             findings: Vec::new(),
             files: Vec::new(),
         });
@@ -251,16 +247,16 @@ pub(crate) fn unreadable(mut file: FileResult, problem: String) -> FileResult {
 }
 
 /// A checked model's entry when it was judged against one `--profile`: no
-/// `rules.json` named its type, profile or stage, so the profile is the one
-/// `--profile` gave (`id` as given, `label` as shown) and there is no stage.
-pub(crate) fn profile_entry(path: String, id: &str, label: String) -> FileResult {
+/// rules gave it a type, so it has none, in the Models category, and its mode is
+/// Advise, since there are no rules to say otherwise.
+pub(crate) fn profile_entry(path: String) -> FileResult {
     FileResult {
         path,
-        kind: Some(MODEL_TYPE.to_owned()),
-        profile: Some(id.to_owned()),
-        profile_label: Some(label),
-        stage: None,
-        stage_from: None,
+        category: Some(MODELS.to_owned()),
+        kind: None,
+        matched: Vec::new(),
+        also_matches: Vec::new(),
+        mode: Some(asset_rules::rules::Mode::Advise),
         status: Status::Checked,
         problem: None,
         findings: Vec::new(),

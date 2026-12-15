@@ -149,3 +149,6 @@ labels-audit-text-none = No findings.
 labels-audit-profile-newer = This audit profile was saved by a newer version of 3D Review
     (profile version { $found }; this version reads up to { $supported }). Open it with the
     version that saved it.
+labels-audit-profile-older = This audit profile was saved by an older version of 3D Review
+    (profile version { $found }; this version reads { $supported }), whose profile files this
+    version can't read. Make the profile again in Aud and save it.

@@ -34,6 +34,15 @@ pub enum Engine {
 impl Engine {
     pub const ALL: [Engine; 3] = [Engine::Unity, Engine::Unreal, Engine::Generic];
 
+    /// The engine a category's default set names (`unity`); generic for none,
+    /// or one this build doesn't know.
+    pub fn from_set(set: Option<&str>) -> Engine {
+        Engine::ALL
+            .into_iter()
+            .find(|engine| Some(engine.as_str()) == set)
+            .unwrap_or(Engine::Generic)
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Engine::Unity => "unity",
@@ -131,9 +140,11 @@ pub fn param_specs(rule: RuleId) -> &'static [ParamSpec] {
     rule.param_specs()
 }
 
-/// A rule's settings as asset-rules worked them out from the catalog (and a
-/// rules file), as the audit holds them: each declared parameter of its kind.
-pub(crate) fn config(rule: RuleId, settings: &RuleSettings) -> RuleConfig {
+/// A rule's settings as asset-rules worked them out from the catalog (and the
+/// rules), as the audit holds them: each declared parameter of its kind. A rule
+/// that's off keeps the severity `base`'s set gives it, for the moment someone
+/// switches it on.
+pub(crate) fn config(rule: RuleId, settings: &RuleSettings, base: Engine) -> RuleConfig {
     let params = param_specs(rule)
         .iter()
         .filter_map(|spec| {
@@ -141,9 +152,15 @@ pub(crate) fn config(rule: RuleId, settings: &RuleSettings) -> RuleConfig {
             Some((spec.key.to_owned(), param_value(spec.kind, value)?))
         })
         .collect();
+    let catalog = rule.rule();
+    let when_on = catalog
+        .default_sets
+        .get(base.as_str())
+        .and_then(|set| set.severity)
+        .unwrap_or(catalog.default.severity);
     RuleConfig {
-        enabled: settings.enabled,
-        severity: severity(settings.severity),
+        enabled: settings.is_on(),
+        severity: severity(settings.severity.finding().unwrap_or(when_on)),
         params,
         note: settings.note.clone(),
     }
@@ -259,6 +276,33 @@ impl AuditProfile {
                 .map(|&rule| (rule, default_config(engine, rule)))
                 .collect(),
         }
+    }
+
+    /// The profile Asset Check's rules give a file: `settings` are its effective
+    /// settings, by rule ID (asset-rules' `Matched::settings`), and `base` the set
+    /// its category's defaults started from, which words the texts. A rule the
+    /// settings don't name is off.
+    pub fn from_settings(
+        name: String,
+        base: Engine,
+        settings: &[(String, asset_rules::rules::EffectiveSetting)],
+    ) -> Self {
+        let setting = |id: &str| {
+            settings
+                .iter()
+                .find(|(rule, _)| rule == id)
+                .map(|(_, setting)| setting)
+        };
+        let rules = RuleId::ALL
+            .iter()
+            .map(|&rule| {
+                let settings = rule.rule().settings(setting(rule.as_str()));
+                (rule, config(rule, &settings, base))
+            })
+            .collect();
+        let mut profile = Self { name, base, rules };
+        profile.sanitize();
+        profile
     }
 
     /// The settings of `rule`, falling back to the base engine's default for a
@@ -395,6 +439,30 @@ mod tests {
                 .is_empty()
         );
         assert!(profile.rules.contains_key(&RuleId::Ngons));
+    }
+
+    #[test]
+    fn rules_settings_make_a_profile_and_what_they_leave_out_is_off() {
+        use asset_rules::rules::{EffectiveSetting, SettingSeverity};
+        let profile = AuditProfile::from_settings(
+            "Skinned mesh".to_owned(),
+            Engine::from_set(Some("unity")),
+            &[(
+                "skin.influences".to_owned(),
+                EffectiveSetting {
+                    severity: SettingSeverity::Error,
+                    params: vec![("max".to_owned(), serde_json::json!(4))],
+                    note: None,
+                },
+            )],
+        );
+        assert_eq!(profile.base, Engine::Unity);
+        let influences = profile.rule(RuleId::Influences);
+        assert!(influences.enabled);
+        assert_eq!(influences.severity, Severity::Error);
+        assert_eq!(influences.number("max"), Some(4.0));
+        assert!(!profile.rule(RuleId::Ngons).enabled);
+        assert_eq!(Engine::from_set(None), Engine::Generic);
     }
 
     #[test]

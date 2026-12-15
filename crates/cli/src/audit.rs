@@ -1,4 +1,4 @@
-//! `review3d-cli audit`: every model checked against its profile, the way the
+//! `review3d-cli check`: every model checked against its profile, the way the
 //! Aud workspace checks the model it has open.
 //!
 //! The same engine, the same source-property capture and the same report: each
@@ -7,18 +7,20 @@
 //! it. The profile is a built-in or a file, and never the viewer's last-used
 //! one - a run is what its command line says, on any machine.
 //!
-//! Or, with `--rules`, Asset Check's (AC13): `rules.json` picks each model's
-//! profile and stage from its name, its folder and the branch, through
-//! `asset-rules`, so `fire-cli` resolves a file the same way. `--results`
-//! writes what it found in Asset Check's format, what / why / how included.
-//! `--staged` checks the models staged in the current folder's repository, as
-//! staged; there, each result is cached against the staged content, the rules
-//! file that applied, this tool's version and the stage, so checking an
+//! Or, with `--rules`, Asset Check's (rules format 3, Lookout's
+//! `docs/FORMAT.md`): each model's category comes from its extension, then its
+//! type from its name and folder, and so its settings and mode, through
+//! `asset-rules`, so every checker sorts a file the same way. Rules with an
+//! error are refused, and nothing is checked (exit status 2). `--results` writes
+//! what it found in Asset Check's results format, version 2, what / why / how
+//! included. `--staged` checks the models staged in the current folder's
+//! repository, as staged; there, each result is cached against the staged
+//! content, its path, the rules and this tool's version, so checking an
 //! unchanged commit again is all but instant.
 //!
 //! A run is two passes. The first, on this thread and in order, works out what
-//! each model is checked against - resolving it, reading its rules file, asking
-//! the cache - which is cheap. The second loads and audits what is left, a few
+//! each model is checked against - matching it, working out its type's
+//! settings, asking the cache - which is cheap. The second loads and audits what is left, a few
 //! models at a time: loading a model is one thread's work, so a commit of
 //! twenty models is checked in a fraction of the time it takes one after
 //! another. Each model's lines are held until it is done and said in the
@@ -36,11 +38,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 
-use asset_rules::cache::{Cache, CacheKey, digest_file};
+use asset_rules::Context;
+use asset_rules::cache::{Cache, CacheKey};
 use asset_rules::git::{Repo, StagedFile};
-use asset_rules::results::{FileResult, Finding, Results};
-use asset_rules::{Context, Resolution, Resolved, Rules, SkippedBy, StageFrom, resolve};
-use review_audit::profile::envelope;
+use asset_rules::results::{FileResult, Finding, MatchedEntry, Results};
+use asset_rules::rules::{FileMatch, Matcher, Mode, NoProperties, RulesRepo, SkippedBy};
+use review_audit::profile::{Engine, envelope};
 use review_audit::report::{ReportSource, to_value};
 use review_audit::{AuditInput, AuditProfile, RuleId, RunOptions, Severity};
 use review_labels::audit::{
@@ -63,18 +66,29 @@ use crate::staged;
 /// memory, and past four the audits' own threads have the cores anyway.
 const MAX_MODELS_AT_ONCE: usize = 4;
 
-pub(crate) fn run(common: &Common, args: &AuditArgs) -> bool {
+/// The run's exit code: 0 when everything worked and nothing reached
+/// `--fail-on`, 2 when Asset Check's rules can't be used, 1 otherwise.
+pub(crate) fn run(common: &Common, args: &AuditArgs) -> u8 {
     let bar = Bar::new(common.progress_bar);
     let mut report = Report::start(common.report.clone(), CommandName::Audit);
     let mut results = ResultsOut::start(args.results.clone());
-    let reached = work(common, args, &bar, &mut report, &mut results);
+    let worked = work(common, args, &bar, &mut report, &mut results);
     bar.clear();
-    let ok = !report.has_problem() && report.failed() == 0 && !reached;
+    let reached = worked.unwrap_or(false);
+    let ok = worked.is_ok() && !report.has_problem() && report.failed() == 0 && !reached;
     // Both are written, whatever the other did.
     let results_written = results.finish();
     let report_written = report.finish(ok && results_written);
-    report_written && results_written && ok
+    match worked {
+        Err(RulesRefused) => 2,
+        Ok(_) => u8::from(!(report_written && results_written && ok)),
+    }
 }
+
+/// Asset Check's rules couldn't be used: they couldn't be read, or they have an
+/// error. Nothing was checked.
+#[derive(Clone, Copy)]
+struct RulesRefused;
 
 /// One model to check: where its content is, and how lines and results name
 /// it.
@@ -92,28 +106,22 @@ enum Source {
 }
 
 /// What each model is judged against.
-enum Judging {
+enum Judging<'a> {
     Profile {
         profile: Arc<AuditProfile>,
-        /// The `--profile` value as given, which results name it by.
-        id: String,
     },
     Rules {
-        rules: Box<Rules>,
-        /// Each rules file a profile named, loaded once.
-        files: HashMap<PathBuf, Result<RulesFile, String>>,
+        rules: &'a RulesRepo,
+        matcher: Matcher<'a>,
+        /// Each type's profile, worked out once: by category and type (`None`:
+        /// no type, the category's defaults).
+        profiles: HashMap<(String, Option<String>), Arc<AuditProfile>>,
     },
-}
-
-/// A model rules file: the profile in it, and the digest the cache keys on.
-struct RulesFile {
-    profile: Arc<AuditProfile>,
-    digest: String,
 }
 
 /// What working out each model's rules needs.
-struct Run {
-    judging: Judging,
+struct Run<'a> {
+    judging: Judging<'a>,
     /// The repository the current folder is in, and its branch.
     ctx: Context,
     /// The repository a `--staged` run reads, and its cache.
@@ -131,14 +139,14 @@ struct Tally {
 }
 
 /// Check every model; whether any finding, a model's or the run's, reached
-/// `--fail-on`.
+/// `--fail-on`, or that the rules couldn't be used.
 fn work(
     common: &Common,
     args: &AuditArgs,
     bar: &Bar,
     report: &mut Report,
     results: &mut ResultsOut,
-) -> bool {
+) -> Result<bool, RulesRefused> {
     report.total(
         "fail_on",
         json!(match args.fail_on {
@@ -153,8 +161,19 @@ fn work(
     } else {
         Context::default()
     };
-    let (judging, opening, too_old) = match &args.judge {
-        Judge::Profile(choice) => {
+    let loaded = match &args.judge {
+        Judge::Rules(path) => {
+            report.total("profile", Value::Null);
+            report.total("rules", json!(path.display().to_string()));
+            match load_rules(path, ctx.branch.clone(), report, results) {
+                Some(rules) => Some(rules),
+                None => return Err(RulesRefused),
+            }
+        }
+        Judge::Profile(_) => None,
+    };
+    let (judging, opening, too_old) = match (&args.judge, &loaded) {
+        (Judge::Profile(choice), _) => {
             let id = match choice {
                 ProfileChoice::Builtin(engine) => engine.as_str().to_owned(),
                 ProfileChoice::File(path) => path.display().to_string(),
@@ -165,47 +184,31 @@ fn work(
                 Err(problem) => {
                     console::warn(&problem);
                     report.problem(problem);
-                    return false;
+                    return Ok(false);
                 }
             };
             results.begin_bare(digest, ctx.branch.clone());
             let opening = Opening::Profile(profile_name(&profile));
             let profile = Arc::new(profile);
-            (Judging::Profile { profile, id }, opening, None)
+            (Judging::Profile { profile }, opening, None)
         }
-        Judge::Rules(path) => {
-            report.total("profile", Value::Null);
-            report.total("rules", json!(path.display().to_string()));
-            let rules = match Rules::load(path) {
-                Ok(rules) => rules,
-                Err(error) => {
-                    let problem =
-                        k::rules_unreadable(path.display().to_string(), error.to_string());
-                    console::warn(&problem);
-                    report.problem(problem);
-                    // A rules.json too new to read can still say what to update.
-                    if let Some(finding) = error.too_old(&tool()) {
-                        say_finding("", &finding);
-                        results.begin_bare(digest_file(path).unwrap_or_default(), ctx.branch);
-                        results.run_finding(finding);
-                    }
-                    return false;
-                }
-            };
+        (Judge::Rules(path), Some(rules)) => {
             let commit = Repo::discover(rules.dir())
                 .and_then(|repo| repo.head())
                 .ok()
                 .flatten();
-            let mut header = Results::new(tool(), &rules, commit, &ctx);
+            let mut header = Results::new(tool(), rules, commit, ctx.branch.clone());
             let too_old = rules.too_old(&tool());
             header.findings.extend(too_old.clone());
             results.begin(header);
             let judging = Judging::Rules {
-                rules: Box::new(rules),
-                files: HashMap::new(),
+                rules,
+                matcher: rules.matcher(),
+                profiles: HashMap::new(),
             };
             (judging, Opening::Rules(path.display().to_string()), too_old)
         }
+        (Judge::Rules(_), None) => unreachable!("rules that didn't load returned above"),
     };
 
     let mut run = Run {
@@ -219,7 +222,7 @@ fn work(
             Err(problem) => {
                 console::warn(&problem);
                 report.problem(problem);
-                return false;
+                return Ok(false);
             }
         };
         report.expect(staged.models.len());
@@ -354,7 +357,46 @@ fn work(
     report.total("errors", json!(tally.found[Severity::Error.index()]));
     report.total("warnings", json!(tally.found[Severity::Warning.index()]));
     report.total("infos", json!(tally.found[Severity::Info.index()]));
-    tally.flagged > 0 || run_reached
+    Ok(tally.flagged > 0 || run_reached)
+}
+
+/// Loads Asset Check's rules at `path`, refusing them, saying why, when they
+/// can't be read or have an error. Rules too new to read can still say what to
+/// update, in the results.
+fn load_rules(
+    path: &Path,
+    branch: Option<String>,
+    report: &mut Report,
+    results: &mut ResultsOut,
+) -> Option<RulesRepo> {
+    let rules = match RulesRepo::load(path) {
+        Ok(rules) => rules,
+        Err(error) => {
+            let problem = k::rules_unreadable(path.display().to_string(), error.error.to_string());
+            console::warn(&problem);
+            report.problem(problem);
+            if let Some(finding) = error.too_old(&tool()) {
+                say_finding("", &finding);
+                let digest = std::fs::read(path)
+                    .map(|bytes| sha256(&bytes))
+                    .unwrap_or_default();
+                results.begin_bare(digest, branch);
+                results.run_finding(finding);
+            }
+            return None;
+        }
+    };
+    let errors = rules.errors(&[review_audit::rule::catalog()]);
+    if errors.is_empty() {
+        return Some(rules);
+    }
+    let problem = k::rules_refused(path.display().to_string());
+    console::warn(&problem);
+    for error in &errors {
+        console::warn(&format!("  {error}"));
+    }
+    report.problem(problem);
+    None
 }
 
 /// What the run's first line names: the profile, or the rules file.
@@ -429,11 +471,9 @@ enum Verdict {
         /// Where a `--staged` run caches it.
         key: Option<CacheKey>,
     },
-    /// Already decided: no profile matched, or the cache has it.
+    /// Already decided: the cache has it.
     Decided { entry: FileResult, cached: bool },
-    /// It could not be checked: its results entry, and why.
-    Unreadable(FileResult, String),
-    /// Not this tool's to check (another type's, or no type's): why.
+    /// Not this tool's to check (another checker's, or no category's): why.
     LeftOut(String),
 }
 
@@ -502,12 +542,6 @@ impl Outcome {
                 outcome.say(reason.clone());
                 outcome.end = End::LeftOut(reason);
             }
-            Verdict::Unreadable(file, problem) => {
-                if file.stage.is_some() {
-                    outcome.describe_resolution(&file);
-                }
-                outcome.fail(subject, file, problem);
-            }
             Verdict::Decided {
                 entry: file,
                 cached,
@@ -543,32 +577,35 @@ impl Outcome {
         self.end = End::Failed(file, problem);
     }
 
-    /// Say which profile and stage the rules gave a model, and record them in
-    /// its report entry.
+    /// Say the type the rules gave a model and why, or that it gets its
+    /// category's defaults, and the later types it also meets; and record them
+    /// in its report entry.
     fn describe(&mut self, file: &FileResult) {
-        self.describe_resolution(file);
-        let (Some(label), Some(id), Some(stage), Some(from)) = (
-            &file.profile_label,
-            &file.profile,
-            &file.stage,
-            file.stage_from,
-        ) else {
+        let why: Vec<String> = file.matched.iter().map(MatchedEntry::describe).collect();
+        self.entry.set("category", json!(file.category));
+        self.entry.set("type", json!(file.kind));
+        self.entry.set("matched", json!(why));
+        self.entry.set("also_matches", json!(file.also_matches));
+        self.entry.set("mode", json!(file.mode));
+        let Some(mode) = file.mode else {
             return;
         };
-        let (label, id, stage) = (label.clone(), id.clone(), stage.clone());
-        self.say(match from {
-            StageFrom::Branch => k::audit_resolved_branch(id, label, stage),
-            StageFrom::Profile => k::audit_resolved_profile(id, label, stage),
-            StageFrom::Project => k::audit_resolved_project(id, label, stage),
-            StageFrom::Asset => k::audit_resolved_asset(id, label, stage),
+        self.say(match &file.kind {
+            Some(kind) => k::audit_checked_as(kind.clone(), why.join("; ")),
+            None => {
+                let id = file.category.as_deref().unwrap_or_default();
+                let name = review_audit::rule::catalog()
+                    .category(id)
+                    .map_or_else(|| id.to_owned(), |category| category.name.clone());
+                k::audit_checked_defaults(name)
+            }
         });
-    }
-
-    fn describe_resolution(&mut self, file: &FileResult) {
-        self.entry.set("profile", json!(file.profile));
-        self.entry.set("profile_label", json!(file.profile_label));
-        self.entry.set("stage", json!(file.stage));
-        self.entry.set("stage_from", json!(file.stage_from));
+        if mode == Mode::Enforce {
+            self.say(tr(k::AUDIT_ENFORCED).into_owned());
+        }
+        if !file.also_matches.is_empty() {
+            self.say(k::audit_also_meets(file.also_matches.join(", ")));
+        }
     }
 
     /// Say it, and record it in the tally, the report and the results.
@@ -731,69 +768,62 @@ fn check(
 
 /// Work out what `subject` is checked against: its profile, or why it is not
 /// checked - and, in a `--staged` run, whether the cache already has it.
-fn verdict(run: &mut Run, subject: &Subject) -> Verdict {
+fn verdict(run: &mut Run<'_>, subject: &Subject) -> Verdict {
     let path = results_path(&run.ctx, subject);
-    let (rules, files) = match &mut run.judging {
-        Judging::Profile { profile, id } => {
-            let entry = profile_entry(path, id, profile_name(profile));
+    let (rules, matcher, profiles) = match &mut run.judging {
+        Judging::Profile { profile } => {
             return Verdict::Check {
                 profile: profile.clone(),
-                entry,
+                entry: profile_entry(path),
                 key: None,
             };
         }
-        Judging::Rules { rules, files } => (&*rules, files),
+        Judging::Rules {
+            rules,
+            matcher,
+            profiles,
+        } => (*rules, &*matcher, profiles),
     };
-    // A staged model resolves by its repository path; one on the line by
-    // where it is, which `resolve` makes repository-relative itself.
-    let resolution = match &subject.source {
-        Source::Staged(file) => resolve(rules, &run.ctx, Path::new(&file.path)),
-        Source::File(file) => {
-            let absolute = std::path::absolute(file).unwrap_or_else(|_| file.clone());
-            resolve(rules, &run.ctx, &absolute)
+    // A staged model is matched by its repository path; one on the line by
+    // where it is, which the context makes repository-relative.
+    let asset = match &subject.source {
+        Source::Staged(file) => run.ctx.asset(Path::new(&file.path)),
+        Source::File(file) => run
+            .ctx
+            .asset(&std::path::absolute(file).unwrap_or_else(|_| file.clone())),
+    };
+    let matched = match matcher.match_file(&asset, &mut NoProperties) {
+        FileMatch::NoCategory => return Verdict::LeftOut(tr(k::AUDIT_IGNORED).into_owned()),
+        FileMatch::Skipped {
+            by: SkippedBy::Check,
+            ..
+        } => return Verdict::LeftOut(tr(k::AUDIT_NOT_IN_CHECK).into_owned()),
+        FileMatch::Skipped { by, .. } => {
+            return Verdict::LeftOut(k::audit_skipped_labelled(by.describe(&rules.project)));
         }
+        FileMatch::Checked(matched) => matched,
     };
-    let ours = |kind: &str| rules.types()[kind].tool == crate::args::PROGRAM;
-    let resolved: Resolved = match resolution {
-        Resolution::Ignored => return Verdict::LeftOut(tr(k::AUDIT_IGNORED).into_owned()),
-        Resolution::Skipped { by, .. } => {
-            return Verdict::LeftOut(match by {
-                SkippedBy::Check => tr(k::AUDIT_NOT_IN_CHECK).into_owned(),
-                SkippedBy::Skip(index) => match rules.skip()[index].label.clone() {
-                    Some(label) => k::audit_skipped_labelled(label),
-                    None => tr(k::AUDIT_SKIPPED).into_owned(),
-                },
-            });
-        }
-        Resolution::Unmatched { kind } | Resolution::Resolved(Resolved { kind, .. })
-            if !ours(&kind) =>
-        {
-            return Verdict::LeftOut(k::audit_other_tool(rules.types()[&kind].tool.clone()));
-        }
-        Resolution::Unmatched { kind } => {
-            return Verdict::Decided {
-                entry: FileResult::unmatched(path, &kind, rules),
-                cached: false,
-            };
-        }
-        Resolution::Resolved(resolved) => resolved,
-    };
-    let entry = FileResult::resolved(path.clone(), &resolved);
-    let Some(rules_file) = resolved.rules_file.clone() else {
-        let problem = k::audit_no_rules_file(resolved.profile_id.clone(), resolved.stage.clone());
-        return Verdict::Unreadable(entry, problem);
-    };
-    let loaded = files
-        .entry(rules_file.clone())
-        .or_insert_with(|| load_rules_file(&rules_file));
-    let (profile, digest) = match loaded {
-        Ok(file) => (file.profile.clone(), file.digest.clone()),
-        Err(problem) => return Verdict::Unreadable(entry, problem.clone()),
-    };
+    let category = matched.category;
+    if category.checker != crate::args::PROGRAM {
+        return Verdict::LeftOut(k::audit_other_tool(
+            category.category.clone(),
+            category.checker.clone(),
+        ));
+    }
+    let entry = FileResult::checked(path, &matched);
+    let kind = matched.kind.map(|kind| kind.name.clone());
+    let profile = profiles
+        .entry((category.category.clone(), kind.clone()))
+        .or_insert_with(|| {
+            let name = kind.unwrap_or_else(|| category.category.clone());
+            let base = Engine::from_set(category.set.as_deref());
+            Arc::new(AuditProfile::from_settings(name, base, &matched.settings()))
+        })
+        .clone();
 
     let key = match (&subject.source, &run.staged) {
         (Source::Staged(file), Some((_, cache))) => {
-            let key = CacheKey::new(&file.path, &file.blob, &resolved, &digest, &tool());
+            let key = CacheKey::new(&file.path, &file.blob, rules.digest(), &tool());
             if let Some(cached) = cache.get(&key) {
                 return Verdict::Decided {
                     entry: cached,
@@ -811,25 +841,9 @@ fn verdict(run: &mut Run, subject: &Subject) -> Verdict {
     }
 }
 
-/// A profile's rules file: the audit profile in it, read as `--profile` reads
-/// one, and the digest of its bytes.
-fn load_rules_file(path: &Path) -> Result<RulesFile, String> {
-    let unreadable =
-        |reason: String| k::audit_profile_unreadable(path.display().to_string(), reason);
-    let json = std::fs::read_to_string(path).map_err(|error| unreadable(error.to_string()))?;
-    let profile =
-        envelope::from_json(&json).map_err(|error| unreadable(explain_audit_error(&error)))?;
-    warn_passed_over(path, &json);
-    let digest = digest_file(path).map_err(|error| unreadable(error.to_string()))?;
-    Ok(RulesFile {
-        profile: Arc::new(profile),
-        digest,
-    })
-}
-
-/// Says what a rules file or profile sets that this tool can't use - a rule it
+/// Says what an audit profile sets that this tool can't use - a rule it
 /// doesn't have, a value of the wrong kind or out of range - which it passed
-/// over for the defaults. Once per file: each is read once a run.
+/// over for the defaults.
 fn warn_passed_over(path: &Path, json: &str) {
     let problems = envelope::problems(json);
     if problems.is_empty() {

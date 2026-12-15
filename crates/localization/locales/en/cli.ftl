@@ -16,17 +16,17 @@ cli-help-models = Give any mix of models and folders. A folder stands for the FB
 cli-help-more = Run review3d-cli <command> --help to see a command's options.
 cli-help-usage-main = review3d-cli <command> <models or folders>... [options]
 cli-help-usage-optimize = review3d-cli optimize <models or folders>... --out <folder> [options]
-cli-help-usage-audit = review3d-cli audit <models or folders>... | --staged [options]
+cli-help-usage-audit = review3d-cli check <models or folders>... | --staged [options]
 cli-help-usage-info = review3d-cli info <models or folders>... [options]
 cli-help-usage-render = review3d-cli render <model>... [options]
 cli-help-usage-rules-check = review3d-cli rules check <rules.json>
 cli-help-usage-rules-explain = review3d-cli rules explain <files>... --rules <rules.json>
 cli-help-usage-rules-catalog = review3d-cli rules catalog
 cli-help-command-optimize = Simplify models, make LODs and save them as FBX.
-cli-help-command-audit = Check models against an engine's rules, or against Asset Check's.
+cli-help-command-audit = Check models against an engine's built-in rules, or against Asset Check's.
 cli-help-command-info = Show what a model holds: polygons, triangles, vertices and more.
 cli-help-command-render = Render pictures of models headlessly through the viewer's renderer: contact sheets of views and looks, each part framed on its own or all together. Its options are the render engine's: review3d-cli render --help.
-cli-help-command-rules = Check an Asset Check rules.json and its model rules files for mistakes, show which of its rules apply to a file and why, or print every rule review3d-cli checks (rules catalog) as JSON for Rule Editor.
+cli-help-command-rules = Check Asset Check's rules (rules.json and its category files) for mistakes, say how a file is checked and why, or print the category review3d-cli provides and every rule it checks (rules catalog) as JSON for Lookout.
 
 # What an option takes, shown after it: `--out <folder>`.
 cli-help-value-folder = folder
@@ -60,7 +60,7 @@ cli-help-option-if-exists = When a file it would write is already there: fail th
 cli-help-option-replace-models = Let each model's results replace the model itself, when --out and --suffix put them there.
 cli-help-option-profile = The rules to check against: unity, unreal, generic (the default), or an audit profile saved from 3D Review.
 cli-help-option-fail-on = The lowest severity that makes the run fail: error (the default, or warning with --rules), warning, info, or never.
-cli-help-option-rules = Asset Check's rules.json, which picks each model's profile and stage from its name, its folder and the branch. Not with --profile.
+cli-help-option-rules = Asset Check's rules.json: each model's category, type and settings come from its extension, name and folder. Not with --profile.
 cli-help-option-results = Write Asset Check's results to this JSON file: what is wrong with each model, why it matters and how to fix it.
 cli-help-option-staged = Check the FBX models staged for the next commit, as they are staged, instead of models named here.
 cli-help-option-files-from = Also work on the models and folders listed in this file, one per line.
@@ -73,8 +73,8 @@ cli-help-option-version = Show the version.
 ## A command line it cannot follow (exit status 2, before anything runs)
 
 cli-usage-hint = Run { $help } to see what it takes.
-cli-usage-no-command = Say what to do: optimize, audit, info or rules.
-cli-usage-unknown-command = There is no command { $command }. The commands are optimize, audit, info and rules.
+cli-usage-no-command = Say what to do: optimize, check, info or rules.
+cli-usage-unknown-command = There is no command { $command }. The commands are optimize, check, info and rules.
 cli-usage-unknown-option = There is no option { $option } here.
 cli-usage-needs-value = { $option } needs a value.
 cli-usage-takes-no-value = { $option } takes no value.
@@ -139,14 +139,14 @@ cli-optimize-written-twice = { $file } is also where { $other } goes. Give the t
 cli-optimize-failed = Couldn't optimize { $file }: { $problem }
 cli-optimize-done = Done: { $done } optimized, { $skipped } skipped, { $failed } didn't work.
 
-## audit
+## check
 
 cli-audit-start = { $count ->
         [one] Checking one model against the { $profile } profile.
        *[other] Checking { $count } models against the { $profile } profile.
     }
 cli-audit-profile-unreadable = Couldn't read the audit profile { $file }: { $reason }
-# Heads the lines saying what a rules file or profile sets that review3d-cli can't use.
+# Heads the lines saying what an audit profile sets that review3d-cli can't use.
 cli-audit-passed-over = { $file }: review3d-cli passes over what it can't use here, and goes by the defaults instead:
 cli-audit-failed = Couldn't check { $file }: { $problem }
 cli-audit-done = Done: { $done } checked, { $failed } didn't work.
@@ -155,43 +155,34 @@ cli-audit-flagged = { $count ->
        *[other] { $count } models have findings at { $severity } or worse.
     }
 
-## audit with Asset Check's rules (--rules, --staged)
+## check with Asset Check's rules (--rules, --staged)
 
 cli-audit-start-rules = { $count ->
         [one] Checking one model against the rules in { $file }.
        *[other] Checking { $count } models against the rules in { $file }.
     }
-# The profile and stage the rules gave a model, and where the stage came from.
-# `$label` is the profile's name as rules.json gives it, `$id` its id.
-cli-audit-resolved-branch = { $label } ({ $id }), { $stage } stage, from the branch
-cli-audit-resolved-profile = { $label } ({ $id }), { $stage } stage, the profile's own
-cli-audit-resolved-project = { $label } ({ $id }), { $stage } stage, the project's
-cli-audit-resolved-asset = { $label } ({ $id }), { $stage } stage, the model's own
+# The type the rules gave a model, and why: `$kind` is the type's name as the rules give it,
+# `$why` its conditions, as asset-rules words them (name starts with "SK_").
+cli-audit-checked-as = Checked as { $kind }: { $why }
+# A model no type takes. `$category` is the category's name, e.g. Models.
+cli-audit-checked-defaults = No type takes it, so { $category }' defaults apply.
+cli-audit-enforced = Its mode is Enforce: an error stops the commit.
+# Later types whose conditions also hold. `$types` is their names.
+cli-audit-also-meets = It also meets { $types }, but the first type wins.
 # A finding said on one line: `$severity` is Error, Warning or Info.
 cli-audit-finding = { $severity }: { $text }
 cli-audit-cached = Unchanged since it was last checked against these rules, so these are the results from then.
-cli-audit-ignored = Left out: no file type in the rules has its extension.
-cli-audit-other-tool = Left out: the rules have { $tool } check it.
-cli-audit-not-in-check = Left out: it isn't in the paths the rules check ("check").
-cli-audit-skipped = Left out: the rules skip it.
+cli-audit-ignored = Left out: no category in the rules takes its extension.
+# `$category` is the category it's in, `$checker` the program that checks that category.
+cli-audit-other-tool = Left out: it's in { $category }, which { $checker } checks.
+cli-audit-not-in-check = Left out: it isn't in the paths the rules check (Check).
 # `$label` is what the rules call the files they skip, e.g. Third-party.
 cli-audit-skipped-labelled = Left out: the rules skip it ({ $label }).
-cli-audit-no-rules-file = The { $profile } profile has no rules file for the { $stage } stage. Run review3d-cli rules check to see what is missing.
 cli-rules-unreadable = Couldn't read the rules { $file }: { $reason }
+cli-rules-refused = Can't use the rules { $file }: they have errors, so nothing was checked.
 cli-staged-failed = Couldn't list the staged files: { $reason }
 cli-staged-unreadable = Couldn't read what is staged: { $reason }
 cli-staged-none = No FBX models are staged.
-
-## rules check
-
-cli-rules-check-clean = No problems found in { $file }.
-cli-rules-check-problems = { $file }: { $errors ->
-        [one] one error
-       *[other] { $errors } errors
-    } and { $warnings ->
-        [one] one warning.
-       *[other] { $warnings } warnings.
-    }
 
 ## info
 

@@ -8,12 +8,13 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+use asset_rules::catalog::Catalog;
 use asset_rules::git::Repo;
 use asset_rules::results::{
     FileResult, Results, Severity as FindingSeverity, Status as FileStatus,
 };
-use asset_rules::{Resolution, Rules, StageFrom};
-use serde_json::Value;
+use asset_rules::rules::{FileMatch, Mode, NoProperties, RulesRepo};
+use serde_json::{Map, Value, json};
 
 const BINARY: &str = env!("CARGO_BIN_EXE_review3d-cli");
 
@@ -143,9 +144,9 @@ fn a_command_line_it_cannot_follow_exits_2_and_runs_nothing() {
         vec!["info", "a.fbx", "--frobnicate"],
         vec!["optimize", "a.fbx", "--lods", "0.5"],
         vec!["optimize", "a.fbx", "--out", "o", "--lods", "2"],
-        vec!["audit", "a.fbx", "--fail-on"],
+        vec!["check", "a.fbx", "--fail-on"],
         vec![
-            "audit",
+            "check",
             "a.fbx",
             "--report",
             text(&report_path),
@@ -153,7 +154,7 @@ fn a_command_line_it_cannot_follow_exits_2_and_runs_nothing() {
             "sometimes",
         ],
         vec![
-            "audit",
+            "check",
             "a.fbx",
             "--rules",
             "rules.json",
@@ -162,7 +163,7 @@ fn a_command_line_it_cannot_follow_exits_2_and_runs_nothing() {
             "--results",
             text(&results_path),
         ],
-        vec!["audit", "--staged", "a.fbx"],
+        vec!["check", "--staged", "a.fbx"],
         vec!["rules", "check"],
         vec!["rules", "explain", "a.fbx"],
     ] {
@@ -191,7 +192,7 @@ fn version_and_help_exit_0() {
     assert!(stdout(&main).contains("optimize"));
     for args in [
         &["optimize", "--help"][..],
-        &["audit", "-h"],
+        &["check", "-h"],
         &["info", "x", "--help"],
     ] {
         let help = run(args);
@@ -233,7 +234,7 @@ fn a_git_lfs_pointer_is_named_as_one() {
 fn a_folder_with_no_models_is_a_problem_not_a_success() {
     let folder = scratch("empty");
     let report_path = folder.join("report.json");
-    let output = run(&["audit", text(&folder), "--report", text(&report_path)]);
+    let output = run(&["check", text(&folder), "--report", text(&report_path)]);
     assert_eq!(status(&output), 1);
     let report = report(&report_path);
     assert_eq!(report["models"], 0);
@@ -517,7 +518,7 @@ fn audit_fails_the_run_only_at_the_fail_on_severity() {
     let folder = scratch("audit");
     let report_path = folder.join("report.json");
     let never = run(&[
-        "audit",
+        "check",
         text(&cube),
         "--fail-on",
         "never",
@@ -532,52 +533,75 @@ fn audit_fails_the_run_only_at_the_fail_on_severity() {
 
     // `info` is the least severe level, so any finding at all reaches it: the
     // run fails exactly when the model has one.
-    let any = run(&["audit", text(&cube), "--fail-on", "info"]);
+    let any = run(&["check", text(&cube), "--fail-on", "info"]);
     let has_findings = entry["worst"].is_string();
     assert_eq!(status(&any), if has_findings { 1 } else { 0 });
 }
 
 // Asset Check: `--rules`, `--results`, `--staged`, `--files-from` and the
-// `rules` commands (AC13). Each model test skips itself without the fixture,
-// as above; they need `git` on PATH, as the hook does.
+// `rules` commands (rules format 3). Each model test skips itself without the
+// fixture, as above; they need `git` on PATH, as the hook does.
 
-/// A project repository on `main` with Asset Check's rules in `rules/`: an
-/// environment-prop profile narrowed by folder, a prop profile with a stage of
-/// its own, and a prop rules file whose texel-density check is an error with a
-/// note on it.
+/// A project repository on `main` with Asset Check's rules in `rules/`: the
+/// Models category, its defaults Unity's set, an Environment prop type
+/// narrowed by folder, and a Prop type whose texel-density check is an error
+/// with a note on it.
 struct Project {
     root: PathBuf,
 }
 
-const RULES_JSON: &str = r#"{
-  "version": 1,
-  "mode": "advise",
-  "stages": ["prototype", "production"],
-  "stage": "prototype",
-  "branches": [{ "pattern": "main", "stage": "production" }],
-  "types": {
-    "texture": { "tool": "fire-cli", "extensions": ["png"] },
-    "model": { "tool": "review3d-cli", "extensions": ["fbx"] }
-  },
-  "profiles": [
-    { "id": "environment-prop", "type": "model", "label": "Environment prop",
-      "names": ["SM_*"], "paths": ["Assets/Environment/**"],
-      "rules": { "*": "models/environment.json" } },
-    { "id": "prop", "type": "model", "label": "Prop", "names": ["SM_*"], "stage": "production",
-      "rules": { "production": "models/prop.json", "prototype": "models/prop-proto.json" } }
-  ]
-}"#;
+/// review3d-cli's own catalog, as it was built with.
+fn catalog() -> Catalog {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../rules-catalog.toml");
+    Catalog::from_toml(&std::fs::read_to_string(path).expect("read")).expect("the catalog")
+}
 
-/// Written by hand, as the Asset Check plan writes one: no `enabled`, and the
-/// note under the check it explains.
-const PROP_JSON: &str = r#"{ "version": 1, "generator": "hand-written", "profile": {
-  "name": "Prop", "base": "unity", "rules": {
-    "density.texel": { "severity": "error", "note": "Quest budget for props." }
-} } }"#;
+/// `rules.json`, asking for `requires`.
+fn rules_json(requires: &str) -> String {
+    json!({
+        "version": 3, "mode": "advise", "check": ["Assets/**"],
+        "skip": [{ "label": "Third-party", "conditions": [
+            { "attribute": "folder", "operator": "in", "values": ["Assets/Plugins"] }
+        ] }],
+        "requires": { "review3d-cli": requires },
+        "categories": ["models"]
+    })
+    .to_string()
+}
 
-/// No `base`: the generic profile.
-const PLAIN_JSON: &str =
-    r#"{ "version": 1, "generator": "hand-written", "profile": { "name": "Plain", "rules": {} } }"#;
+/// The Models category file: Unity's defaults, and `types`.
+fn models_json(types: &Value) -> String {
+    let mut defaults = Map::new();
+    for (id, setting) in catalog().starting_defaults("models", Some("unity")) {
+        let mut entry = json!({ "severity": setting.severity.expect("a severity").as_str() });
+        let params: Map<String, Value> = setting.params.into_iter().collect();
+        if !params.is_empty() {
+            entry["params"] = Value::Object(params);
+        }
+        defaults.insert(id, entry);
+    }
+    json!({
+        "version": 3, "category": "models", "checker": "review3d-cli",
+        "formats": ["fbx"], "set": "unity",
+        "defaults": defaults,
+        "types": types
+    })
+    .to_string()
+}
+
+fn types() -> Value {
+    json!([
+        { "name": "Environment prop", "conditions": [
+            { "attribute": "name", "operator": "starts_with", "values": ["SM_"] },
+            { "attribute": "folder", "operator": "in", "values": ["Assets/Environment"] }
+          ], "changes": {} },
+        { "name": "Prop", "conditions": [
+            { "attribute": "name", "operator": "starts_with", "values": ["SM_"] }
+          ], "changes": {
+            "density.texel": { "severity": "error", "note": "Quest budget for props." }
+          } }
+    ])
+}
 
 impl Project {
     fn new(name: &str) -> Project {
@@ -585,10 +609,14 @@ impl Project {
             root: scratch(name),
         };
         project.git(&["init", "-q", "-b", "main"]);
-        project.write("rules/rules.json", RULES_JSON.as_bytes());
-        project.write("rules/models/prop.json", PROP_JSON.as_bytes());
-        project.write("rules/models/prop-proto.json", PLAIN_JSON.as_bytes());
-        project.write("rules/models/environment.json", PLAIN_JSON.as_bytes());
+        project.write(
+            "rules/rules.json",
+            rules_json(env!("REVIEW_VERSION")).as_bytes(),
+        );
+        project.write(
+            "rules/categories/models.json",
+            models_json(&types()).as_bytes(),
+        );
         project.git(&["add", "rules"]);
         project.git(&["commit", "-q", "--no-verify", "-m", "rules"]);
         project
@@ -641,14 +669,20 @@ impl Project {
             .expect("the binary runs")
     }
 
-    /// What `asset-rules` itself says applies to `path` here - which is what
-    /// `fire-cli`, built on the same crate, says too.
-    fn resolve(&self, path: &str) -> Resolution {
-        let rules = Rules::load(&self.path("rules/rules.json")).expect("the rules load");
+    /// The type `asset-rules` itself gives `path` here - which is what every
+    /// checker, built on the same crate, gives it too.
+    fn kind(&self, path: &str) -> Option<String> {
+        let rules = RulesRepo::load(&self.path("rules/rules.json")).expect("the rules load");
         let ctx = Repo::discover(&self.root)
             .and_then(|repo| repo.context())
             .expect("a repository");
-        asset_rules::resolve(&rules, &ctx, Path::new(path))
+        match rules
+            .matcher()
+            .match_file(&ctx.asset(Path::new(path)), &mut NoProperties)
+        {
+            FileMatch::Checked(matched) => matched.kind.map(|kind| kind.name.clone()),
+            other => panic!("{path} isn't checked: {other:?}"),
+        }
     }
 }
 
@@ -662,7 +696,7 @@ fn isolated(mut command: Command) -> Command {
 }
 
 /// Read results as any reader of them does: `asset-rules` refuses a file
-/// that is not `asset-check.results` version 1, or not shaped like it.
+/// that is not `asset-check.results` version 2, or not shaped like it.
 fn results(path: &Path) -> Results {
     Results::read(path).unwrap_or_else(|error| panic!("valid results: {error}"))
 }
@@ -675,94 +709,79 @@ fn file<'a>(results: &'a Results, path: &str) -> &'a FileResult {
         .unwrap_or_else(|| panic!("{path} is in the results"))
 }
 
-/// Gate of Asset Check step 2: a model gets the profile and stage
-/// `asset-rules` resolves for it - so the same as `fire-cli` gives it - from
-/// its name, its folder and the branch, in precedence order.
+/// A model gets the type `asset-rules` gives it - so the same as every
+/// checker gives it - from its name and its folder, the first type whose
+/// conditions hold, with why; a model no type takes gets the defaults.
 #[test]
-fn rules_give_each_model_the_profile_and_stage_asset_rules_resolves() {
+fn rules_give_each_model_the_type_asset_rules_matches() {
     let Some(cube) = cube() else { return };
-    let project = Project::new("rules-resolve");
+    let project = Project::new("rules-match");
     project.copy(&cube, "Assets/Environment/SM_Rock.fbx");
     project.copy(&cube, "Assets/Props/SM_Crate.fbx");
     project.copy(&cube, "Assets/Props/Crate.fbx");
     let results_path = project.path("results.json");
-
-    let check = |branch_stage: &str| {
-        let output = project.cli(&[
-            "audit",
-            "Assets",
-            "--recurse",
-            "--rules",
-            "rules/rules.json",
-            "--results",
-            text(&results_path),
-        ]);
-        // A warning or worse fails a run with --rules: Crate matches no profile.
-        assert_eq!(status(&output), 1, "{}", stdout(&output));
-        let results = results(&results_path);
-        assert_eq!(results.files.len(), 3);
-        for file in &results.files {
-            match project.resolve(&file.path) {
-                Resolution::Resolved(resolved) => {
-                    assert_eq!(file.profile.as_deref(), Some(&*resolved.profile_id));
-                    assert_eq!(file.stage.as_deref(), Some(&*resolved.stage));
-                    assert_eq!(file.stage_from, Some(resolved.stage_from));
-                    assert_eq!(file.kind.as_deref(), Some("model"));
-                }
-                Resolution::Unmatched { .. } => {
-                    assert_eq!(file.profile, None);
-                    assert_eq!(file.findings[0].rule, "file.no_profile");
-                }
-                Resolution::Ignored | Resolution::Skipped { .. } => {
-                    panic!("{} is left out", file.path)
-                }
-            }
-        }
-        let rock = file(&results, "Assets/Environment/SM_Rock.fbx");
-        assert_eq!(rock.profile.as_deref(), Some("environment-prop"));
-        assert_eq!(rock.stage.as_deref(), Some(branch_stage));
-        results
-    };
-
-    // On main the branch decides: production for both.
-    let on_main = check("production");
-    let prop = file(&on_main, "Assets/Props/SM_Crate.fbx");
-    assert_eq!(prop.profile.as_deref(), Some("prop"));
-    assert_eq!(prop.stage_from, Some(StageFrom::Branch));
-    assert_eq!(on_main.context.branch.as_deref(), Some("main"));
-
-    // Elsewhere the prop keeps its own stage and the rest take the project's.
-    project.git(&["checkout", "-q", "-b", "feature/rocks"]);
-    let elsewhere = check("prototype");
-    let prop = file(&elsewhere, "Assets/Props/SM_Crate.fbx");
-    assert_eq!(prop.stage.as_deref(), Some("production"));
-    assert_eq!(prop.stage_from, Some(StageFrom::Profile));
-    let rock = file(&elsewhere, "Assets/Environment/SM_Rock.fbx");
-    assert_eq!(rock.stage_from, Some(StageFrom::Project));
+    let output = project.cli(&[
+        "check",
+        "Assets",
+        "--recurse",
+        "--rules",
+        "rules/rules.json",
+        "--results",
+        text(&results_path),
+    ]);
+    // A warning or worse fails a run with --rules: the Prop's texel check.
+    assert_eq!(status(&output), 1, "{}", stdout(&output));
+    let results = results(&results_path);
+    assert_eq!(results.files.len(), 3);
+    for file in &results.files {
+        assert_eq!(file.kind, project.kind(&file.path), "{}", file.path);
+        assert_eq!(file.category.as_deref(), Some("models"));
+        assert_eq!(file.mode, Some(Mode::Advise));
+    }
+    let rock = file(&results, "Assets/Environment/SM_Rock.fbx");
+    assert_eq!(rock.kind.as_deref(), Some("Environment prop"));
+    assert_eq!(rock.also_matches, ["Prop"]);
+    let why: Vec<String> = rock.matched.iter().map(|m| m.describe()).collect();
+    assert_eq!(
+        why,
+        [
+            "name starts with \"SM_\"",
+            "folder is in \"Assets/Environment\""
+        ]
+    );
+    assert_eq!(
+        file(&results, "Assets/Props/SM_Crate.fbx").kind.as_deref(),
+        Some("Prop")
+    );
+    assert_eq!(file(&results, "Assets/Props/Crate.fbx").kind, None);
+    assert_eq!(results.context.branch.as_deref(), Some("main"));
+    let said = stdout(&output);
+    assert!(
+        said.contains("Checked as Environment prop: name starts with \"SM_\""),
+        "{said}"
+    );
+    assert!(
+        said.contains("It also meets Prop, but the first type wins."),
+        "{said}"
+    );
+    assert!(
+        said.contains("No type takes it, so Models' defaults apply."),
+        "{said}"
+    );
 }
 
-/// `rules.json` version 2: a model outside `check`, or matching `skip`, isn't
-/// checked or reported; one named on the line gets a line saying why.
+/// A model outside Check, or that a Skip entry takes, isn't checked or
+/// reported; one named on the line gets a line saying why.
 #[test]
 fn models_the_rules_skip_are_left_out() {
     let Some(cube) = cube() else { return };
     let project = Project::new("rules-skip");
-    let rules = RULES_JSON
-        .replacen("\"version\": 1,", "\"version\": 2,", 1)
-        .replacen(
-            "\"types\":",
-            r#""check": ["Assets/**"],
-  "skip": [{ "label": "Third-party", "paths": ["Assets/Plugins/**"] }],
-  "types":"#,
-            1,
-        );
-    project.write("rules/rules.json", rules.as_bytes());
     project.copy(&cube, "Assets/Props/SM_Crate.fbx");
     project.copy(&cube, "Assets/Plugins/SM_Lib.fbx");
     project.copy(&cube, "Docs/SM_Diagram.fbx");
     let results_path = project.path("results.json");
     let output = project.cli(&[
-        "audit",
+        "check",
         "Assets/Props/SM_Crate.fbx",
         "Assets/Plugins/SM_Lib.fbx",
         "Docs/SM_Diagram.fbx",
@@ -791,7 +810,7 @@ fn results_say_what_why_and_how_with_the_note() {
     project.copy(&cube, "Assets/Props/SM_Crate.fbx");
     let results_path = project.path("results.json");
     let output = project.cli(&[
-        "audit",
+        "check",
         "Assets/Props/SM_Crate.fbx",
         "--rules",
         "rules/rules.json",
@@ -836,6 +855,7 @@ fn results_say_what_why_and_how_with_the_note() {
     let raw_finding = &raw["files"][0]["findings"][0];
     assert!(raw_finding.get("fix").is_some_and(Value::is_null));
     assert_eq!(raw["schema"], "asset-check.results");
+    assert_eq!(raw["version"], 2);
 }
 
 /// `--results` with a `--profile` instead of rules, and a model that cannot be
@@ -848,7 +868,7 @@ fn a_model_that_cannot_be_read_is_unreadable_in_the_results() {
     std::fs::write(&broken, b"not an FBX at all").expect("written");
     let results_path = folder.join("results.json");
     let output = run(&[
-        "audit",
+        "check",
         text(&cube),
         text(&broken),
         "--profile",
@@ -863,7 +883,8 @@ fn a_model_that_cannot_be_read_is_unreadable_in_the_results() {
     assert_eq!(results.files.len(), 2);
     let [checked, unreadable] = [&results.files[0], &results.files[1]];
     assert_eq!(checked.status, FileStatus::Checked);
-    assert_eq!(checked.profile.as_deref(), Some("unity"));
+    assert_eq!(checked.category.as_deref(), Some("models"));
+    assert_eq!(checked.kind, None);
     assert!(!checked.findings.is_empty());
     assert_eq!(unreadable.status, FileStatus::Unreadable);
     assert!(unreadable.problem.as_deref().is_some_and(|p| !p.is_empty()));
@@ -894,7 +915,7 @@ fn staged_models_are_checked_as_staged_and_then_from_the_cache() {
     let report_path = project.path("report.json");
     let staged = || {
         project.cli(&[
-            "audit",
+            "check",
             "--staged",
             "--rules",
             "rules/rules.json",
@@ -935,7 +956,7 @@ fn nothing_staged_checks_nothing_and_passes() {
     project.git(&["add", "Assets"]);
     let results_path = project.path("results.json");
     let output = project.cli(&[
-        "audit",
+        "check",
         "--staged",
         "--rules",
         "rules/rules.json",
@@ -946,20 +967,16 @@ fn nothing_staged_checks_nothing_and_passes() {
     assert!(results(&results_path).files.is_empty());
 }
 
-/// A rules.json asking for a newer tool says so, as a finding of the run's.
+/// Rules asking for a newer tool say so, as a finding of the run's.
 #[test]
 fn a_tool_older_than_the_rules_ask_says_what_to_update() {
     let Some(cube) = cube() else { return };
     let project = Project::new("too-old");
-    let newer = RULES_JSON.replace(
-        r#""mode": "advise","#,
-        r#""mode": "advise", "requires": { "review3d-cli": "99.0.0" },"#,
-    );
-    project.write("rules/rules.json", newer.as_bytes());
+    project.write("rules/rules.json", rules_json("99.0.0").as_bytes());
     project.copy(&cube, "Assets/Environment/SM_Rock.fbx");
     let results_path = project.path("results.json");
     let output = project.cli(&[
-        "audit",
+        "check",
         "Assets/Environment/SM_Rock.fbx",
         "--rules",
         "rules/rules.json",
@@ -971,6 +988,39 @@ fn a_tool_older_than_the_rules_ask_says_what_to_update() {
     assert_eq!(results.findings.len(), 1);
     assert_eq!(results.findings[0].rule, "tool.too_old");
     assert!(results.findings[0].how.contains("99.0.0"));
+}
+
+/// Rules with an error are refused whole: nothing is checked, and the run
+/// says why, with exit status 2.
+#[test]
+fn rules_with_an_error_are_refused() {
+    let project = Project::new("rules-refused");
+    let mut types = types();
+    types[0]["changes"] = json!({ "geometry.ngon": { "severity": "error" } });
+    project.write(
+        "rules/categories/models.json",
+        models_json(&types).as_bytes(),
+    );
+    if let Some(cube) = cube() {
+        project.copy(&cube, "Assets/Environment/SM_Rock.fbx");
+    }
+    let results_path = project.path("results.json");
+    let output = project.cli(&[
+        "check",
+        "Assets/Environment/SM_Rock.fbx",
+        "--rules",
+        "rules/rules.json",
+        "--results",
+        text(&results_path),
+    ]);
+    assert_eq!(status(&output), 2, "{}", stdout(&output));
+    let said = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(
+        said.contains("they have errors, so nothing was checked"),
+        "{said}"
+    );
+    assert!(said.contains("geometry.ngon"), "{said}");
+    assert!(!results_path.exists());
 }
 
 /// `--files-from`: one path per line, in UTF-8 or the UTF-16 Windows
@@ -1010,7 +1060,7 @@ fn a_list_names_the_models_one_per_line() {
     let empty = folder.join("empty.txt");
     std::fs::write(&empty, "\n").expect("list");
     let output = run(&[
-        "audit",
+        "check",
         "--files-from",
         text(&empty),
         "--report",
@@ -1023,22 +1073,17 @@ fn a_list_names_the_models_one_per_line() {
     assert_eq!(status(&output), 1, "a list that is not there is a problem");
 }
 
-/// `rules check` lists a configuration's problems and fails on any;
-/// `rules explain` says which rules apply to a file, and why.
+/// `rules check` lists the rules' problems, exiting 2 on an error;
+/// `rules explain` says how a file is checked, and why.
 #[test]
 fn the_rules_commands_check_and_explain() {
     let project = Project::new("rules-commands");
     let clean = project.cli(&["rules", "check", "rules/rules.json"]);
     assert_eq!(status(&clean), 0, "{}", stdout(&clean));
-
-    let broken = RULES_JSON.replace("models/environment.json", "models/missing.json");
-    project.write("rules/broken.json", broken.as_bytes());
-    let output = project.cli(&["rules", "check", "rules/broken.json"]);
-    assert_eq!(status(&output), 1);
     assert!(
-        stdout(&output).contains("missing.json"),
+        stdout(&clean).contains("No problems."),
         "{}",
-        stdout(&output)
+        stdout(&clean)
     );
 
     let output = project.cli(&[
@@ -1050,51 +1095,43 @@ fn the_rules_commands_check_and_explain() {
     ]);
     assert_eq!(status(&output), 0);
     let explained = stdout(&output);
-    assert!(explained.contains("environment-prop"), "{explained}");
-    assert!(explained.contains("production"), "{explained}");
+    assert!(explained.contains("Type: Environment prop"), "{explained}");
+    assert!(
+        explained.contains("Mode: Advise, the project's"),
+        "{explained}"
+    );
 
     let output = project.cli(&["rules", "check", "rules/nowhere.json"]);
-    assert_eq!(status(&output), 1);
+    assert_eq!(status(&output), 2);
 
-    // The model rules files are read against review3d-cli's catalog: a
-    // misspelt rule is an error for rules check, and a warning for audit,
-    // which passes it over.
+    // The categories review3d-cli checks are read against its catalog: a
+    // misspelt rule is an error.
+    let mut types = types();
+    types[0]["changes"] = json!({ "geometry.ngon": { "severity": "error" } });
     project.write(
-        "rules/models/environment.json",
-        br#"{ "version": 1, "profile": { "name": "Environment", "rules": {
-              "geometry.ngon": { "severity": "error" } } } }"#,
+        "rules/categories/models.json",
+        models_json(&types).as_bytes(),
     );
     let output = project.cli(&["rules", "check", "rules/rules.json"]);
-    assert_eq!(status(&output), 1);
+    assert_eq!(status(&output), 2);
     assert!(
         stdout(&output).contains(
-            r#"error: models/environment.json rules["geometry.ngon"]: review3d-cli has no rule "geometry.ngon""#
+            r#"error: categories/models.json: types[0].changes.geometry.ngon: review3d-cli has no rule "geometry.ngon" for Models"#
         ),
         "{}",
         stdout(&output)
     );
-    if let Some(cube) = cube() {
-        project.copy(&cube, "Assets/Environment/SM_Rock.fbx");
-        let output = project.cli(&[
-            "audit",
-            "Assets/Environment/SM_Rock.fbx",
-            "--rules",
-            "rules/rules.json",
-            "--fail-on",
-            "never",
-        ]);
-        let said = String::from_utf8_lossy(&output.stderr).into_owned();
-        assert!(said.contains("passes over what it can't use"), "{said}");
-        assert!(said.contains("geometry.ngon"), "{said}");
-    }
 
-    // Every rule it checks, for Rule Editor.
+    // The category and every rule it checks, for Lookout.
     let output = project.cli(&["rules", "catalog"]);
     assert_eq!(status(&output), 0);
-    let catalog = asset_rules::catalog::Catalog::from_json(&stdout(&output)).expect("its JSON");
+    let catalog = Catalog::from_json(&stdout(&output)).expect("its JSON");
     assert_eq!(catalog.tool, "review3d-cli");
     assert_eq!(catalog.rules.len(), 48);
-    assert_eq!(catalog.bases, ["unity", "unreal", "generic"]);
+    assert_eq!(
+        catalog.categories[0].default_sets,
+        ["unity", "unreal", "generic"]
+    );
     assert!(catalog.check(catalog.version.as_deref()).is_empty());
 }
 
