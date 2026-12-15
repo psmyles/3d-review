@@ -724,7 +724,7 @@ and one that is not there renders as its alt text.
 
 ### `audit` — `review-audit`
 
-The model audit behind the Aud workspace, as a pure library so `review3d-cli audit`
+The model audit behind the Aud workspace, as a pure library so `review3d-cli check`
 writes the same report the viewer does. `#![forbid(unsafe_code)]`; depends on
 `review-model`, `glam`, `serde`, `review-prof` and `asset-rules` — deliberately
 **not** on `review-optimize`, which is an FFI site the audit has no need of. Its
@@ -750,8 +750,10 @@ catalog's.
   `AuditReport`.
 - `profile/` — `AuditProfile` (built-in Unity / Unreal / Generic, editable, the
   catalog's defaults), the parameter specs the Inspector edits (generated from
-  the catalog), `sanitize`, and the versioned JSON envelope, read as asset-rules'
-  `Rule::settings` reads a rules file for both checkers.
+  the catalog), `sanitize`, `from_settings` (the profile Asset Check's rules give
+  a file), and the versioned JSON envelope (version 2: a plain map of rule
+  settings, a category's `defaults` in shape), read as asset-rules'
+  `Rule::settings` reads a setting for every checker.
 - `checks/` — one file per category. Work is per node and merged in node order,
   so a report does not depend on the thread count. Each result keeps a
   `measure_key` of the parameters that change what it *measures*; `run` given
@@ -1193,18 +1195,19 @@ report's coverage and any mismatch.
 The console tool shipped beside the viewer as `review3d-cli` (`docs/cli.md` is
 its reference; the package keeps the name `review-cli`, since a Cargo package
 name cannot start with a digit, and was the binary's name up to 0.8.0):
-`optimize`, `audit` and `info` over any mix of models and folders, for scripts,
+`optimize`, `check` and `info` over any mix of models and folders, for scripts,
 pipelines and Launcher. It links the libraries the viewer's Opt and Aud
 workspaces call — `import`, `optimize`, `audit`, `labels` — and nothing that
 draws, so a run measures and writes exactly what the viewer would, with no GPU.
 
-It is also Asset Check's model checker (`asset-check-plan.md` AC13, in
-the rules repository): `audit --rules / --results / --staged` and the `rules`
-command. Everything about *which* rules apply to a file — `rules.json`, its
-resolution, the results format, the git helpers, the cache — is the external
-`asset-rules` crate, by git tag, shared with `fire-cli`, so the two checkers
-cannot drift apart; this crate only runs the checks and words the findings.
-Its rules files are ordinary audit profiles, so the viewer's editor writes them.
+It is also Asset Check's model checker, providing the Models category (Lookout's
+`docs/CHECKERS.md`): `check --rules / --results / --staged` and the `rules`
+command. Everything about *how* a file is checked — rules format 3, matching a
+file to its category and type, its settings and mode, the catalog and results
+formats, the git helpers, the cache — is the external `asset-rules` crate,
+shared with every checker, so they cannot drift apart; this crate only runs the
+checks and words the findings. The rules are edited in Lookout; the viewer's
+Aud workspace edits its own profiles.
 
 - `args.rs` — the command line. One table is both what is accepted and what
   `--help` lists. Parsing is all or nothing: anything wrong is exit status 2 and
@@ -1220,10 +1223,11 @@ Its rules files are ordinary audit profiles, so the viewer's editor writes them.
   will write is known before it loads (`export::planned_files`, the export's own
   naming), so `--if-exists` costs nothing and no model can write over another, or
   over a model being read (`--replace-models` lets a model replace itself).
-- `audit.rs` — each model checked against its profile (`--profile`'s, or the
-  one `rules.json` resolves), its entry carrying the `3d-review.audit-report`
-  document; `--fail-on` is the run's verdict. Two passes: in order on the main
-  thread, what each model is checked against (resolution, rules files, the
+- `audit.rs` — `check`: each model checked against its profile (`--profile`'s,
+  or the one its type's settings make), its entry carrying the
+  `3d-review.audit-report` document; `--fail-on` is the run's verdict, and rules
+  with an error are refused (exit status 2). Two passes: in order on the main
+  thread, what each model is checked against (matching, its type's profile, the
   cache); then the loads and audits on up to four workers, each model's lines
   held and said in the models' order, so output, report and results do not
   depend on which finished first.
@@ -1232,9 +1236,9 @@ Its rules files are ordinary audit profiles, so the viewer's editor writes them.
   profile's `note`.
 - `staged.rs` — `--staged`: the staged `.fbx` files, through `asset-rules`' git
   helpers.
-- `rules.rs` — `rules check` / `rules explain`, `asset-rules`' own (`check` also
-  reads the model rules files against the catalog), `rules catalog`, and the
-  repository context resolution reads.
+- `rules.rs` — `rules check` / `rules explain`, `asset-rules`' own (`check`
+  reads the Models category against the catalog), `rules catalog`, and the
+  repository context matching reads.
 - `info.rs` — the stats card's counts.
 - `report.rs` — the `--report` document: flat run-wide counts for a tool's
   results, an entry per model, removed before a run and written after it.

@@ -9,15 +9,15 @@ viewer would.
 
 Up to 0.8.0 it was called `review-cli`, and 0.9.0's pre-release builds called it
 `3d-review-cli` - a name PowerShell cannot run as typed, since it reads `3d` as a
-number. Scripts that call it by an old name need the new one, and so does an Asset
-Check `rules.json`, which names it as the `model` type's `tool` and in `requires`.
+number. Scripts that call it by an old name need the new one, and so do Asset
+Check's rules, which name it as the Models category's `checker` and in `requires`.
 Setup removes an old `review-cli.exe` or `3d-review-cli.exe` from the install
 folder, and on macOS **Install Command Line Tool...** removes an old
 `/usr/local/bin/review-cli` or `/usr/local/bin/3d-review-cli` link into the app.
 
 ```text
 review3d-cli optimize <models or folders>... --out <folder> [options]
-review3d-cli audit    <models or folders>... | --staged [options]
+review3d-cli check    <models or folders>... | --staged [options]
 review3d-cli info     <models or folders>... [options]
 review3d-cli rules check <rules.json>
 review3d-cli rules explain <files>... --rules <rules.json>
@@ -26,8 +26,10 @@ review3d-cli --version | --help | <command> --help
 ```
 
 It is also the model half of **Asset Check**, which checks the art committed to a
-Unity project against a technical artist's rules: `audit --rules`, `--results`,
-`--staged` and the `rules` commands (see [Asset Check](#asset-check) below).
+Unity project against a technical artist's rules: `check --rules`, `--results`,
+`--staged` and the `rules` commands (see [Asset Check](#asset-check) below). Up to
+0.10.0 `check` was called `audit`; every checker now has the same commands
+(Lookout's `docs/CHECKERS.md`).
 
 ## Where it is installed
 
@@ -94,7 +96,7 @@ fetches it.
 
 ## Options every model command takes
 
-`optimize`, `audit` and `info`; the `rules` commands take none of these.
+`optimize`, `check` and `info`; the `rules` commands take none of these.
 
 | Option | |
 |---|---|
@@ -241,11 +243,11 @@ The custom attributes are also what the simplifier keeps: a vertex whose
 of any level reaches across two CAD faces. `--strip-custom-attributes` leaves
 them out of the file once they have done that.
 
-## audit
+## check
 
 ```text
-review3d-cli audit Assets/Models --recurse --profile unity --report audit.json
-review3d-cli audit hero.fbx --profile team-profile.json --fail-on warning
+review3d-cli check Assets/Models --recurse --profile unity --report check.json
+review3d-cli check hero.fbx --profile team-profile.json --fail-on warning
 ```
 
 Checks each model against an engine profile, as the Aud workspace does.
@@ -253,14 +255,18 @@ Checks each model against an engine profile, as the Aud workspace does.
 | Option | |
 |---|---|
 | `--profile unity\|unreal\|generic\|<file>` | A built-in profile, or one saved from the Aud workspace (**Save profile**). `generic` is the default. The viewer's last-used profile is never read: a run does what its command line says, on any machine. A file literally named `unity` is passed as `./unity`. |
-| `--rules <rules.json>` | Asset Check's rules instead: each model's profile and stage come from its name, its folder and the branch. Not with `--profile` (exit status 2). |
+| `--rules <rules.json>` | Asset Check's rules instead: each model's category, type and settings come from its extension, its name and its folder. Not with `--profile` (exit status 2). |
 | `--fail-on error\|warning\|info\|never` | The least severe finding that fails the run (exit status 1). `error` is the default, and `warning` with `--rules`. A model with such a finding is still checked, and its entry is `done` and `flagged`. |
 | `--results <file>` | Write Asset Check's results to this JSON file. |
 | `--staged` | Check the models (`.fbx`, `.gltf`, `.glb`) staged for the next commit in the working folder's repository, as staged, instead of models named on the line. |
 
+`--rules`, `--results`, `--staged`, `--files-from` and `--progress-bar` are every
+checker's; `--profile`, `--fail-on`, `--recurse` and `--report` are 3D Review's own.
+
 Each model's lines are the Aud workspace's **Copy summary**: the counts, then
-one line per failing check, worst first. With `--rules`, the line before them
-names the profile and stage the rules gave the model.
+one line per failing check, worst first. With `--rules`, the lines before them
+say the type the rules gave the model and why, or that it gets the Models
+defaults, its mode when it's Enforce, and the later types it also meets.
 
 Several models are checked at once, up to four on a machine with the cores for
 it: loading a model is one thread's work, so a batch finishes in a fraction of
@@ -269,42 +275,41 @@ the output, the report and the results are the same however the work fell.
 
 ### A profile file
 
-**Save profile** writes every setting; a file written by hand needs only what it
-changes, so a technical artist can keep one short:
+**Save profile** writes every rule's setting, in the shape of a category's
+`defaults` in Asset Check's rules, with the built-in set it started from:
 
 ```json
 {
-  "version": 1,
-  "generator": "hand-written",
-  "profile": {
-    "name": "Prop",
-    "base": "unity",
-    "rules": {
-      "geometry.triangle_budget": { "severity": "error", "params": { "max_per_object": 5000 },
-                                    "note": "Quest budget for props." },
-      "geometry.ngons": { "enabled": false }
-    }
+  "version": 2,
+  "generator": "3D Review audit v0.11.0",
+  "name": "Prop",
+  "set": "unity",
+  "defaults": {
+    "geometry.triangle_budget": { "severity": "error", "params": { "max_per_object": 5000, "max_total": 50000 },
+                                  "note": "Quest budget for props." },
+    "geometry.ngons": { "severity": "off" }
   }
 }
 ```
 
-- `base` is the built-in the profile starts from: `unity`, `unreal` or
-  `generic`, the default.
-- A rule listed is switched on unless it says `"enabled": false`. A severity or a
-  parameter it leaves out is the base's, as is every rule it does not list.
-- `note` is the technical artist's word on the rule. Asset Check's results show
-  it under the tool's own explanation. The viewer's profile editor does not show
-  or edit notes, but keeps them: a profile loaded and saved again from the viewer
-  still has every one.
-- Rules this version does not know are skipped, a rule whose settings cannot be
-  read takes its default, and numbers are brought back into the range the editor
-  allows.
+- `set` is the built-in the profile starts from: `unity`, `unreal` or `generic`,
+  the default. It also words why each check matters for that engine.
+- A rule's `severity` is `off`, `info`, `warning` or `error`. A severity or a
+  parameter a hand-written setting leaves out is the set's, as is every rule the
+  file does not list.
+- `note` is the technical artist's word on the rule. The viewer's profile editor
+  does not show or edit notes, but keeps them: a profile loaded and saved again
+  from the viewer still has every one.
+- Rules this version does not know are skipped, a parameter value it can't take
+  is the set's, and numbers are brought back into the range the editor allows.
+- A version 1 file, saved by 3D Review 0.10.0 or earlier, isn't read: make the
+  profile again in Aud and save it.
 
 ## Asset Check
 
 ```text
-review3d-cli audit --staged --rules rules/rules.json --results .git/asset-check/results-review3d-cli.json
-review3d-cli audit --files-from changed.txt --rules rules/rules.json --results results.json
+review3d-cli check --staged --rules rules/rules.json --results .git/asset-check/results-review3d-cli.json
+review3d-cli check --files-from changed.txt --rules rules/rules.json --results results.json
 review3d-cli rules check rules/rules.json
 review3d-cli rules explain Assets/Art/Props/SM_Crate.fbx --rules rules/rules.json
 ```
@@ -312,38 +317,37 @@ review3d-cli rules explain Assets/Art/Props/SM_Crate.fbx --rules rules/rules.jso
 Asset Check checks the art committed to a Unity project against a technical
 artist's rules, from a git `pre-commit` hook, a Fork command, the Unity editor or
 CI, and shows the artist what is wrong, why, and how to fix it. `fire-cli` checks
-the images and `review3d-cli` the models. Both decide which rules apply to a file
-through one shared crate, [`asset-rules`](https://github.com/psmyles/asset-rules),
-so they always give a file the same answer, and both write one results format.
-The design is `asset-check-plan.md` in the rules repository; this tool's part
-is its AC13.
+the textures and `review3d-cli` the models. Every checker decides how a file is
+checked through one shared crate, [`asset-rules`](https://github.com/psmyles/asset-rules),
+so they always give a file the same answer, and they all write one results
+format. The rules format, the catalog and the results are defined in Lookout's
+design documents (`docs/FORMAT.md` and `docs/CHECKERS.md`), and the rules are
+edited in Lookout.
 
 ### --rules
 
-`rules.json` lives in the rules repository, a submodule only the technical
-artist writes. For each model it gives:
+The rules (`rules.json` and one file per category in `categories/`) live in the
+rules repository, a submodule only the technical artist writes. For each model
+they give:
 
-1. **Its type**, from its extension. A file no type claims, or one another tool
-   checks, is left out: it is a `skipped` entry in the report and not in the
-   results.
-2. **Its profile**: the first of that type, in file order, whose `names` match the
-   file name without its extension (and whose `paths`, if it has any, match its
-   path in the repository). One that matches none gets a single finding,
-   `file.no_profile`: a warning, or an error in enforce mode, whose "how" lists the
-   names that would match.
-3. **Its stage**: the branch's (`branches[]`), else the profile's own, else the
-   project's.
-4. **Its rules file**: the profile's file for that stage, else its `"*"` file. It
-   is a profile file, loaded as `--profile` loads one ([A profile
-   file](#a-profile-file)). A profile with no file for the stage, or a file that
-   cannot be read, makes that model unreadable.
+1. **Its category**, from its extension. A file no category takes, or one in a
+   category another checker provides, is left out: it is a `skipped` entry in the
+   report and not in the results. So is a file outside the paths Check lists, or
+   one a Skip entry takes.
+2. **Its type**: the first of the category's types, in order, whose conditions
+   all hold (its name, its folder). A model no type takes gets the category's
+   defaults.
+3. **Its settings**: the category's defaults with the type's changes, worded for
+   the category's `set` (`unity`, `unreal` or `generic`).
+4. **Its mode**: the type's own, else the category's, else the project's. The
+   Asset Check window offers Commit anyway unless an Error finding is in a file
+   whose mode is Enforce.
 
-The current folder's repository is where the branch comes from and what `paths`
-are matched against; outside a repository there is no branch, and only profiles
-without `paths` can match. When `rules.json`'s `requires` asks for a newer
+Rules with an error are refused whole: nothing is checked, the errors are listed
+on standard error, and the exit status is 2. When `requires` asks for a newer
 `review3d-cli`, the run has one more finding, `tool.too_old`, saying what to
-update. A `rules.json` too new to read at all is a problem that stops the run,
-and the results still carry that finding when it can be made.
+update. Rules too new to read at all are refused the same way, and the results
+still carry that finding when it can be made.
 
 ### --staged
 
@@ -356,7 +360,7 @@ left out. A commit with no models in it is a run with nothing to do: exit status
 
 With `--rules`, each model's results are cached in `.git/asset-check/cache/`
 (the repository's common git folder, shared by its worktrees), keyed on the staged
-content, the rules file that applied, this tool's version and the stage. A model
+content, its path, the rules and this tool's version. A model
 already checked is not checked again: the Fork command's check fills the cache,
 and the hook's check of the same commit is then all but instant. A cached model's
 report entry says `"cached": true` and has no `audit` document; its lines say it
@@ -370,16 +374,21 @@ index a hook reads is the one git itself is committing.
 ```json
 {
   "schema": "asset-check.results",
-  "version": 1,
-  "tool": { "name": "review3d-cli", "version": "0.9.0" },
+  "version": 2,
+  "tool": { "name": "review3d-cli", "version": "0.11.0" },
   "rules": { "commit": "1a2b3c4", "digest": "sha256:..." },
-  "context": { "branch": "main", "mode": "advise" },
+  "context": { "branch": "main" },
   "findings": [],
   "files": [
     {
       "path": "Assets/Art/Props/SM_Crate.fbx",
-      "type": "model", "profile": "prop", "profile_label": "Prop",
-      "stage": "production", "stage_from": "branch",
+      "category": "models",
+      "type": "Prop",
+      "matched": [
+        { "attribute": "name", "operator": "starts_with", "values": ["SM_"], "tested": "SM_Crate" }
+      ],
+      "also_matches": [],
+      "mode": "advise",
       "status": "checked", "problem": null,
       "findings": [
         {
@@ -405,9 +414,11 @@ the path is removed first, on a refused command line too, as `--report` is.
 
 - **`files`**: one entry per model, in the order checked. `path` is the model's
   path in the repository, with `/` separators (outside one, the path as reached).
-  `status` is `checked`, or `unreadable` with `problem` saying why: an FBX that
-  would not load, a Git LFS pointer, staged content that could not be read, a
-  profile with no rules file for the stage.
+  `category` and `type` are what the rules gave it (`type` is `null` for a model
+  no type takes), `matched` is why, `also_matches` the later types it also meets,
+  and `mode` its mode. `status` is `checked`, or `unreadable` with `problem`
+  saying why: an FBX that would not load, a Git LFS pointer, staged content that
+  could not be read.
 - **One finding per failing check**, worst first. `title` is the check's name;
   `what` says what was found, how much of the model it is in, and the figure
   measured against the limit; `why` and `how` are the Inspector's own text for the
@@ -419,40 +430,30 @@ the path is removed first, on a refused command line too, as `--report` is.
 - **`findings`** at the top are the run's own, such as `tool.too_old`.
 
 Without `--rules`, results are written all the same, for a tool showing a
-`--profile` run: `type` is `model`, `profile` is the `--profile` value as given,
-`profile_label` its name, `stage` and `stage_from` are `null`, the mode is
-`advise`, and `rules.digest` is the profile file's (a built-in's saved form for a
+`--profile` run: `category` is `models`, `type` is `null`, the mode is `advise`,
+and `rules.digest` is the profile file's (a built-in's saved form for a
 built-in).
 
 ### rules check, rules explain and rules catalog
 
-For the technical artist. `rules check` lists the problems in a `rules.json` -
-an unknown type, stage or tool, a stage with no rules file, a rules file that is
-not there, an invalid or never-matching pattern, a duplicate id, an unknown field
-- and in each model rules file it names, read against review3d-cli's rules
-catalog: a rule review3d-cli doesn't have, a parameter of the wrong kind or out
-of range, a field it doesn't know (`fire-cli` checks the texture rules files).
-One per line, and it exits 1 if there is any, warnings included, so a CI step can
-stop on it. `rules catalog` prints every rule review3d-cli checks - its
-category, parameters, defaults per engine and texts - as JSON, with the tool's
-version, for Rule Editor. `rules explain` says, for each file given, which type, profile, stage
-and rules file apply to it and why, or which patterns it was tried against and
-did not match; the files need not exist. Their text is `asset-rules`', in English.
+For the technical artist. `rules check` lists the problems in the rules, as
+Lookout's `docs/FORMAT.md` lists them, each with its file and where in it -
+errors, which make every checker refuse the rules, and warnings - reading the
+categories review3d-cli checks against its catalog: a rule review3d-cli doesn't
+have, a parameter of the wrong kind or out of range, a set it doesn't offer. It
+exits 2 on an error and 1 on a warning, so a CI step can stop on either. `rules
+catalog` prints the category review3d-cli provides and every rule it checks - its
+rule set, description, parameters, defaults per set and texts - as JSON, with the
+tool's version, for Lookout. `rules explain` says, for each file given, how it is
+checked: its category, whether Check or a Skip entry leaves it out, every type
+tried in order and the condition that decided it, the later types it also meets,
+and its mode; the files need not exist. Their text is `asset-rules`', in English.
 
 ### Building against unreleased asset-rules
 
-The workspace depends on `asset-rules` by tag. To build against a checkout beside
-this one, patch it for that one command:
-
-```sh
-cargo build --config 'patch."https://github.com/psmyles/asset-rules".asset-rules.path="../asset-rules"'
-```
-
-Nothing outside this repository is involved - no `.cargo/config.toml` above it -
-so no other build picks the patch up, and this repository's own config (committed:
-it carries the static CRT, D25) stays as it is. The path is relative to the folder
-cargo runs in. The build writes the local checkout into `Cargo.lock`, so
-`git checkout Cargo.lock` afterwards; never commit a lock it wrote.
+Until asset-rules 0.3.0 is tagged, the workspace depends on it by path: a checkout
+of it beside this one, on its `format-3` branch. Once it's tagged the workspace
+depends on the tag again (Lookout's `docs/PLAN.md`, phase 6).
 
 ## info
 
@@ -567,7 +568,7 @@ had per-object settings, `overrides` gives `rebound`, `by_position` and `dropped
 These are the figures the Opt workspace's stats cards show, against the same
 baseline.
 
-### audit
+### check
 
 Top level: `profile` (`unity`, `unreal`, `generic` or the file as given; `null`
 with `--rules`), `rules` (the `rules.json` as given, with `--rules` only),
@@ -575,10 +576,10 @@ with `--rules`), `rules` (the `rules.json` as given, with `--rules` only),
 with a finding at `fail_on` or worse), and `errors`, `warnings`, `infos` (failing
 checks of each severity, over every model).
 
-With `--rules`, every entry also has `profile`, `profile_label`, `stage` and
-`stage_from`, as the results have them, and a model no profile matches is `done`,
-with its `file.no_profile` finding counted in `warnings` (or `errors`). A model of
-another tool's type is `skipped`.
+With `--rules`, every entry also has `category`, `type`, `matched` (why, in
+words), `also_matches` and `mode`, as the results have them; a model no type takes
+is checked against the category's defaults. A model in another checker's
+category, or one the rules leave out, is `skipped`.
 
 Each entry, when `done`: `flagged`, `worst` (the worst severity found, or `null`),
 `errors`, `warnings`, `infos` (this model's failing checks of each severity),
