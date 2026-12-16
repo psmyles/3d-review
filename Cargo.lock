@@ -189,6 +189,7 @@ dependencies = [
 [[package]]
 name = "asset-rules"
 version = "0.3.0"
+source = "git+https://github.com/psmyles/asset-rules?tag=v0.3.0#ec17d5d10c4cc8eaaf98036b976e4e6909712458"
 dependencies = [
  "globset",
  "serde",

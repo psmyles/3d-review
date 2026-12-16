@@ -52,10 +52,10 @@ rust-version = "1.99"
 anyhow = "1"
 # Asset Check's shared core: how a file is checked (rules format 3, matching), the
 # catalog and results formats, the git helpers and the cache, so every checker gives
-# the same file the same answer. By path, from a checkout beside this one on its
-# `format-3` branch, until asset-rules 0.3.0 is tagged; then by tag again (Lookout's
-# docs/PLAN.md, phase 6).
-asset-rules = { path = "../asset-rules" }
+# the same file the same answer. By tag, never by branch. To build against
+# unreleased changes, patch it to a checkout beside this one for a single command,
+# with `--config` (`docs/cli.md`).
+asset-rules = { git = "https://github.com/psmyles/asset-rules", tag = "v0.3.0" }
 # Silent background updates from the GitHub releases (Windows), shared with Fire
 # and Launcher: `review3d-update.exe` beside the viewer is its updater
 # (`crates/update`). By tag, never by branch; patch it for a single command like

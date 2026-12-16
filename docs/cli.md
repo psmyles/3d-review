@@ -451,9 +451,18 @@ and its mode; the files need not exist. Their text is `asset-rules`', in English
 
 ### Building against unreleased asset-rules
 
-Until asset-rules 0.3.0 is tagged, the workspace depends on it by path: a checkout
-of it beside this one, on its `format-3` branch. Once it's tagged the workspace
-depends on the tag again (Lookout's `docs/PLAN.md`, phase 6).
+The workspace depends on `asset-rules` by tag. To build against a checkout beside
+this one, patch it for that one command:
+
+```sh
+cargo build --config 'patch."https://github.com/psmyles/asset-rules".asset-rules.path="../asset-rules"'
+```
+
+Nothing outside this repository is involved - no `.cargo/config.toml` above it -
+so no other build picks the patch up, and this repository's own config (committed:
+it carries the static CRT, D25) stays as it is. The path is relative to the folder
+cargo runs in. The build writes the local checkout into `Cargo.lock`, so
+`git checkout Cargo.lock` afterwards; never commit a lock it wrote.
 
 ## info
 
