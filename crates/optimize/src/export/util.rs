@@ -14,6 +14,19 @@ pub(crate) fn c_string(text: &str, fallback: &str) -> CString {
         .unwrap_or_else(|_| CString::new(fallback).unwrap_or_default())
 }
 
+/// The version a written file says made it: this build's, or
+/// `REVIEW_WRITTEN_VERSION` when that is set and not empty. Only the glb's
+/// `generator` and the FBX's application version carry it. The variable lets
+/// output from two versions be compared byte for byte: `review-cli`'s
+/// `tests/determinism.rs` pins it, so a version bump changes none of the
+/// hashes it checks (D27).
+pub(crate) fn written_version() -> String {
+    std::env::var("REVIEW_WRITTEN_VERSION")
+        .ok()
+        .filter(|version| !version.is_empty())
+        .unwrap_or_else(|| env!("REVIEW_VERSION").to_owned())
+}
+
 /// A C string from `text`, empty when it is empty.
 pub(crate) fn c_string_or_empty(text: &str) -> CString {
     CString::new(text.replace('\0', "")).unwrap_or_default()

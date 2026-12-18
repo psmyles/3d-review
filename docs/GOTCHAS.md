@@ -81,6 +81,9 @@ have — leave the sort out, reverse it — and see whether the same files chang
 `REVIEW_RECORD_HASHES=1` rewrites the file, for a change that is *meant* to
 change the output; say so in the commit and check the new hashes on the other
 OS. Debug and release builds write the same bytes, so either profile checks it.
+The files also carry the version that wrote them (the glb's `generator`, the
+FBX's application version). The test pins it with `REVIEW_WRITTEN_VERSION`, so
+a release changes no hash; before that, every version bump changed all of them.
 
 **A glb only reproduces itself through the source's stored values.** Import
 bakes a glTF vertex into world space and turns V up; undoing either in the

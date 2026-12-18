@@ -214,7 +214,7 @@ impl SceneData {
                 original_application: [CString::default(), CString::default(), CString::default()],
                 original_filename: CString::default(),
                 application_name: c_string(env!("REVIEW_PRODUCT"), "3D Review"),
-                application_version: c_string(env!("REVIEW_VERSION"), ""),
+                application_version: c_string(&written_version(), ""),
             },
             nodes: Vec::new(),
             materials: Vec::new(),

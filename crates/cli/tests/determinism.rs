@@ -10,6 +10,9 @@
 //! something differently from the one that recorded it, and names the files it
 //! shows in.
 //!
+//! Every file is written as if by [`WRITTEN_VERSION`], so a release, which
+//! changes the version the files carry, changes no hash.
+//!
 //! `REVIEW_RECORD_HASHES=1` rewrites the file instead of checking it. Do that
 //! only for a change that is *meant* to change the output, say so in the commit,
 //! and check the new hashes on the other OS before relying on them.
@@ -35,6 +38,13 @@ const FIXTURES: &[&str] = &[
 ];
 
 const EXPECTED: &str = "tests/determinism.sha256";
+
+/// The version every file written here says made it (`REVIEW_WRITTEN_VERSION`):
+/// the glb's `generator` and the FBX's application version. Otherwise each
+/// release would change every hash. 0.9.4 is the version the hashes were
+/// recorded with; any value works, as long as recording and checking use the
+/// same one.
+const WRITTEN_VERSION: &str = "0.9.4";
 
 fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -149,6 +159,7 @@ fn hash_outputs(scratch: &Path) -> BTreeMap<String, String> {
         let out = scratch.join(name);
         let output = Command::new(BINARY)
             .current_dir(repo())
+            .env("REVIEW_WRITTEN_VERSION", WRITTEN_VERSION)
             .arg("optimize")
             .args(models)
             .args(["--progress-bar", "off", "--packaging", "file-per-lod"])

@@ -42,7 +42,7 @@ use review_model::{AttributeFormat, ComponentType, GltfSource, ModelData};
 use serde::Serialize;
 use serde_json::value::RawValue;
 
-use super::{ExportReport, check_cancel, dedup_notes, planned_files};
+use super::{ExportReport, check_cancel, dedup_notes, planned_files, written_version};
 use crate::notice::ExportNote;
 use crate::process::ProcessedLod;
 use crate::replace_file::Staged;
@@ -1127,7 +1127,7 @@ impl<'a> Writer<'a> {
         let document = Document {
             asset: Asset {
                 version: "2.0",
-                generator: format!("{} {}", env!("REVIEW_PRODUCT"), env!("REVIEW_VERSION")),
+                generator: format!("{} {}", env!("REVIEW_PRODUCT"), written_version()),
                 copyright: gltf.and_then(|gltf| gltf.copyright.clone()),
                 extras: raw(gltf.and_then(|gltf| gltf.asset_extras.as_deref())),
             },
