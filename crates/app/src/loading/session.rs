@@ -78,9 +78,9 @@ impl App {
                 has_clips: !staged.model.animations.is_empty(),
             })
             .collect();
-        let session = if self.scene_model.is_empty() {
+        let session = if self.scene.model.is_empty() {
             Session::Empty
-        } else if self.scene_model.has_geometry() {
+        } else if self.scene.model.has_geometry() {
             Session::Rig
         } else {
             Session::StandIn
@@ -88,7 +88,7 @@ impl App {
         let plan = {
             let models: Vec<&ModelData> = parsed.iter().map(|(_, staged)| &staged.model).collect();
             let matcher = ModelMatcher {
-                current: &self.scene_model,
+                current: &self.scene.model,
                 files: &models,
             };
             classify(intent, session, &shapes, &matcher)
@@ -107,7 +107,7 @@ impl App {
                 // if it fails it stays so, with its attached files still indexed
                 // by these paths.
                 let mut paths: Vec<PathBuf> = take(rig).map(|(path, _)| path).into_iter().collect();
-                paths.extend(self.scene_files.iter().cloned());
+                paths.extend(self.scene.files.iter().cloned());
                 paths.extend(
                     (0..shapes.len()).filter_map(|index| take(index).map(|(path, _)| path)),
                 );
@@ -154,7 +154,7 @@ impl App {
                 })
             }
             Plan::Attach { attach, left_out } => {
-                let model = Arc::clone(&self.scene_model);
+                let model = Arc::clone(&self.scene.model);
                 let attached =
                     self.attach_parsed(&model, attach.into_iter().filter_map(&mut take), intent);
                 let left_out = left_out
@@ -188,7 +188,7 @@ impl App {
         // the model already framed — a fly-in from the home view would only
         // delay it. Replacing an already-loaded model keeps the animated
         // re-frame so the view change reads as a transition.
-        let animate_framing = !self.scene_model.is_empty();
+        let animate_framing = !self.scene.model.is_empty();
         let stats = model.stats;
         log::info!(
             "loaded {} in {:.2} s: {} polygons, {} triangles, {} vertices, \
@@ -245,7 +245,7 @@ impl App {
     ) -> Vec<(usize, Arc<AttachedAnimation>)> {
         let mut attached = Vec::new();
         // What the notice names when one file was attached. Kept from the loop
-        // rather than looked up again by file index, which assumes `scene_files`
+        // rather than looked up again by file index, which assumes `Scene::files`
         // lines up with the attached list one for one.
         let mut last_label = String::new();
         for (path, staged) in files {
@@ -277,7 +277,7 @@ impl App {
             );
             self.warn_mismatch(model, &path, &animation);
             self.ui.attach_animation(Arc::clone(&animation));
-            self.scene_files.push(path.clone());
+            self.scene.files.push(path.clone());
             self.remember_recent_file(&path);
             last_label = file_label(&path);
             attached.push((self.ui.attached_animations.len(), animation));
@@ -320,7 +320,8 @@ impl App {
             log::warn!("{}: {line}", path.display());
         }
         let model_label = self
-            .scene_files
+            .scene
+            .files
             .first()
             .map(|path| file_label(path))
             .unwrap_or_default();
@@ -372,7 +373,8 @@ impl App {
             return;
         }
         let model = self
-            .scene_files
+            .scene
+            .files
             .first()
             .map(|path| file_label(path))
             .unwrap_or_default();

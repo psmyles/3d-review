@@ -69,7 +69,7 @@ impl App {
         // the preset can be rebound wherever it is loaded; the live stack keeps
         // addressing by index.
         let mut stack = (*self.ui.opt.stack).clone();
-        stack.stamp_node_names(&self.scene_model.nodes);
+        stack.stamp_node_names(&self.scene.model.nodes);
         let json = match preset::to_json(&stack) {
             Ok(json) => json,
             Err(error) => {
@@ -153,7 +153,7 @@ impl App {
         // indices, which say nothing about *which* object was meant here. Each
         // override names its object, so match on that and drop what this model
         // has no unambiguous answer for.
-        let report = stack.rebind_to_model(&self.scene_model.nodes);
+        let report = stack.rebind_to_model(&self.scene.model.nodes);
 
         let stack = Arc::new(stack);
         self.ui.opt.saved = Some(SavedFile::new(path.to_owned(), Arc::clone(&stack)));

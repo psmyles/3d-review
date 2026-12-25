@@ -73,10 +73,12 @@ One `impl App` block per concern, one file each:
 | `jobs.rs` | The work with a Working card: starting it, its card, its Cancel |
 | `redraw.rs` | Redraw pacing — `RedrawScheduler` and the `about_to_wait` body that drives it |
 | `frame.rs` | One frame, start to finish: the egui pass, when the next one is due, and `paint` - what the scene is drawn from (`SceneInputs`), what the workspace fills the viewport with (`ViewportContents`), and handing both to the renderer. Also the camera-animation tick and the GPU fault reports |
-| `input.rs` | Pointer / scroll / resize / pinch routing, the drag mode, the zoom sensitivities, the framing area (`sync_framing_area`, every frame from the chrome just laid out) |
+| `input.rs` | Pointer / scroll / resize / pinch routing, the camera each gesture moves (`camera_at`, the view it was made in), the framing area (`sync_framing_area`, every frame from the chrome just laid out) |
+| `pointer.rs` | What the pointer is doing: where it is, and the button held on it as a click, a double-click or a `Drag`, which keeps the camera it was started on |
 | `shortcuts.rs` | Keyboard dispatch. The keys that work alone are `ui`'s `shortcut` constants, which the tooltips name too. A key press is a shortcut unless the interface needs it (`ui`'s `keyboard_use`): while a text field is typed into, none is; while another control has the focus or a menu is open, all but `Space`, `Enter` and `Esc` are |
 | `flycam.rs` | The RMB-held WASD/QE flycam: held-key direction bits, integrated once per frame |
-| `loading/` | The load funnel. `mod.rs`: every way of opening files (drop, Ctrl+O, File > Add Animations, Open Recent, double-click, CLI/file association) as a request with an intent — new session, attach, or drop — and the queue that parses one request at a time; `parse.rs`: a request's files parsed in parallel on a worker, one loading card for all of them; `classify.rs`: the pure rules deciding which file is the model and which attach to it (`docs/animation-sources-plan.md`); `session.rs`: the plan applied — a new model, attached files, the left-out card; `measure.rs`: what is measured once it is on screen (source capture, pick BVH, every clip's envelope, the stats table) |
+| `loading/` | The load funnel. `mod.rs`: every way of opening files (drop, Ctrl+O, File > Add Animations, Open Recent, double-click, CLI/file association) as a request with an intent — new session, attach, or drop — and the queue that parses one request at a time; `parse.rs`: a request's files parsed in parallel on a worker, one loading card for all of them; `classify.rs`: the pure rules deciding which file is the model and which attach to it; `session.rs`: the plan applied — a new model, attached files, the left-out card; `measure.rs`: what is measured once it is on screen (source capture, pick BVH, every clip's envelope, the stats table) |
+| `scene.rs` | `Scene`: the model on screen, its files, and everything measured about it, replaced whole when another model takes its place |
 | `ui_intents.rs` | Applying `UiOutput` intents to the renderer (invariant 2, made concrete) |
 | `pick.rs` | The viewport pick: the ray, the per-view geometry, the posed-pick cache |
 | `gate.rs` | The performance gate stamp (`--gate-out <file>`) |
@@ -413,7 +415,7 @@ count→fill and the same free as the geometry — invariant 7). The Rust side
 marshals it *after* the mesh is published: `load_model_staged` returns the model
 plus a `PendingExtras`, `app` runs `marshal` on the import worker
 (`ImportStage::Extras`, "Reading source properties") and posts
-`UserEvent::SourceExtrasReady`, which lands in `App::scene_extras` and travels
+`UserEvent::SourceExtrasReady`, which lands in `Scene::extras` and travels
 with every Opt run and export request. `validate` drops a malformed capture with
 a toast rather than publishing it. Measured cost: ≤3 % of time-to-mesh on the
 largest fixtures, so the C entry was not split. A caller with no screen to put the
