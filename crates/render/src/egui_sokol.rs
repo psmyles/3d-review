@@ -74,7 +74,9 @@ crate::shaders::assert_same_layout!(EguiUniforms => generated::EguiParams, {
 
 /// One egui texture: the GPU image and the CPU shadow it is rebuilt from.
 struct EguiTexture {
-    texture: Texture,
+    /// The newest upload of the shadow the device accepted; `None` when it has
+    /// accepted none, and the meshes that name this texture are left out.
+    texture: Option<Texture>,
     /// RGBA8, row-major — the authoritative copy, since egui only ever sends patches
     /// of it and sokol cannot patch an image in place.
     shadow: Vec<u8>,
@@ -191,6 +193,12 @@ impl EguiRenderer {
     /// `shapes` and `textures_delta` come straight out of egui's `FullOutput`;
     /// tessellation happens here rather than in `app` so the whole chain from shapes
     /// to draws lives in one place.
+    ///
+    /// An image the device refuses costs that image and nothing else: every other
+    /// change is applied, the chrome is prepared, and the refusal is handed back once
+    /// all of that is done, for the caller to report. egui sends each change once, so
+    /// stopping at the first refusal would lose whatever came after it for good - the
+    /// font atlas's new glyphs, as easily as not.
     pub fn prepare(
         &mut self,
         ctx: &Context,
@@ -199,18 +207,14 @@ impl EguiRenderer {
         pixels_per_point: f32,
         framebuffer: (u32, u32),
     ) -> GpuResult<()> {
-        // Dropped first, before anything below can fail: `paint` draws from this list
-        // against buffers *this* frame wrote, so an early `?` on a failed texture
-        // upload must not leave last frame's meshes standing. sokol would catch it —
-        // binding a transient buffer that was not written this frame is a validation
-        // error — but it would do so on every frame from then on.
-        self.meshes.clear();
-
         // One texture can collect several deltas in a frame — a full image followed by
         // patches — so they are applied in order, each into the CPU shadow.
+        let mut refused = None;
         for (&id, deltas) in &textures_delta.set {
             for delta in deltas {
-                self.apply_delta(id, delta)?;
+                if let Err(error) = self.apply_delta(id, delta) {
+                    refused.get_or_insert(error);
+                }
             }
         }
         self.pending_free.clear();
@@ -218,16 +222,22 @@ impl EguiRenderer {
             .extend(textures_delta.free.iter().copied());
         // Taken by value and emptied on purpose: a `TexturesDelta` panics if it is
         // dropped with deltas still in it, which is egui's way of catching a renderer
-        // that silently ignored an atlas update. Clearing here is the acknowledgement,
-        // and it happens only after every delta above has actually been applied — an
-        // early `?` leaves it un-cleared, so a failed upload still trips the check.
+        // that silently ignored an atlas update. Clearing is the acknowledgement: every
+        // delta above has reached its shadow, a refused one included.
         textures_delta.clear();
 
         let primitives = ctx.tessellate(shapes, pixels_per_point);
         self.pack(&primitives, pixels_per_point, framebuffer);
-        self.vertices.write(&self.vertex_bytes)?;
-        self.indices.write(&self.index_bytes)?;
-        Ok(())
+        let uploaded = self
+            .vertices
+            .write(&self.vertex_bytes)
+            .and_then(|()| self.indices.write(&self.index_bytes));
+        if uploaded.is_err() {
+            // `paint` may only bind buffers this frame wrote: sokol calls anything
+            // else a validation error, on every frame from then on.
+            self.meshes.clear();
+        }
+        uploaded.and(refused.map_or(Ok(()), Err))
     }
 
     /// Draw the prepared chrome. Runs **inside** the swapchain pass, after everything
@@ -253,19 +263,23 @@ impl EguiRenderer {
         );
 
         for mesh in &self.meshes {
-            let Some(texture) = self.textures.get(&mesh.texture) else {
+            let Some(entry) = self.textures.get(&mesh.texture) else {
                 // A mesh naming a texture we never received a delta for. egui does
                 // not do this for its own (`Managed`) ids; a `User` id would, and
                 // nothing in this viewer registers one.
                 continue;
             };
-            let Some(sampler) = self.samplers.get(&SamplerKey::from(texture.options)) else {
+            let Some(texture) = &entry.texture else {
+                // The device refused its image (`prepare` said so).
+                continue;
+            };
+            let Some(sampler) = self.samplers.get(&SamplerKey::from(entry.options)) else {
                 continue;
             };
             let mut bindings = Bindings::new();
             bindings.vertices(&self.vertices, mesh.vertex_byte_offset);
             bindings.indices(&self.indices, mesh.index_byte_offset);
-            bindings.texture(generated::VIEW_EGUI_TEXTURE, &texture.texture);
+            bindings.texture(generated::VIEW_EGUI_TEXTURE, texture);
             bindings.sampler(generated::SMP_EGUI_SAMPLER, sampler);
             frame.apply_bindings(&bindings);
             let [x, y, w, h] = mesh.scissor;
@@ -290,24 +304,29 @@ impl EguiRenderer {
     /// A whole-image delta replaces the shadow; a positioned one copies its rows into
     /// the existing shadow. Either way the image is recreated, because sokol has no
     /// sub-rectangle update.
+    ///
+    /// The shadow takes the change even when the device refuses the image, so the next
+    /// patch uploads the whole of what egui has sent, not only its own rows. A refused
+    /// patch leaves the image before it on screen: an atlas without its newest glyphs
+    /// still draws every other one.
     fn apply_delta(&mut self, id: TextureId, delta: &ImageDelta) -> GpuResult<()> {
         let egui::epaint::ImageData::Color(image) = &delta.image;
         let (patch_w, patch_h) = (image.size[0], image.size[1]);
         let patch = image.as_raw();
 
-        match delta.pos {
-            None => {
-                self.textures.insert(
-                    id,
-                    EguiTexture {
-                        texture: upload(patch, patch_w, patch_h)?,
-                        shadow: patch.to_vec(),
-                        width: patch_w,
-                        height: patch_h,
-                        options: delta.options,
-                    },
-                );
-            }
+        let entry = match delta.pos {
+            // The image this replaces goes with its entry, before the new one is made.
+            None => self
+                .textures
+                .entry(id)
+                .insert_entry(EguiTexture {
+                    texture: None,
+                    shadow: patch.to_vec(),
+                    width: patch_w,
+                    height: patch_h,
+                    options: delta.options,
+                })
+                .into_mut(),
             Some([x, y]) => {
                 let Some(entry) = self.textures.get_mut(&id) else {
                     // A patch for a texture that was never allocated. egui does not
@@ -327,9 +346,10 @@ impl EguiRenderer {
                         .copy_from_slice(&patch[src..src + patch_w * 4]);
                 }
                 entry.options = delta.options;
-                entry.texture = upload(&entry.shadow, entry.width, entry.height)?;
+                entry
             }
-        }
+        };
+        entry.texture = Some(upload(&entry.shadow, entry.width, entry.height)?);
 
         // The sampler this texture wants, created once per distinct options value.
         let key = SamplerKey::from(delta.options);

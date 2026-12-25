@@ -17,8 +17,8 @@ use review_model::{
     TriangleData, Vertex,
 };
 use review_render::{
-    AntiAliasing, CameraProjection, ChannelSelect, DecodedImage, EnvironmentSettings, FramingArea,
-    Gpu, GpuResult, GtaoSettings, MsaaSamples, OrbitCamera, Renderer, RendererConfig,
+    AntiAliasing, CameraProjection, ChannelSelect, DecodedImage, EguiRenderer, EnvironmentSettings,
+    FramingArea, Gpu, GpuResult, GtaoSettings, MsaaSamples, OrbitCamera, Renderer, RendererConfig,
     SceneDebugOptions, SceneFrame, SelectionView, ShadingMode, TextureSlot, TonemapSettings,
     ViewportBackground,
 };
@@ -122,6 +122,36 @@ impl Stage {
             let _ = frame.finish(false);
         }
         self.gpu.read_back().map(Picture)
+    }
+
+    /// Draw an interface over an empty frame, one pixel to the point, and return what
+    /// the device had to say about it with the picture.
+    fn draw_interface(
+        &mut self,
+        chrome: &mut EguiRenderer,
+        ctx: &egui::Context,
+        add_contents: impl FnMut(&mut egui::Ui),
+    ) -> (GpuResult<()>, Picture) {
+        let output = ctx.run_ui(egui::RawInput::default(), add_contents);
+        let prepared = {
+            let mut frame = self.gpu.begin_frame().expect("the backbuffer has a size");
+            let prepared = chrome.prepare(
+                ctx,
+                output.shapes,
+                output.textures_delta,
+                output.pixels_per_point,
+                frame.size(),
+            );
+            frame.begin_swapchain_pass();
+            chrome.paint(&frame, output.pixels_per_point);
+            let _ = frame.finish(false);
+            prepared
+        };
+        chrome.free_textures();
+        (
+            prepared,
+            Picture(self.gpu.read_back().expect("the frame reads back")),
+        )
     }
 }
 
@@ -303,4 +333,62 @@ fn refused_render_targets_fail_the_frame_and_are_asked_for_again() {
     taken.into_iter().for_each(sg::dealloc_image);
     let picture = stage.draw_flat(&wall);
     assert_eq!(untextured_tiles(&picture, &wall), Vec::<usize>::new());
+}
+
+/// An interface image the device refuses is left out of the picture and the rest of
+/// the interface is drawn. What egui sent of it is kept, so the next change to it
+/// brings back the whole image.
+#[test]
+fn a_refused_interface_image_costs_only_itself() {
+    const PANEL: egui::Color32 = egui::Color32::from_rgb(200, 40, 40);
+    const ICON: egui::Color32 = egui::Color32::from_rgb(40, 200, 40);
+    const PATCH: egui::Color32 = egui::Color32::from_rgb(40, 40, 200);
+    let half = |x: f32| egui::Rect::from_min_size(egui::pos2(x, 0.0), egui::vec2(100.0, 100.0));
+    let shown = |picture: &Picture, color: egui::Color32| {
+        picture.pixels_of([color.r(), color.g(), color.b()])
+    };
+
+    let Some(mut stage) = Stage::new(200, 100) else {
+        return;
+    };
+    let mut chrome = EguiRenderer::new().expect("the interface's pipeline");
+    let ctx = egui::Context::default();
+    let panel = |ui: &mut egui::Ui| {
+        ui.painter().rect_filled(half(0.0), 0.0, PANEL);
+    };
+    let (prepared, _) = stage.draw_interface(&mut chrome, &ctx, panel);
+    prepared.expect("there is room for the font atlas");
+
+    // Text the atlas has no glyphs for yet, beside an image of its own: both are
+    // refused, and the panel still draws from the atlas as it was.
+    let taken = take_every_image_slot();
+    let mut icon = ctx.load_texture(
+        "icon",
+        egui::ColorImage::filled([8, 8], ICON),
+        egui::TextureOptions::NEAREST,
+    );
+    let icon_id = icon.id();
+    let panel_and_icon = |ui: &mut egui::Ui| {
+        panel(ui);
+        let whole = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+        ui.painter()
+            .image(icon_id, half(100.0), whole, egui::Color32::WHITE);
+        ui.label("Wjq");
+    };
+    let (prepared, picture) = stage.draw_interface(&mut chrome, &ctx, panel_and_icon);
+    assert!(prepared.is_err(), "the refusal is handed back");
+    assert!(shown(&picture, PANEL) > 9_000);
+    assert_eq!(shown(&picture, ICON), 0);
+
+    // With room again, a change to half the image shows the other half too.
+    taken.into_iter().for_each(sg::dealloc_image);
+    icon.set_partial(
+        [0, 0],
+        egui::ColorImage::filled([4, 8], PATCH),
+        egui::TextureOptions::NEAREST,
+    );
+    let (prepared, picture) = stage.draw_interface(&mut chrome, &ctx, panel_and_icon);
+    prepared.expect("there is room again");
+    assert_eq!(shown(&picture, PATCH), 5_000);
+    assert_eq!(shown(&picture, ICON), 5_000);
 }
