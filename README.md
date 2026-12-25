@@ -98,7 +98,9 @@ cargo build --release
 lints, tests and the shader freshness check. It sets
 `REVIEW_REQUIRE_FIXTURES=1`, so a test that cannot find its sample file or its
 bundled library fails instead of quietly skipping. Pass `-AllowSkips` /
-`--allow-skips` on a checkout that genuinely lacks them.
+`--allow-skips` on a checkout that genuinely lacks them, and `-NoGpu` / `--no-gpu`
+on a machine with no graphics device. GitHub runs the same script on Windows, macOS
+and Linux for every push to `main` and every pull request.
 
 You need Rust 1.99 or newer, edition 2024.
 

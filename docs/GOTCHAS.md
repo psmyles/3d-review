@@ -27,12 +27,25 @@ under.
 
 ## Testing and CI
 
-**There is no CI; the gate is `scripts/check.ps1` (or `.sh`).** It runs fmt,
-clippy (the workspace, and `review-render` with its `bake` feature, which nothing
-else compiles), the tests with `REVIEW_REQUIRE_FIXTURES=1` — so a suite that
-cannot find its fixture or vendored tree *fails* rather than printing "skipping"
-— and the shader bytecode check. **A real GPU is required for render checks**,
-which stay manual.
+**The gate is `scripts/check.ps1` (or `.sh`); run it before calling a change
+done.** It runs fmt, clippy (the workspace, and `review-render` with its `bake`
+feature, which nothing else compiles), the tests with `REVIEW_REQUIRE_FIXTURES=1`
+— so a suite that cannot find its fixture or vendored tree *fails* rather than
+printing "skipping" — and the shader bytecode check. Every build is `--locked`.
+
+**GitHub runs the same scripts on Windows, macOS and Linux**, for every push to
+`main` and every pull request (`.github/workflows/check.yml`), because no one
+machine can: clippy on a Mac never compiles `d3d11.rs`, `vulkan.rs` or the Explorer
+extension. A new check therefore goes in the scripts, never in the workflow alone.
+`rust-toolchain.toml` tracks stable, so a new Rust release can fail the gate on a
+lint that did not exist the day before.
+
+**The tests that draw need a graphics device.** The gate fails without one
+(`REVIEW_GPU_TESTS=require`), `-NoGpu` / `--no-gpu` leaves them out (`skip`), and a
+plain `cargo test` runs them where there is a device and skips them where there is
+none. On GitHub they run on Windows' WARP and on Linux's lavapipe; not on its Macs,
+which are virtual machines whose graphics device loses texture writes. Whether a
+picture *looks* right is still checked by eye.
 
 **`crates/optimize` carries two integration suites over the real fixtures** in
 `assets/test_models`, both of which have already caught bugs the synthetic demo
