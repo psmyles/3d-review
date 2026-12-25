@@ -154,7 +154,7 @@ pub(crate) fn draw_axis_gizmo(
         }
     }
 
-    // Reset-view button: tucked into the gizmo's bottom-left corner and revealed
+    // Reset-view button: tucked into the gizmo's top-right corner and revealed
     // only while the pointer is over the gizmo (or mid-drag). Drawn last so it
     // sits above the axis balls; clicking returns the camera to its home view.
     // (`contains_pointer` rather than `hovered` so it stays lit while the pointer
@@ -163,7 +163,7 @@ pub(crate) fn draw_axis_gizmo(
         let reset_size = size::GIZMO_RESET_ICON_SIZE;
         let inset = size::GIZMO_RESET_INSET;
         let reset_rect = egui::Rect::from_center_size(
-            egui::pos2(rect.left() + inset, rect.bottom() - inset),
+            egui::pos2(rect.right() - inset, rect.top() + inset),
             egui::vec2(reset_size, reset_size),
         );
         let response = tip(

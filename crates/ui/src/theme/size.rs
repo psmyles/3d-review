@@ -254,7 +254,7 @@ pub const GIZMO_NEG_TINT: f32 = 0.22;
 pub const GIZMO_DEPTH_FADE_FLOOR: f32 = 0.4;
 pub const GIZMO_DEPTH_FADE_RANGE: f32 = 0.6;
 /// Reset-view button: icon size and inset of its center from the gizmo's
-/// bottom-left corner.
+/// top-right corner.
 pub const GIZMO_RESET_ICON_SIZE: f32 = 13.0;
 pub const GIZMO_RESET_INSET: f32 = 11.0;
 
