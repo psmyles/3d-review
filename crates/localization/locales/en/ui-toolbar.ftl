@@ -172,7 +172,28 @@ ui-toolbar-uv-islands = UV Islands
     .description = Gives each separate piece of the layout its own color, so pieces that
         overlap or got lost stand out right away.
 
+## Groups of buttons folded into one
+
+# While the window is too narrow for every button, a group of them is folded into
+# one, which opens the group when it is clicked. These name the group and what is in
+# it, by the names above.
+ui-toolbar-folded-shading = Shading
+    .description = Holds Wireframe Only, Unlit, Shaded and Backface Rendering.
+ui-toolbar-folded-material = Material
+    .description = Holds Source Material, UV Checker, Vertex Colors and Buffers, and Skin
+        Weights for a model that has them.
+ui-toolbar-folded-geometry = Normals and UV Seams
+    .description = Holds Face Normals, Vertex Normals and UV Seams.
+ui-toolbar-folded-views = Diagnostic Views
+    .description = Holds the density, UV stretch and overdraw views.
+ui-toolbar-folded-display = Display
+    .description = Holds Bounding Box, Pivot, Axis Gizmo and Grid, and Skeleton and
+        Colliders for a model that has them.
+
 ## Suffixes appended to a tool's tooltip
+
+# Appended to each folded group's.
+ui-toolbar-folded = Click to open them. A wider window shows them side by side.
 
 # Appended to a tool whose right-click opens an options panel.
 ui-toolbar-has-options = Right-click for options.

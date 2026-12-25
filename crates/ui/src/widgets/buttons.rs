@@ -112,6 +112,32 @@ pub(crate) fn icon_toggle_button_with_options(
     )
 }
 
+/// The button a folded toolbar group shows: an [`icon_toggle_button`] with a small
+/// triangle in its corner, the sign art tools use for a button that holds more.
+pub(crate) fn folded_tile_button(
+    ui: &mut egui::Ui,
+    icon: &AppIcon,
+    selected: bool,
+    tooltip: Tip,
+) -> egui::Response {
+    let response = icon_toggle_button(ui, icon, selected, tooltip);
+    let corner = response.rect.right_bottom() - egui::Vec2::splat(size::FOLDED_MARK_INSET);
+    ui.painter().add(egui::Shape::convex_polygon(
+        vec![
+            corner,
+            corner - egui::vec2(size::FOLDED_MARK, 0.0),
+            corner - egui::vec2(0.0, size::FOLDED_MARK),
+        ],
+        if selected {
+            color::TEXT_PRIMARY
+        } else {
+            color::ICON_IDLE
+        },
+        egui::Stroke::NONE,
+    ));
+    response
+}
+
 /// A custom-painted icon tile button: recessed when idle, accent-filled when
 /// selected, lifted on hover. The icon is tinted brighter when selected. When
 /// `has_options` is set, a hover paints the green options-hint underline.

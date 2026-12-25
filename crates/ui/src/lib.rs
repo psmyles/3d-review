@@ -108,4 +108,3 @@ pub use state::{
     WorkspaceMode, apply_pick,
 };
 pub use theme::init_style;
-pub use toolbar::mode_group_left;

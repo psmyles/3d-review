@@ -87,7 +87,8 @@ pub const OUTLINER_EYE_ICON: f32 = 14.0;
 pub const OUTLINER_EYE_PAD: f32 = 6.0;
 
 // ── Toolbar groups ────────────────────────────────────────────────────
-pub const TOOLBAR_GROUP_SPACING: f32 = 9.0;
+/// The gap between the boxes of two groups.
+pub const TOOLBAR_GROUP_SPACING: f32 = 7.0;
 pub const TOOLBAR_ICON_SIZE: f32 = 28.0;
 pub const TOOLBAR_ICON_GAP: f32 = 2.0;
 /// Inset of an icon inside its tile, as a fraction of the tile's edge — a
@@ -95,63 +96,14 @@ pub const TOOLBAR_ICON_GAP: f32 = 2.0;
 /// sized to a dropdown) keeps the toolbar's icon-to-tile proportion. Matches
 /// the 8-of-42 proportion the toolbar tiles were originally drawn at.
 pub const TILE_ICON_INSET_RATIO: f32 = 8.0 / 42.0;
-/// Right toolbar cluster (3D and Opt): Help (32) + the view group + projection
-/// (32) + the side-panels toggle (32), with three group spacings.
-///
-/// Sized for the **widest** case, a rigged model with collision meshes: the view
-/// group gains a tile for the skeleton toggle and another for the colliders' (182
-/// rather than 122), so 182 + 9 + 32 + 9 + 32 + 9 + 32 + 9 + 32 = 346, plus a
-/// little slack. Sizing it for the plain case instead left the outermost group
-/// hanging off the bar the moment a skinned mesh was opened -
-/// `tests/toolbar_layout.rs` is what now says so. It grows leftward from the
-/// right edge, away from the centered mode segments.
-pub const TOOLBAR_RIGHT_WIDTH: f32 = 355.0;
 /// Width of the Aud workspace's heat-map legend card.
 pub const AUD_LEGEND_WIDTH: f32 = 260.0;
 /// Height of the legend's colour bar.
 pub const AUD_LEGEND_BAR_HEIGHT: f32 = 10.0;
-/// Left toolbar cluster: the menu (32) + show-wireframe (32) + shading (4) +
-/// material + geometry-debug (3) groups, with four group spacings between them.
-///
-/// Sized for the widest case like [`TOOLBAR_RIGHT_WIDTH`]: the material group
-/// gains a tile for the skin-weight view on a skinned mesh (152 rather than 122),
-/// so 32 + 9 + 32 + 9 + 122 + 9 + 152 + 9 + 92 = 466, plus a little slack.
-pub const TOOLBAR_LEFT_WIDTH: f32 = 470.0;
-/// The left cluster in the Aud workspace: [`TOOLBAR_LEFT_WIDTH`] plus Aud's
-/// five-view group, which follows the geometry-debug group. The widest the
-/// cluster gets, so the workspace segments are placed clear of it.
-pub const TOOLBAR_LEFT_AUD_WIDTH: f32 =
-    TOOLBAR_LEFT_WIDTH + TOOLBAR_GROUP_SPACING + TOOLBAR_QUINT_ICON_GROUP_WIDTH;
-/// The left cluster in the Opt workspace: the same diagnostic views less Aud's
-/// Issues tile, so four.
-pub const TOOLBAR_LEFT_OPT_WIDTH: f32 =
-    TOOLBAR_LEFT_WIDTH + TOOLBAR_GROUP_SPACING + TOOLBAR_QUAD_ICON_GROUP_WIDTH;
-/// Four-icon shading group: wireframe-only, unlit, shaded, backface-rendering
-/// (4 padding + 4×28 icons + 3×2 gaps). Show Wireframe is a group of its own.
-pub const TOOLBAR_SHADING_GROUP_WIDTH: f32 = 122.0;
-/// Four-icon active-material group: source material, UV checker, vertex colors,
-/// buffers (4 padding + 4×28 icons + 3×2 gaps).
-pub const TOOLBAR_MATERIAL_GROUP_WIDTH: f32 = 122.0;
-pub const TOOLBAR_SINGLE_ICON_GROUP_WIDTH: f32 = 32.0;
-/// Width of a three-icon toolbar group (the geometry-debug face-normals /
-/// vertex-normals / UV-seams group, and the UV-shading wire / shaded / islands
-/// group): 4 padding + 3×28 icons + 2×2 gaps.
-pub const TOOLBAR_TRIPLE_ICON_GROUP_WIDTH: f32 = 92.0;
-/// Width of a four-icon toolbar group (the toolbar's bounding box / pivot /
-/// gizmo / grid view group): 4 padding + 4×28 icons + 3×2 gaps.
-pub const TOOLBAR_QUAD_ICON_GROUP_WIDTH: f32 = 122.0;
-/// Width of a five-icon toolbar group (the status bar's Background / IBL / AO /
-/// Tonemapper / Anti-aliasing rendering-quality cluster): 4 padding + 5×28 icons
-/// + 4×2 gaps.
-pub const TOOLBAR_QUINT_ICON_GROUP_WIDTH: f32 = 152.0;
-/// Width of a six-icon toolbar group (the view group on a rigged model with
-/// collision meshes, which adds the skeleton and colliders toggles to its four):
-/// 4 padding + 6×28 icons + 5×2 gaps.
-pub const TOOLBAR_SEXT_ICON_GROUP_WIDTH: f32 = 182.0;
-/// Width of the centered workspace-mode group: 4 padding + 5×37 segments
-/// (3D / UV / Tex / Opt / Aud) + 4×2 gaps. The group grows by
-/// [`AUD_BUBBLE_ROOM`] to its right while the Aud segment shows a count.
-pub const TOOLBAR_MODE_GROUP_WIDTH: f32 = 197.0;
+/// The triangle in the corner of a button that holds a folded group: its short
+/// sides, and its distance from the tile's edges.
+pub const FOLDED_MARK: f32 = 5.0;
+pub const FOLDED_MARK_INSET: f32 = 2.0;
 /// How much wider the Aud segment gets while it shows the findings count: the
 /// count sits inside it, beside the label, so it never overlaps a neighbour.
 /// With no count to show, the segment is as wide as the others.
@@ -248,10 +200,9 @@ pub const TEXTURE_PREVIEW_MAX: f32 = 256.0;
 /// top-left of the Tex toolbar. The group width is derived per-frame from the
 /// number of visible segments (the `A` segment is hidden for opaque images).
 pub const TEXTURE_CHANNEL_SEGMENT_WIDTH: f32 = 29.0;
-/// Background-fill radio group (B / W / G / C), bottom-right of the Tex status
-/// bar: one segment width and the group width (4 segments + gaps + padding).
+/// One segment width of the background-fill radio group (B / W / G / C),
+/// bottom-right of the Tex status bar.
 pub const TEXTURE_BG_SEGMENT_WIDTH: f32 = 27.0;
-pub const TEXTURE_BG_GROUP_WIDTH: f32 = 118.0;
 /// Width of the clickable zoom-percentage readout at the left of the Tex status
 /// bar. Sized to hold the widest readout
 /// (`6400%` at the max zoom) without reflowing.

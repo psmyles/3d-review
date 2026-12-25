@@ -1085,13 +1085,7 @@ mod tests {
                 "{what}: the Inspector is {width}pt wide, not {expected}pt"
             );
         };
-        for mode in [
-            WorkspaceMode::ThreeD,
-            WorkspaceMode::Uv,
-            WorkspaceMode::Texture,
-            WorkspaceMode::Opt,
-            WorkspaceMode::Aud,
-        ] {
+        for mode in WorkspaceMode::ALL {
             check(
                 &format!("{mode:?}"),
                 inspector_width(|state| state.mode = mode),

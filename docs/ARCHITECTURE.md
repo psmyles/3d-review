@@ -665,6 +665,16 @@ gesture speeds), `environment`, `normals`, `gtao`, `tonemap`, `uv_checker`,
 `panels/outliner/{mod,tree,rows,nav,materials,textures,animations}.rs`. Pooled-texture
 thumbnails, shared by the Textures tab and the Inspector, are `widgets/thumbnail.rs`.
 
+**The toolbar.** `toolbar/layout.rs` lays the bar out afresh each frame: which
+groups a workspace has, how wide each is (from its number of tiles,
+`widgets::icon_group_width`) and which of them fold. The five workspace buttons are
+placed first, at one x for every workspace so a click never moves the next one,
+and the tools either side fold until they fit beside them, in `FOLD_ORDER`. A
+folded group is one button, showing what is picked or on in it, that opens the same
+tiles underneath. `tests/toolbar_layout.rs` runs the real overlay from 960 pt, the
+narrowest window `app` allows, and checks that the groups clear one another, that
+each is as wide as its tiles, and that the workspace buttons stay put.
+
 **Notifications.** `notifications.rs` is ours, drawn on plain egui —
 `egui-notify` is gone, because it slid every toast in and out with no way to stop
 it, anchored only to the four screen corners, and turned a multi-part result into
@@ -705,12 +715,11 @@ stack pane and the Outliner: `select_audit_focus` clears the selection and
 (invariant 12) is `review-labels`' `audit` module, shared with `review3d-cli`, and
 the chrome reaches it as `audit_labels`; `panels/outliner/issues.rs` is the Issues
 tab and `panels/aud_inspector.rs` the finding, object, summary and profile
-views. The Aud view group follows the 3D tools in the left cluster
-(`TOOLBAR_LEFT_AUD_WIDTH`; `toolbar::mode_group_left` keeps room for it in
-every workspace, so the workspace buttons never jump), and the Aud segment
-widens only while it has a count to show. Opt shows the same group less its
-Issues tile (`TOOLBAR_LEFT_OPT_WIDTH`) over the one `AudUiState::view`, and `app`
-hands the renderer the density and overdraw views in both workspaces.
+views. The Aud view group follows the 3D tools in the left cluster, and the Aud
+segment widens only while it has a count to show, into room the toolbar always
+keeps for it. Opt shows the same group less its Issues tile over the one
+`AudUiState::view`, and `app` hands the renderer the density and overdraw views in
+both workspaces.
 
 **View rules.** `state/view_rules.rs` is the one table of which view settings
 the view on screen overrides: an overdraw count replaces the frame, Wireframe

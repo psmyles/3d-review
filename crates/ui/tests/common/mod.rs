@@ -24,6 +24,8 @@ pub struct Harness {
     pub icons: Vec<(String, egui::Rect)>,
     /// Every text the last pass painted, with where it went.
     pub texts: Vec<(String, egui::Rect)>,
+    /// Every plainly filled rect the last pass painted, with its colour.
+    pub fills: Vec<(egui::Color32, egui::Rect)>,
 }
 
 impl Harness {
@@ -38,6 +40,7 @@ impl Harness {
             time: 0.0,
             icons: Vec::new(),
             texts: Vec::new(),
+            fills: Vec::new(),
         }
     }
 
@@ -72,8 +75,31 @@ impl Harness {
             .collect();
         self.icons.clear();
         self.texts.clear();
+        self.fills.clear();
         for clipped in &output.shapes {
-            collect(&clipped.shape, &names, &mut self.icons, &mut self.texts);
+            self.collect(&clipped.shape, &names);
+        }
+    }
+
+    fn collect(&mut self, shape: &egui::Shape, names: &[(egui::TextureId, String)]) {
+        match shape {
+            egui::Shape::Vec(shapes) => {
+                for shape in shapes {
+                    self.collect(shape, names);
+                }
+            }
+            egui::Shape::Rect(rect) if rect.brush.is_some() => {
+                let texture = rect.fill_texture_id();
+                if let Some((_, name)) = names.iter().find(|(id, _)| *id == texture) {
+                    self.icons.push((name.clone(), rect.rect));
+                }
+            }
+            egui::Shape::Rect(rect) => self.fills.push((rect.fill, rect.rect)),
+            egui::Shape::Text(text) => {
+                let rect = text.galley.rect.translate(text.pos.to_vec2());
+                self.texts.push((text.galley.text().to_owned(), rect));
+            }
+            _ => {}
         }
     }
 
@@ -141,31 +167,5 @@ impl Harness {
         };
         self.pass(vec![event(true), event(false)]);
         self.pass(Vec::new());
-    }
-}
-
-fn collect(
-    shape: &egui::Shape,
-    names: &[(egui::TextureId, String)],
-    icons: &mut Vec<(String, egui::Rect)>,
-    texts: &mut Vec<(String, egui::Rect)>,
-) {
-    match shape {
-        egui::Shape::Vec(shapes) => {
-            for shape in shapes {
-                collect(shape, names, icons, texts);
-            }
-        }
-        egui::Shape::Rect(rect) if rect.brush.is_some() => {
-            let texture = rect.fill_texture_id();
-            if let Some((_, name)) = names.iter().find(|(id, _)| *id == texture) {
-                icons.push((name.clone(), rect.rect));
-            }
-        }
-        egui::Shape::Text(text) => {
-            let rect = text.galley.rect.translate(text.pos.to_vec2());
-            texts.push((text.galley.text().to_owned(), rect));
-        }
-        _ => {}
     }
 }

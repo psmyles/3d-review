@@ -93,6 +93,12 @@ impl Tip {
         self
     }
 
+    /// Note that this button holds a group of tools the window has no room for.
+    pub(crate) fn folded(mut self) -> Self {
+        self.notes.push(keys::ui_toolbar::FOLDED);
+        self
+    }
+
     /// The tooltip's title, for a caller that also paints it — a form row's label
     /// *is* its tooltip's title, and spelling it twice at the call site is how
     /// the two drift apart.

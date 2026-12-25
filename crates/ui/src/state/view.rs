@@ -18,6 +18,15 @@ pub enum WorkspaceMode {
 }
 
 impl WorkspaceMode {
+    /// Every workspace, in the order of the toolbar's buttons.
+    pub const ALL: [WorkspaceMode; 5] = [
+        WorkspaceMode::ThreeD,
+        WorkspaceMode::Uv,
+        WorkspaceMode::Texture,
+        WorkspaceMode::Opt,
+        WorkspaceMode::Aud,
+    ];
+
     /// True for the workspaces that draw the 3D scene and therefore share its
     /// chrome — option windows, the axis gizmo, the stats overlay, and every
     /// shading / diagnostic control. Opt is a 3D workspace with extra tooling,
