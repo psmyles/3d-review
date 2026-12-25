@@ -1326,6 +1326,11 @@ block as one value (the band, signed by that test). Every cell then has eight
 values and the shell is closed by construction; a closed object allocates
 exactly what it did before.
 
+The inside test also holds the solid to the object's own box. Over the mouth of
+one open part the winding number falls below a half at the rim, but two parts
+that share a mouth add up (a box in a box, or a part pasted twice), and their cap
+would rise past the lattice's edge and be cut off there, open.
+
 ### A wrap's crossings are kept apart in float steps, not in voxels
 
 A crate's faces lie on the lattice's own planes, so every crossing on a face of

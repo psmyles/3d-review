@@ -30,9 +30,11 @@
 //! agreeing corners already gave. Stored as that (see [`Field::set_uniform`]),
 //! it means **every cell of the lattice has eight values**, and an extraction
 //! over a field with no holes in it is closed by construction: there is no cell
-//! left for a patch to stop at. A cap that bulges into a block between its
-//! corners is the one thing the uniform value gets wrong, and it gets the cap's
-//! shape wrong there, not its closure.
+//! left for a patch to stop at. Nor can one stop at the lattice's own edge, which
+//! lies outside the object's box, and nothing out there is inside (see
+//! [`Tree::is_inside`]). A cap that bulges into a block between its corners is the
+//! one thing the uniform value gets wrong, and it gets the cap's shape wrong
+//! there, not its closure.
 
 use glam::{IVec3, Vec3};
 use review_model::{Bvh, ModelData};

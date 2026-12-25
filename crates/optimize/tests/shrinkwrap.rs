@@ -233,6 +233,34 @@ fn without_tops(model: &ModelData, height: f32) -> ModelData {
     model
 }
 
+/// Parts that are each open at the same end add up over their mouth: a box in a
+/// box, both facing out and both without a top, or the same box twice. The skin
+/// still closes, and goes no higher than the rim.
+#[test]
+fn openings_that_add_up_are_closed_at_the_rim() {
+    let outer = (Vec3::ZERO, Vec3::ONE);
+    let inner = (Vec3::splat(0.2), Vec3::new(0.8, 1.0, 0.8));
+    for (label, parts) in [
+        ("one open box", vec![outer]),
+        ("a box in a box", vec![outer, inner]),
+        ("the same box twice", vec![outer, outer]),
+        ("four in one", vec![outer, inner, outer, inner]),
+    ] {
+        let model = without_tops(&one_object_of(&parts), 1.0);
+        assert_eq!(model.indices.len(), parts.len() * 10 * 3, "{label}");
+        let result = run(&model, &wrap_stack(ShrinkwrapParams::default()));
+        assert!(result.warnings.is_empty(), "{label}: {:?}", result.warnings);
+        let level = &result.lod(0).expect("the stack produced a level").model;
+        assert_closed_per_node(level, label);
+        let top = level
+            .vertices
+            .iter()
+            .map(|vertex| vertex.position.y)
+            .fold(f32::MIN, f32::max);
+        assert!(top < 1.0 + 1.0 / 64.0, "{label}: the skin rises to {top}");
+    }
+}
+
 /// A part modelled inside out is as solid as the rest: on its own, and where it
 /// runs into another. The inside of a cup faces in too, and is not one: it is
 /// open, and the cup stays a cup.

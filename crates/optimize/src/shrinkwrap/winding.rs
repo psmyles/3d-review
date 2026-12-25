@@ -32,7 +32,7 @@
 use std::collections::HashMap;
 
 use glam::{DVec3, Vec3};
-use review_model::exact;
+use review_model::{Bounds, exact};
 
 use crate::remesh::union_find::UnionFind;
 
@@ -74,6 +74,8 @@ pub(super) struct Tree {
     nodes: Vec<Node>,
     /// Permutation of `0..triangles.len()`, grouped so each leaf owns a run.
     order: Vec<u32>,
+    /// The box the triangles fill.
+    bounds: Bounds,
 }
 
 impl Tree {
@@ -100,7 +102,12 @@ impl Tree {
                 triangles,
                 nodes: Vec::new(),
                 order: Vec::new(),
+                bounds: Bounds::EMPTY,
             };
+        }
+        let mut bounds = Bounds::EMPTY;
+        for corner in triangles.iter().flatten() {
+            bounds.include_point(*corner);
         }
         let centroids: Vec<Vec3> = triangles
             .iter()
@@ -120,6 +127,7 @@ impl Tree {
             triangles,
             nodes,
             order,
+            bounds,
         }
     }
 
@@ -172,8 +180,15 @@ impl Tree {
     /// asks: it is exactly ½ *on* a closed surface, so the test is the same one
     /// a signed distance's sign would make, and stays meaningful where a closed
     /// surface's would not exist.
+    ///
+    /// Nothing outside the surface's own box is inside it, whatever the number
+    /// says there. Over the mouth of one open shape it falls below a half at the
+    /// rim, but two that share a mouth add up, and pass a half some way above it.
+    /// Holding the solid to the box closes it at the rim, and keeps it off the
+    /// lattice's edge, where there is no next cell to close it in.
     pub(super) fn is_inside(&self, query: Vec3) -> bool {
-        self.winding(query) > 0.5
+        let Bounds { min, max } = self.bounds;
+        query.cmpge(min).all() && query.cmple(max).all() && self.winding(query) > 0.5
     }
 }
 
