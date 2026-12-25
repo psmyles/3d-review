@@ -81,10 +81,12 @@ fn progress_message(progress: OptProgress<'_>) -> String {
         None => review_localization::tr(stage_name(progress.stage)).into_owned(),
     };
     match (progress.object, progress.total) {
+        // An object is reported once it is finished and counted as such; a step
+        // with no name when it starts, with those before it finished.
         (Some(object), total) if total > 0 => keys::app_notifications::OptStageObject {
             stage,
             object: object.to_owned(),
-            done: f64::from(progress.done + 1),
+            done: f64::from(progress.done),
             total: f64::from(total),
         }
         .text(),
@@ -731,11 +733,16 @@ fn uv_bounds(model: &ModelData, channel: usize) -> (glam::Vec2, glam::Vec2) {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+    use std::time::Duration;
 
     use review_model::ModelData;
-    use review_optimize::{ProcessedLod, ProcessedResult};
+    use review_optimize::{
+        MeshCounts, OpKind, OptProgress, OptStack, OptStage, ProcessedLod, ProcessedResult,
+        RemeshParams,
+    };
 
     use super::super::{OptPreviewMesh, OptSubsystem};
+    use super::{progress_message, run_summary};
 
     /// A finished result with `levels` levels; their meshes are empty, which is
     /// all the revision bookkeeping looks at.
@@ -762,6 +769,54 @@ mod tests {
             level: 0,
             revision,
         })
+    }
+
+    /// The card says what is being done and how far it is, never past the end. A
+    /// remesh reports an object when it is finished, everything else as it starts.
+    #[test]
+    fn the_card_says_how_far_the_run_is() {
+        let remesh = OpKind::Remesh(RemeshParams::default());
+        let name = review_labels::opt::op_kind_name(&remesh);
+        let said = progress_message;
+        assert_eq!(
+            said(OptProgress::stage(OptStage::Preparing)),
+            "Preparing the mesh..."
+        );
+        assert_eq!(said(OptProgress::operation(&remesh)), format!("{name}..."));
+        assert_eq!(
+            said(OptProgress::counted(OptStage::Assembling, 0, 3)),
+            "Rebuilding the mesh... 1 of 3"
+        );
+        assert_eq!(
+            said(OptProgress::operation_step(&remesh, 2, 3)),
+            format!("{name}... 3 of 3")
+        );
+        assert_eq!(
+            said(OptProgress::object(&remesh, "leaf_012", 13, 13)),
+            format!("{name}: leaf_012 (13 of 13)")
+        );
+    }
+
+    /// The log's line for a run is what a bug report has of it: what ran, on how
+    /// much, and what became of it.
+    #[test]
+    fn the_log_says_what_a_run_did() {
+        let mut stack = OptStack::default();
+        stack.push_op(OpKind::Weld(Default::default()));
+        stack.push_op(OpKind::FilterTriangles);
+        stack.ops[1].enabled = false;
+        let mut run = result(1);
+        run.elapsed = Duration::from_millis(12);
+        run.source = MeshCounts {
+            triangles: 200,
+            vertices: 0,
+        };
+        run.lods[0].model.stats.triangle_count = 50;
+        assert_eq!(
+            run_summary(&stack, &run),
+            "optimized in 12 ms [Weld Vertices]: source 200 tris / 0 verts; \
+             LOD0 50 tris (-75.0%) / 0 verts (n/a)"
+        );
     }
 
     /// A run that is cancelled or fails drops its preview, and the finished
