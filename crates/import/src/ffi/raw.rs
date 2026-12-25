@@ -111,8 +111,10 @@ pub(super) fn read_error_message(error: &ReviewImportError) -> String {
     let text = unsafe { CStr::from_ptr(error.message.as_ptr()) };
     // The bridge cuts a long message at the end of that array, which can be the
     // middle of a character: what is left of it goes, not the whole reason.
+    // ufbx ends its own messages with a line break.
     let message = String::from_utf8_lossy(text.to_bytes());
-    match message.trim_end_matches(char::REPLACEMENT_CHARACTER) {
+    match message.trim_end_matches(|c: char| c.is_whitespace() || c == char::REPLACEMENT_CHARACTER)
+    {
         "" => "unknown FBX import error".to_owned(),
         message => message.to_owned(),
     }
@@ -461,11 +463,12 @@ mod tests {
     #[test]
     fn read_error_message_reads_the_bridge_text() {
         let mut error = ReviewImportError { message: [0; 256] };
-        for (slot, &byte) in error.message.iter_mut().zip(b"bad fbx") {
+        for (slot, &byte) in error.message.iter_mut().zip(b"bad fbx\n") {
             *slot = byte as c_char;
         }
         assert_eq!(read_error_message(&error), "bad fbx");
     }
+
     /// A path or a name in the message can be cut anywhere, a character's middle
     /// included, and the rest of the reason must survive it.
     #[test]
