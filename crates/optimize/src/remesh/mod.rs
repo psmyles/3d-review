@@ -79,16 +79,6 @@ pub(crate) mod topology;
 
 pub(crate) use project::ProjectionSource;
 
-/// Whether this build can remesh at all.
-///
-/// Always, now: the rebuild is ordinary safe Rust over the same `glam` the rest
-/// of the crate uses, with nothing vendored behind it to be missing. Kept as a
-/// function because callers ask, and because `meshopt::available` beside it is
-/// genuinely conditional.
-pub fn available() -> bool {
-    true
-}
-
 /// Fewest faces a node may be asked for. Below about this there are too few
 /// regions to describe any shape and the result is noise rather than a low-poly
 /// mesh.

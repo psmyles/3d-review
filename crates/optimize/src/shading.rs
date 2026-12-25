@@ -442,7 +442,7 @@ pub(crate) fn rebuild_tangents(piece: &mut Submesh) -> Result<(), OptError> {
     Ok(())
 }
 
-#[cfg(all(test, has_meshopt))]
+#[cfg(test)]
 mod tests {
     use glam::{Vec2, Vec4};
     use review_model::{ModelData, Vertex};

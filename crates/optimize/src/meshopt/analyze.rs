@@ -1,8 +1,6 @@
 //! Measuring a mesh: the ACMR / ATVR / overdraw / overfetch figures the Opt
 //! stats card reports.
 
-#![cfg(has_meshopt)]
-
 use crate::OptError;
 
 use super::*;

@@ -17,7 +17,7 @@ use review_optimize::{
 };
 
 use super::VERTEX_SIZE;
-use super::reload_full as reload;
+use super::load_full as reload;
 
 pub fn passthrough(model: &ModelData, extras: &SourceExtras) -> ProcessedResult {
     let mut stack = OptStack::default();

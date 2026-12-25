@@ -6,8 +6,6 @@
 //! every corner presents *every* edge as a discontinuity, and a
 //! topology-preserving collapse cannot cross one.
 
-#![cfg(has_meshopt)]
-
 use crate::OptError;
 
 use super::*;

@@ -127,9 +127,8 @@ pub fn links(pairs: &[(u64, u64)]) -> String {
         .collect()
 }
 
-/// Write `text` to `dir` and import it with its capture, or `None` when this
-/// build cannot import (the common skip rule).
-pub fn import(dir: &Path, name: &str, text: &str) -> Option<(ModelData, SourceExtras)> {
+/// Write `text` to `dir` and import it with its capture.
+pub fn import(dir: &Path, name: &str, text: &str) -> (ModelData, SourceExtras) {
     let path = dir.join(format!("{name}.fbx"));
     std::fs::write(&path, text).expect("write the scene");
     super::load_full(&path)

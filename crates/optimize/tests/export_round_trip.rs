@@ -16,7 +16,7 @@ use review_optimize::{
 mod common;
 
 use common::{
-    array_size, fixture, fixture_full, reimport, reload_full, run, run_with_extras, scene_property,
+    array_size, fixture, fixture_full, load_full, reimport, run, run_with_extras, scene_property,
     temp_dir,
 };
 
@@ -191,7 +191,7 @@ fn an_authored_chain_is_regenerated_from_lod0_under_its_own_names() {
         &ExportOptions::default(),
     )
     .expect("the authored chain is written");
-    let (model, extras) = reload_full(&authored);
+    let (model, extras) = load_full(&authored);
     let mesh_names = |model: &ModelData| -> Vec<String> {
         let mut names: Vec<String> = model
             .nodes
@@ -970,7 +970,7 @@ fn an_animation_layer_keeps_its_weight() {
     )
     .expect("export succeeds");
 
-    let (_, written) = reload_full(&path);
+    let (_, written) = load_full(&path);
     assert_eq!(written.anim_layers.len(), extras.anim_layers.len());
     for (source, back) in extras.anim_layers.iter().zip(&written.anim_layers) {
         assert!(
@@ -1017,7 +1017,7 @@ fn one_file_per_lod_with_the_capture_puts_each_level_on_its_own_node() {
     assert_eq!(report.files.len(), 2);
 
     for (level, file) in report.files.iter().enumerate() {
-        let (loaded, _) = reload_full(file);
+        let (loaded, _) = load_full(file);
         let names: Vec<&str> = loaded.nodes.iter().map(|node| node.name.as_str()).collect();
         let meshes: Vec<&str> = loaded
             .nodes

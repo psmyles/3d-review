@@ -30,8 +30,8 @@ under.
 **The gate is `scripts/check.ps1` (or `.sh`); run it before calling a change
 done.** It runs fmt, clippy (the workspace, and `review-render` with its `bake`
 feature, which nothing else compiles), the tests with `REVIEW_REQUIRE_FIXTURES=1`
-— so a suite that cannot find its fixture or vendored tree *fails* rather than
-printing "skipping" — and the shader bytecode check. Every build is `--locked`.
+— so a suite that cannot find its fixture *fails* rather than printing
+"skipping" — and the shader bytecode check. Every build is `--locked`.
 
 **GitHub runs the same scripts on Windows, macOS and Linux**, for every push to
 `main` and every pull request (`.github/workflows/check.yml`), because no one
@@ -53,7 +53,7 @@ cube could not: `tests/real_models.rs` (welds, LOD targets, per-triangle tag
 survival, exclusions) and `tests/export_round_trip.rs`, which checks every written
 FBX by **reading it back** through the vendored ufbx reader — the writer's own
 return value only proves it did not error. Each test skips itself when its fixture
-or a vendored tree is absent. `tests/remesh.rs` and `tests/remesh_fidelity.rs`
+is absent. `tests/remesh.rs` and `tests/remesh_fidelity.rs`
 are the Remesh pair — see [Remesh](#remesh) for why validity alone is not enough.
 
 **A fixture that leaves the repo takes its tests' meaning with it.** The
@@ -1020,8 +1020,7 @@ triangles and in-range indices, exact stream lengths, a voxel resolution in
 `4..=256`, a crease angle in `[0, π]`, non-negative smoothing, and only the
 documented option bits (`meshopt_remesh` keeps a private debug bit at `1 << 30`).
 Each `// SAFETY:` comment names the asserts it satisfies. Do the same for any new
-binding, and extend `MESHOPT_BOUND` in `build.rs`, which is what turns a changed
-upstream signature into a build error rather than an ABI mismatch.
+binding.
 
 ### Normals and tangents are per corner; the split happens on the pieces
 

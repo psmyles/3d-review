@@ -23,7 +23,7 @@ use review_optimize::{
 mod common;
 
 use common::ascii_fbx::{import, layer, links, model, quad, scaling, scene, uv_layer};
-use common::{load_full, reimport, reload_full, run, run_with_extras, temp_dir};
+use common::{load_full, reimport, run, run_with_extras, temp_dir};
 
 const S: f64 = std::f64::consts::FRAC_1_SQRT_2;
 
@@ -177,9 +177,7 @@ fn blend_shape_normal_deltas_keep_their_strength() {
         ("centimetres", 1.0, [1.0, 1.0, 1.0]),
         ("stretched", 100.0, [1.0, 2.0, 1.0]),
     ] {
-        let Some((source, extras)) = import(&dir, label, &blend_shape_scene(unit, scale)) else {
-            return;
-        };
+        let (source, extras) = import(&dir, label, &blend_shape_scene(unit, scale));
         let morph = source.morph.as_ref().expect("the shape imports");
         if label == "centimetres" {
             assert!(
@@ -197,7 +195,7 @@ fn blend_shape_normal_deltas_keep_their_strength() {
             close(&written, &[0.0, 0.5, 0.0], 1e-5),
             "{label}: the file gets back the delta it was given, got {written:?}"
         );
-        let (loaded, _) = reload_full(&path);
+        let (loaded, _) = load_full(&path);
         let back = loaded.morph.as_ref().expect("the shape is written");
         assert!(
             back.normal[0].abs_diff_eq(morph.normal[0], 1e-5),
@@ -257,9 +255,7 @@ fn an_authored_tangent_basis_survives_its_node() {
         ("stretched", [1.0, 2.0, 1.0]),
         ("mirrored", [-1.0, 1.0, 1.0]),
     ] {
-        let Some((source, extras)) = import(&dir, label, &tangent_scene(scale)) else {
-            return;
-        };
+        let (source, extras) = import(&dir, label, &tangent_scene(scale));
         let path = dir.join(format!("{label}_out.fbx"));
         export(&source, &extras, &reorder_only(), &path, &ascii());
         let text = std::fs::read_to_string(&path).expect("ASCII output");
@@ -278,7 +274,7 @@ fn an_authored_tangent_basis_survives_its_node() {
             );
         }
 
-        let (loaded, _) = reload_full(&path);
+        let (loaded, _) = load_full(&path);
         let before = corners_of(&source, "Panel");
         let after = corners_of(&loaded, "Panel");
         for vertex in after {
@@ -308,9 +304,7 @@ fn a_glb_has_tangents_where_the_fbx_had() {
         ("authored", tangent_scene([1.0; 3]), true),
         ("none", bare, false),
     ] {
-        let Some((source, extras)) = import(&dir, name, &text) else {
-            return;
-        };
+        let (source, extras) = import(&dir, name, &text);
         let result = run_with_extras(&source, &extras, &reorder_only());
         let path = dir.join("out.glb");
         let options = ExportOptions {
@@ -361,9 +355,7 @@ fn a_part_has_its_own_uv_sets_and_the_one_it_was_unwrapped_into() {
     }
     let dir = temp_dir("fidelity_unwrapped_sets");
     let text = scene(100.0, &objects, &connections);
-    let Some((source, extras)) = import(&dir, "parts", &text) else {
-        return;
-    };
+    let (source, extras) = import(&dir, "parts", &text);
 
     for target in [None, Some(0), Some(1), Some(2)] {
         let mut stack = reorder_only();
@@ -385,7 +377,7 @@ fn a_part_has_its_own_uv_sets_and_the_one_it_was_unwrapped_into() {
                 .expect("the export succeeds");
             path
         };
-        let (fbx, written) = reload_full(&write(ExportFileType::Fbx));
+        let (fbx, written) = load_full(&write(ExportFileType::Fbx));
         let glb = reimport(&write(ExportFileType::Glb));
         let gltf = &glb.gltf.as_deref().expect("a glTF source").vertices;
 
@@ -487,9 +479,7 @@ fn each_mesh_writes_the_sets_it_had() {
         &links(&[(1000, 2000), (2000, 0), (1001, 2001), (2001, 0)]),
     );
     let dir = temp_dir("fidelity_sets");
-    let Some((source, extras)) = import(&dir, "sets", &text) else {
-        return;
-    };
+    let (source, extras) = import(&dir, "sets", &text);
     let path = dir.join("sets_out.fbx");
     export(
         &source,
@@ -498,7 +488,7 @@ fn each_mesh_writes_the_sets_it_had() {
         &path,
         &ExportOptions::default(),
     );
-    let (loaded, written) = reload_full(&path);
+    let (loaded, written) = load_full(&path);
 
     let part = |model: &ModelData, extras: &SourceExtras, name: &str| {
         let node = model
@@ -576,9 +566,7 @@ fn a_material_without_properties_is_written_as_declared() {
         ]),
     );
     let dir = temp_dir("fidelity_bare_material");
-    let Some((source, extras)) = import(&dir, "bare", &text) else {
-        return;
-    };
+    let (source, extras) = import(&dir, "bare", &text);
     assert!(
         extras
             .materials
@@ -594,7 +582,7 @@ fn a_material_without_properties_is_written_as_declared() {
         &path,
         &ExportOptions::default(),
     );
-    let (loaded, written) = reload_full(&path);
+    let (loaded, written) = load_full(&path);
 
     for material in &source.materials {
         let back = loaded
@@ -640,9 +628,7 @@ fn a_material_without_authored_shininess_keeps_its_smoothness() {
     let probe = dir.join("probe.fbx");
     review_optimize::probe::write_patch_probe(&probe, false)
         .unwrap_or_else(|error| panic!("probe write failed: {error}"));
-    let Some((source, extras)) = load_full(&probe) else {
-        return;
-    };
+    let (source, extras) = load_full(&probe);
     let material = source
         .materials
         .iter()
@@ -666,7 +652,7 @@ fn a_material_without_authored_shininess_keeps_its_smoothness() {
         &path,
         &ExportOptions::default(),
     );
-    let (loaded, _) = reload_full(&path);
+    let (loaded, _) = load_full(&path);
     let back = loaded
         .materials
         .iter()
@@ -763,9 +749,7 @@ fn a_display_layer_holds_every_level_of_its_node() {
         &links(&[(1000, 2000), (2000, 0), (2000, 8000)]),
     );
     let dir = temp_dir("fidelity_layers");
-    let Some((source, extras)) = import(&dir, "layers", &text) else {
-        return;
-    };
+    let (source, extras) = import(&dir, "layers", &text);
     assert_eq!(extras.display_layers.len(), 1, "the layer imports");
 
     let mut stack = OptStack::default();
@@ -795,7 +779,7 @@ fn a_display_layer_holds_every_level_of_its_node() {
     )
     .expect("export succeeds");
 
-    let (loaded, written) = reload_full(&path);
+    let (loaded, written) = load_full(&path);
     let layer = written
         .display_layers
         .iter()
@@ -863,9 +847,7 @@ fn a_nested_layered_texture_is_written_in_either_order() {
     ]) + "\tC: \"OP\",6000,7000, \"DiffuseColor\"\n";
     let text = scene(100.0, &objects, &connections);
     let dir = temp_dir("fidelity_nested_layers");
-    let Some((source, extras)) = import(&dir, "nested", &text) else {
-        return;
-    };
+    let (source, extras) = import(&dir, "nested", &text);
     let layered = |extras: &SourceExtras| {
         extras
             .textures
@@ -904,7 +886,7 @@ fn a_nested_layered_texture_is_written_in_either_order() {
         "nothing was dropped: {:?}",
         report.notes
     );
-    let (_, written) = reload_full(&path);
+    let (_, written) = load_full(&path);
     assert_eq!(layered(&written), 2, "both layered textures are written");
     let outer = written
         .textures
@@ -948,9 +930,7 @@ fn embedded_content_round_trips_on_its_video() {
         + "\tC: \"OP\",6000,7000, \"DiffuseColor\"\n";
     let text = scene(100.0, &objects, &connections);
     let dir = temp_dir("fidelity_embedded");
-    let Some((source, extras)) = import(&dir, "embedded", &text) else {
-        return;
-    };
+    let (source, extras) = import(&dir, "embedded", &text);
     let path: PathBuf = dir.join("embedded_out.fbx");
     export(
         &source,
@@ -959,7 +939,7 @@ fn embedded_content_round_trips_on_its_video() {
         &path,
         &ExportOptions::default(),
     );
-    let (_, written) = reload_full(&path);
+    let (_, written) = load_full(&path);
     assert_eq!(written.videos.len(), 1);
     assert_eq!(written.videos[0].content, b"hello, texture");
     assert!(
@@ -1032,9 +1012,7 @@ fn takes_that_share_a_layer_both_keep_it() {
           \tC: \"OP\",8301,8201, \"d|Weight\"\n";
     let dir = temp_dir("fidelity_shared_layer");
     let text = scene(100.0, &objects, &connections);
-    let Some((source, extras)) = import(&dir, "doors", &text) else {
-        return;
-    };
+    let (source, extras) = import(&dir, "doors", &text);
     // For each take, what the curves of its layers move.
     let moved = |extras: &SourceExtras| -> Vec<Vec<(String, bool)>> {
         let takes = extras.animations.iter();
@@ -1069,7 +1047,7 @@ fn takes_that_share_a_layer_both_keep_it() {
         &ExportOptions::default(),
     );
     assert_eq!(report.expect("export succeeds").notes, []);
-    let (_, written) = reload_full(&path);
+    let (_, written) = load_full(&path);
     assert_eq!(moved(&written), [expected.clone(), expected]);
 }
 
@@ -1093,9 +1071,7 @@ fn a_file_with_z_up_stays_one() {
             r#""FrontAxisSign", "int", "Integer", "",-1"#,
         );
     let dir = temp_dir("fidelity_axes");
-    let Some((source, extras)) = import(&dir, "z_up", &z_up) else {
-        return;
-    };
+    let (source, extras) = import(&dir, "z_up", &z_up);
     let axes = source.stats.source_axes;
     assert_eq!(axes.map(|axes| axes.up), Some(Axis::PositiveZ));
     let path = dir.join("z_up_out.fbx");
@@ -1191,9 +1167,7 @@ fn a_scaled_node_whose_child_ignores_the_scale_comes_back_whole() {
         ]),
     );
     let dir = temp_dir("fidelity_scale_helper");
-    let Some((source, extras)) = import(&dir, "helper", &text) else {
-        return;
-    };
+    let (source, extras) = import(&dir, "helper", &text);
     let helped = |name: &str| {
         source.nodes.iter().enumerate().any(|(index, node)| {
             extras.nodes[index].synthetic == Synthetic::ScaleHelper
@@ -1213,7 +1187,7 @@ fn a_scaled_node_whose_child_ignores_the_scale_comes_back_whole() {
         &path,
         &ExportOptions::default(),
     );
-    let (loaded, _) = reload_full(&path);
+    let (loaded, _) = load_full(&path);
     assert_eq!(loaded.nodes.len(), source.nodes.len());
     for (before, after) in source.nodes.iter().zip(&loaded.nodes) {
         assert_eq!(after.name, before.name);
@@ -1261,9 +1235,7 @@ fn a_light_comes_back_with_its_settings() {
         &links(&[(1000, 2000), (2000, 0), (2001, 0), (2100, 2001)]),
     );
     let dir = temp_dir("fidelity_light");
-    let Some((source, extras)) = import(&dir, "light", &text) else {
-        return;
-    };
+    let (source, extras) = import(&dir, "light", &text);
     let path = dir.join("light_out.fbx");
     export(
         &source,
@@ -1272,7 +1244,7 @@ fn a_light_comes_back_with_its_settings() {
         &path,
         &ExportOptions::default(),
     );
-    let (loaded, written) = reload_full(&path);
+    let (loaded, written) = load_full(&path);
     let light = |model: &ModelData, extras: &SourceExtras| {
         let node = model
             .nodes
@@ -1306,16 +1278,14 @@ fn a_flat_export_keeps_the_artists_properties() {
         &links(&[(1000, 2000), (2000, 0)]),
     );
     let dir = temp_dir("fidelity_flat_properties");
-    let Some((source, extras)) = import(&dir, "flat", &text) else {
-        return;
-    };
+    let (source, extras) = import(&dir, "flat", &text);
     let path = dir.join("flat_out.fbx");
     let options = ExportOptions {
         hierarchy: HierarchyMode::FlatBaked,
         ..ExportOptions::default()
     };
     export(&source, &extras, &passthrough(), &path, &options);
-    let (loaded, written) = reload_full(&path);
+    let (loaded, written) = load_full(&path);
     let panel = loaded.nodes.iter().position(|node| node.name == "Panel");
     let panel = panel.expect("the mesh was written");
     assert_eq!(loaded.nodes[panel].transform, Mat4::IDENTITY);
