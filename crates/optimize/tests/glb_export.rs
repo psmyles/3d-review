@@ -9,8 +9,6 @@
 //! them ([`common::cad_kit`]: not in this repository, so those tests are
 //! `#[ignore]`d).
 
-#![cfg(has_meshopt)]
-
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;

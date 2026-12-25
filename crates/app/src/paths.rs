@@ -42,9 +42,10 @@ pub(crate) fn write_config_file(path: &Path, contents: &str) -> Result<(), Strin
 ///
 /// Cheapest answer first. Equal paths are the same file. On Windows a path that
 /// differs only in case is too — a file opened once from the dialog and once
-/// from a command line typed in another case is one file. Failing both, the canonical forms decide (a relative path, a `..`, a
-/// symlink); a path that no longer exists cannot be canonicalized, and is
-/// judged by the first two tests alone.
+/// from a command line typed in another case is one file. Failing both, the
+/// canonical forms decide (a relative path, a `..`, a symlink); a path that no
+/// longer exists cannot be canonicalized, and is judged by the first two tests
+/// alone.
 pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
     if a == b {
         return true;

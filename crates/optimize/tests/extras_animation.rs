@@ -4,8 +4,6 @@
 //! viewer plays, which are derived), the display layers and selection sets, and
 //! the synthetic stack ufbx_write seeds every scene with.
 
-#![cfg(all(has_meshopt, has_ufbxw))]
-
 use review_model::extras::ElementRef;
 use review_model::{ModelData, SourceExtras};
 use review_optimize::FbxFormat;
@@ -240,9 +238,7 @@ fn display_layers_survive() {
     let dir = temp_dir("extras_display_layers");
     let probe_path = dir.join("probe.fbx");
     review_optimize::probe::write_patch_probe(&probe_path, false).expect("probe written");
-    let Some((model, extras)) = load(&probe_path) else {
-        return;
-    };
+    let (model, extras) = load(&probe_path);
     assert!(
         !extras.display_layers.is_empty(),
         "the probe carries a display layer"
@@ -290,9 +286,7 @@ fn synthetic_animation_selection_and_layer_survive() {
     let dir = temp_dir("extras_probe_anim");
     let probe_path = dir.join("probe.fbx");
     review_optimize::probe::write_patch_probe(&probe_path, false).expect("probe written");
-    let Some((model, extras)) = load(&probe_path) else {
-        return;
-    };
+    let (model, extras) = load(&probe_path);
     let (_, loaded, loaded_extras) = round_trip(&model, &extras, &dir, FbxFormat::Ascii);
 
     let source_curves = curves_by_target(&model, &extras);

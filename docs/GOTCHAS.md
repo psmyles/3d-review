@@ -30,8 +30,8 @@ under.
 **The gate is `scripts/check.ps1` (or `.sh`); run it before calling a change
 done.** It runs fmt, clippy (the workspace, and `review-render` with its `bake`
 feature, which nothing else compiles), the tests with `REVIEW_REQUIRE_FIXTURES=1`
-— so a suite that cannot find its fixture or vendored tree *fails* rather than
-printing "skipping" — and the shader bytecode check. Every build is `--locked`.
+— so a suite that cannot find its fixture *fails* rather than printing
+"skipping" — and the shader bytecode check. Every build is `--locked`.
 
 **GitHub runs the same scripts on Windows, macOS and Linux**, for every push to
 `main` and every pull request (`.github/workflows/check.yml`), because no one
@@ -53,7 +53,7 @@ cube could not: `tests/real_models.rs` (welds, LOD targets, per-triangle tag
 survival, exclusions) and `tests/export_round_trip.rs`, which checks every written
 FBX by **reading it back** through the vendored ufbx reader — the writer's own
 return value only proves it did not error. Each test skips itself when its fixture
-or a vendored tree is absent. `tests/remesh.rs` and `tests/remesh_fidelity.rs`
+is absent. `tests/remesh.rs` and `tests/remesh_fidelity.rs`
 are the Remesh pair — see [Remesh](#remesh) for why validity alone is not enough.
 
 **A fixture that leaves the repo takes its tests' meaning with it.** The
@@ -491,10 +491,16 @@ buffer exists only while its toggle is on, and is rebuilt live when its baked
 length or colour drifts. Add new debug views by following that pattern, and give
 every one a free arm on *each* path that leaves its view — including a switch to
 another workspace, which runs a different `render_*` entry point that never
-calls the view's `sync_*` at all. `SceneGpu::release_opt_views` and
-`release_uv_views` are those arms for the Opt-only and UV-only resources. The Aud
-split draws through the second target set itself, so it calls only the
-mesh-derived half, `release_opt_derived`.
+calls the view's `sync_*` at all. A new field of `DerivedViews` gets the last of
+those for nothing: `ModelSlot::release_scene_views`, which the UV and Tex viewports
+call, names what it *keeps*. `SceneGpu::release_opt_views` and `release_uv_views` are
+the arms for the Opt-only and UV-only resources. The Aud split draws through the
+second target set itself, so it calls only the mesh-derived half,
+`release_opt_derived`.
+
+`what_the_scene_derives_is_freed_where_it_is_not_drawn` in `render/tests/gpu.rs`
+counts the device's buffers and images across every switch. Switch a new view on in
+its `everything_derived`.
 
 A `sync_*` must compare against the **borrowed** frame inputs and only `to_vec()`
 its bake key on the rebuild path, so a steady-state frame allocates nothing.
@@ -802,9 +808,27 @@ array* — so vertex-mapped values become `ByVertice` + `IndexToDirect` with a
 per-control-point index. That is legal FBX that no reader assuming an indexed
 UV or colour layer is per polygon vertex can load: Unity rejects the mesh with
 "has invalid UV coordinates" / "invalid vertex Colors" and blames the exporting
-tool. `export_bridge.c` therefore uses the `*_indexed` setters with the mesh's own
-index buffer. Normals are unaffected — their layer forbids indices, so they stay
-vertex-mapped and `Direct`.
+tool. `export_bridge.c` therefore uses the `*_indexed` setters with an index per
+corner. The normal, tangent and binormal layers forbid indices, so those are
+`Direct`: one per control point where no point has several, else one per corner.
+
+### An FBX has one control point per point of the surface
+
+A processed level has a vertex per combination of position, normal, UV and colour,
+24 for a cube, and written one control point each, every hard edge and UV seam
+opens in Maya or Blender as a tear: the edge is two borders, a smooth or a bevel
+stops there, a skin has the point's weights twice. `export/points.rs` says which
+vertices are one point, and three things about it are not obvious:
+
+- **The file's own points win over places.** `LevelCarry::source_corner` leads back
+  to the FBX control point, and two points at one place stay two: artists leave
+  seams open on purpose. A glTF's vertices, and those of a rebuilt surface, have
+  nothing but their places, and are joined over the edges two faces share.
+- **Never weld by place alone.** It puts a two-sided card's back on the points of
+  its front, and Blender's importer throws one of two faces on the same points away.
+- **A UV entry belongs to one point.** Maya and 3ds Max join UVs by the *entry* the
+  corners name, not by its value: an entry per vertex cuts the UVs at every hard
+  edge, and an entry per distinct value sews overlapping islands together.
 
 ### Recovering from a malformed index drops the whole triangle, never one corner
 
@@ -996,8 +1020,7 @@ triangles and in-range indices, exact stream lengths, a voxel resolution in
 `4..=256`, a crease angle in `[0, π]`, non-negative smoothing, and only the
 documented option bits (`meshopt_remesh` keeps a private debug bit at `1 << 30`).
 Each `// SAFETY:` comment names the asserts it satisfies. Do the same for any new
-binding, and extend `MESHOPT_BOUND` in `build.rs`, which is what turns a changed
-upstream signature into a build error rather than an ABI mismatch.
+binding.
 
 ### Normals and tangents are per corner; the split happens on the pieces
 
@@ -1060,17 +1083,18 @@ last, which coloured a shared vertex by an arbitrary neighbour.
 ### The UV-seam view finds a shared edge two ways, and both are exact
 
 A seam is an edge whose faces disagree about the UVs, so the question is which
-render corners are the same point. An imported mesh answers from
-`corner_to_logical` — free, and the only workable answer, since import
-corner-splits every face corner and comparing vertex indices would find no shared
-edges at all. An Opt-processed level carries no such map, so
-`review_model::topology::welded_logical_ids` welds by **(owning node, exact position
-bits)** instead. Exact is correct, not a shortcut: outside Remesh and Shrinkwrap,
-which rebuild whole objects, the only operation that synthesizes a position is
-the attribute-aware simplify, and it moves a vertex together with every vertex
-at the same position, writing the same bits to each — every other operation
-drops vertices or copies whole ones — so the copies of a processed point still
-share their position bit for bit. The node is in the key because reassembly
+render corners are the same point. An FBX answers from `corner_to_logical` — free,
+and it has to come from there, since import corner-splits every face corner and
+comparing vertex indices would find no shared edges at all. A glTF's map does not
+say it (see "In glTF a vertex is not a point") and an Opt-processed level carries
+none, so for both `review_model::topology::welded_logical_ids` welds by **(owning
+node, exact position bits)** instead. Exact is correct, not a shortcut. The copies
+a glTF holds of one point are moved alike by import. In a processed level, outside
+Remesh and Shrinkwrap, which rebuild whole objects, the only operation that
+synthesizes a position is the attribute-aware simplify, and it moves a vertex
+together with every vertex at the same position, writing the same bits to each —
+every other operation drops vertices or copies whole ones — so the copies of a
+processed point still share their position bit for bit. The node is in the key because reassembly
 concatenates per-object buffers, and a bare position weld would fuse two objects
 that merely touch and hide the border each really has.
 
@@ -1817,10 +1841,11 @@ It is a Perl script macOS ships and Fedora does not. The scripts that hash
 It can land one unit in the last place away from the number it read. The
 `--staged` cache stores each model's findings as JSON and hands them back as the
 next run's results, so a cached run's figures differed from the fresh run's in
-their last digit (`0.9209926312659023` against `...024`) until `review3d-cli`
-switched on serde_json's `float_roundtrip`. Anything that writes a value as JSON
-and compares or republishes what it reads back needs the same feature, as the FBX
-export does for the numbers in a glTF's `extras`.
+their last digit (`0.9209926312659023` against `...024`) without serde_json's
+`float_roundtrip`. Anything that writes a value as JSON and compares or
+republishes what it reads back needs it, as the FBX export does for the numbers
+in a glTF's `extras`. It is on in the workspace's `Cargo.toml`, so for every
+crate.
 
 ### The static CRT lives in `.cargo/config.toml`, and `RUSTFLAGS` replaces it
 

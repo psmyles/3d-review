@@ -271,7 +271,8 @@ impl App {
     /// as intents rather than being applied by the chrome itself (invariant 2).
     pub(crate) fn apply_opt_intent(&mut self, intent: OptIntent) {
         match intent {
-            OptIntent::SavePreset => self.save_opt_preset(),
+            OptIntent::SavePreset => self.save_opt_preset(false),
+            OptIntent::CopyCommand => self.copy_optimize_command(),
             OptIntent::LoadPreset => self.load_opt_preset(),
             OptIntent::Export => self.export_opt_result(),
         }

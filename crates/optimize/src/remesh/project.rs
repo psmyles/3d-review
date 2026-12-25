@@ -75,14 +75,16 @@
 //! bounds the rest of the walk.
 
 use glam::{Vec2, Vec3, Vec4};
-use review_model::{Bvh, ModelData, Vertex, closest_point_on_triangle, triangle_positions};
+use review_model::{
+    Bvh, ModelData, UnionFind, Vertex, closest_point_on_triangle, triangle_positions,
+};
 
 use crate::OptError;
 use crate::cancel::{CancelToken, cancelled};
-use crate::submesh::{CustomWords, NO_MATERIAL, Submesh};
+use crate::parallel;
+use crate::submesh::{CustomWords, NO_MATERIAL, Submesh, joined};
 
 use super::RemeshOutput;
-use super::union_find::UnionFind;
 
 /// How far from a rebuilt face the source surface is looked for. See the module
 /// docs: everywhere.
@@ -152,8 +154,7 @@ impl ProjectionSource {
             .max()
             .unwrap_or(0);
 
-        let mut vertices: Vec<Vertex> = Vec::new();
-        let mut indices: Vec<u32> = Vec::new();
+        let model = joined(pieces.iter().copied());
         let mut uv_channels: Vec<Vec<Vec2>> = vec![Vec::new(); uv_channel_count];
         let mut color_channels: Vec<Vec<Vec4>> = vec![Vec::new(); color_channel_count];
         let mut triangle_material: Vec<u32> = Vec::new();
@@ -165,9 +166,6 @@ impl ProjectionSource {
         let mut triangle_custom = CustomWords::with_width(custom_width);
 
         for piece in pieces {
-            let base = vertices.len() as u32;
-            vertices.extend_from_slice(&piece.vertices);
-            indices.extend(piece.indices.iter().map(|&index| index + base));
             triangle_material.extend(std::iter::repeat_n(piece.material, piece.triangle_count()));
             if custom_width > 0 {
                 for triangle in piece.indices.as_chunks::<3>().0 {
@@ -185,7 +183,7 @@ impl ProjectionSource {
             for (channel, destination) in color_channels.iter_mut().enumerate() {
                 match piece.color_channels.get(channel) {
                     Some(source) => destination.extend_from_slice(source),
-                    None => destination.resize(vertices.len(), Vec4::ONE),
+                    None => destination.extend(piece.vertices.iter().map(|_| Vec4::ONE)),
                 }
             }
         }
@@ -193,16 +191,11 @@ impl ProjectionSource {
         if cancelled(cancel) {
             return None;
         }
-        let adjacency = build_adjacency(&indices);
+        let adjacency = build_adjacency(&model.indices);
         let region = build_regions(&adjacency);
         if cancelled(cancel) {
             return None;
         }
-        let model = ModelData {
-            vertices,
-            indices,
-            ..ModelData::default()
-        };
         let bvh = Bvh::build(&model);
 
         Some(Self {
@@ -525,45 +518,22 @@ pub(crate) fn project_faces(
         return Ok(faces);
     }
 
-    /// A run of faces and the index of its first one.
-    type Job<'a> = (usize, &'a mut [Option<FaceSample>]);
+    // Few enough that a superseded run stops at once: the projection of a dense
+    // object is a nearest-point query per corner, seconds of them, and the final
+    // one runs after every stage of the solve has had its chance to stop.
     const CHUNK: usize = 256;
-    let mut jobs: Vec<Job<'_>> = Vec::new();
-    for (index, chunk) in faces.chunks_mut(CHUNK).enumerate() {
-        jobs.push((index * CHUNK, chunk));
-    }
-    // The object's own share of the machine: this runs inside `solve_nodes`,
-    // which already puts one object on each core.
-    let workers = threads.min(jobs.len()).max(1);
-    let mut buckets: Vec<Vec<Job<'_>>> = (0..workers).map(|_| Vec::new()).collect();
-    for (slot, job) in jobs.into_iter().enumerate() {
-        buckets[slot % workers].push(job);
-    }
-
-    let stances = &Stance::of_vertices(output);
-    std::thread::scope(|scope| {
-        for bucket in buckets {
-            scope.spawn(move || {
-                for (first, chunk) in bucket {
-                    // A chunk at a time: a projection of a dense object is a
-                    // nearest-point query per corner, seconds of them, and the
-                    // final one runs after every stage of the solve has already
-                    // been given its chance to stop.
-                    if cancelled(cancel) {
-                        return;
-                    }
-                    for (offset, destination) in chunk.iter_mut().enumerate() {
-                        *destination = project_face(
-                            output,
-                            stances,
-                            source,
-                            first + offset,
-                            uv_channel_count,
-                            color_channel_count,
-                        );
-                    }
-                }
-            });
+    let jobs = faces.chunks_mut(CHUNK).enumerate().collect();
+    let stances = Stance::of_vertices(output);
+    parallel::share(jobs, threads, cancel, |(index, chunk)| {
+        for (offset, destination) in chunk.iter_mut().enumerate() {
+            *destination = project_face(
+                output,
+                &stances,
+                source,
+                index * CHUNK + offset,
+                uv_channel_count,
+                color_channel_count,
+            );
         }
     });
 

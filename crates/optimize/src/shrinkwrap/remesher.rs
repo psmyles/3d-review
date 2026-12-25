@@ -9,13 +9,13 @@
 //! shared vertices to see connectivity.
 
 use glam::Vec3;
+use review_model::topology::position_key;
 
 use crate::Warnings;
 use crate::cancel::{CancelToken, cancelled};
 use crate::meshopt::{self, options};
 use crate::notice::OptWarning;
 use crate::remesh::proxy::Proxy;
-use crate::remesh::weld;
 use crate::stack::ShrinkwrapParams;
 
 use super::density::{MAX_TRIANGLES, RESOLUTION_FLOOR};
@@ -127,7 +127,7 @@ fn weld_soup(soup: &[f32]) -> Surface {
     // and the library's table is faster than a map over them.
     let mut key = Vec::with_capacity(corners * 12);
     for point in soup.as_chunks::<3>().0 {
-        for bits in weld::position_key(Vec3::from_array(*point)) {
+        for bits in position_key(Vec3::from_array(*point)) {
             key.extend_from_slice(&bits.to_ne_bytes());
         }
     }

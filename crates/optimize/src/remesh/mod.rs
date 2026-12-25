@@ -39,8 +39,7 @@
 //! position-only mesh it runs over, `preview` the cheap mesh shown while it
 //! converges, `project` is the attribute transfer, and `layout` the
 //! canonicalization plus the corner-run expansion `process::assemble` uses.
-//! `nodes` is the per-object plumbing this shares with [`crate::shrinkwrap`],
-//! and `weld` and `union_find` the two small identities both lean on.
+//! `nodes` is the per-object plumbing this shares with [`crate::shrinkwrap`].
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -77,20 +76,8 @@ pub(crate) mod size_field;
 pub(crate) mod solve;
 pub(crate) mod surface;
 pub(crate) mod topology;
-pub(crate) mod union_find;
-pub(crate) mod weld;
 
 pub(crate) use project::ProjectionSource;
-
-/// Whether this build can remesh at all.
-///
-/// Always, now: the rebuild is ordinary safe Rust over the same `glam` the rest
-/// of the crate uses, with nothing vendored behind it to be missing. Kept as a
-/// function because callers ask, and because `meshopt::available` beside it is
-/// genuinely conditional.
-pub fn available() -> bool {
-    true
-}
 
 /// Fewest faces a node may be asked for. Below about this there are too few
 /// regions to describe any shape and the result is noise rather than a low-poly

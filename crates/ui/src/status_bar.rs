@@ -11,6 +11,7 @@ use crate::assets::{
     ICON_OPT_SPLIT, ICON_OPT_SWAP, ICON_OPT_SYNC, ICON_TONEMAPPER, ICON_UV,
 };
 use crate::docs::Page;
+use crate::keyboard::shortcut;
 use crate::keys;
 use crate::labels;
 use crate::opt_state::OptLayout;
@@ -90,6 +91,7 @@ pub(crate) fn draw(root: &mut egui::Ui, state: &mut UiState, model: &ModelData) 
                         state.show_stats,
                         Tip::new(keys::ui_status_bar::MODEL_STATS)
                             .describe(keys::ui_status_bar::MODEL_STATS_DESCRIPTION)
+                            .shortcut(shortcut::MODEL_STATS)
                             .page(Page::Stats),
                     )
                     .clicked()
@@ -133,7 +135,6 @@ pub(crate) fn draw(root: &mut egui::Ui, state: &mut UiState, model: &ModelData) 
                             .describe(keys::ui_status_bar::VIEWPORT_BACKGROUND_DESCRIPTION)
                             .with_options()
                             .page(Page::PanelsBackground),
-                        true,
                         background_overridden,
                     );
                     if background.clicked() {
@@ -157,7 +158,6 @@ pub(crate) fn draw(root: &mut egui::Ui, state: &mut UiState, model: &ModelData) 
                             OptionPanel::Environment,
                             Tip::new(keys::ui_status_bar::IBL)
                                 .describe(keys::ui_status_bar::IBL_DESCRIPTION)
-                                .with_options()
                                 .page(Page::PanelsEnvironment),
                             ibl_overridden,
                         );
@@ -177,7 +177,6 @@ pub(crate) fn draw(root: &mut egui::Ui, state: &mut UiState, model: &ModelData) 
                             OptionPanel::Gtao,
                             Tip::new(keys::ui_status_bar::AO)
                                 .describe(keys::ui_status_bar::AO_DESCRIPTION)
-                                .with_options()
                                 .page(Page::PanelsAmbientOcclusion),
                             ao_overridden,
                         );
@@ -192,7 +191,6 @@ pub(crate) fn draw(root: &mut egui::Ui, state: &mut UiState, model: &ModelData) 
                         OptionPanel::Tonemap,
                         Tip::new(keys::ui_status_bar::TONEMAP)
                             .describe(keys::ui_status_bar::TONEMAP_DESCRIPTION)
-                            .with_options()
                             .page(Page::PanelsTonemapper),
                         tonemap_overridden,
                     );
@@ -204,7 +202,6 @@ pub(crate) fn draw(root: &mut egui::Ui, state: &mut UiState, model: &ModelData) 
                         OptionPanel::AntiAliasing,
                         Tip::new(keys::ui_status_bar::ANTI_ALIASING)
                             .describe(keys::ui_status_bar::ANTI_ALIASING_DESCRIPTION)
-                            .with_options()
                             .page(Page::PanelsAntiAliasing),
                         aa_overridden,
                     );
@@ -388,6 +385,7 @@ fn draw_opt_group(ui: &mut egui::Ui, state: &mut UiState, bar_rect: egui::Rect, 
                                     .into_owned(),
                             ))
                             .describe(keys::ui_status_bar::SWAP_SIDES_DESCRIPTION)
+                            .shortcut(shortcut::SWAP_SIDES)
                             .page(Page::OptComparison),
                         )
                     })

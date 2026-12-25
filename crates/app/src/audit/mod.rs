@@ -245,7 +245,8 @@ impl App {
     /// Carry out an Aud action the chrome raised.
     pub(crate) fn apply_audit_intent(&mut self, intent: AuditIntent) {
         match intent {
-            AuditIntent::SaveProfile => self.save_audit_profile(),
+            AuditIntent::SaveProfile => self.save_audit_profile(false),
+            AuditIntent::CopyCommand => self.copy_check_command(),
             AuditIntent::LoadProfile => self.load_audit_profile(),
             AuditIntent::SaveReport => self.save_audit_report(),
             AuditIntent::SummaryCopied => self

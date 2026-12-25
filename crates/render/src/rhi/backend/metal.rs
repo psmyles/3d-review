@@ -53,6 +53,7 @@ use sokol::gfx as sg;
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::Window;
 
+use super::FrameTimings;
 #[cfg(feature = "headless")]
 use crate::rhi::error::ResourceKind;
 use crate::rhi::error::{GpuError, GpuResult};
@@ -484,20 +485,6 @@ impl Swapchain {
 // ---------------------------------------------------------------------------
 // The GPU-timing leaf (Platform decisions D18)
 // ---------------------------------------------------------------------------
-
-/// One frame's resolved GPU timestamps, handed back to [`crate::rhi::gpu_profiler`]
-/// to become Tracy zones.
-///
-/// The same struct the D3D11 leaf fills from its query ring, so the Tracy side is
-/// identical on both. What differs is how much of it can be filled: see [`GpuTimer`].
-pub(crate) struct FrameTimings {
-    /// Bit per timestamp slot that the frame actually recorded.
-    pub(crate) written: u32,
-    /// Ticks per second.
-    pub(crate) frequency: u64,
-    /// The raw begin/end tick pairs, in [`crate::rhi::gpu_profiler::Zone`] order.
-    pub(crate) times: [u64; TIMESTAMP_SLOTS],
-}
 
 /// Ring depth. Generous enough that a frame's sentinels have long completed by the
 /// time their slot comes round again, so a readback never has to block. The same

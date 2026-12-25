@@ -23,6 +23,7 @@ use crate::assets::{
     ICON_UV_SHADED, ICON_UV_WIRE, ICON_VERTEX_COLORS, ICON_VIEW_ORTHO, ICON_VIEW_PERSPECTIVE,
 };
 use crate::docs::Page;
+use crate::keyboard::shortcut;
 use crate::keys;
 use crate::labels;
 use crate::state::{
@@ -32,8 +33,7 @@ use crate::state::{
 use crate::theme::{color, size};
 use crate::widgets::{
     Tip, bar_group_scope, compact_combo, folded_tile_button, icon_group_width, icon_toggle_button,
-    icon_toggle_button_with_options, option_toggle, segment_button, tip, toolbar_group_shell,
-    view_toggle,
+    key_name, option_toggle, segment_button, tip, toolbar_group_shell, view_toggle,
 };
 
 /// Background frame shared by the toolbar (and matched by the status bar). Zero
@@ -529,7 +529,7 @@ fn wireframe_tile(ui: &mut egui::Ui, state: &mut UiState) {
         OptionPanel::Wireframe,
         Tip::new(keys::ui_toolbar::SHOW_WIREFRAME)
             .describe(keys::ui_toolbar::SHOW_WIREFRAME_DESCRIPTION)
-            .with_options()
+            .shortcut(shortcut::WIREFRAME_OVERLAY)
             .page(Page::Shading),
         overridden,
     );
@@ -541,6 +541,8 @@ struct ShadingTile {
     icon: &'static AppIcon,
     title: Key,
     description: Key,
+    /// The key that picks it too.
+    key: &'static str,
 }
 
 impl ShadingTile {
@@ -551,12 +553,14 @@ impl ShadingTile {
                 icon: &ICON_SHADING_WIRE_ONLY,
                 title: keys::ui_toolbar::WIREFRAME_ONLY,
                 description: keys::ui_toolbar::WIREFRAME_ONLY_DESCRIPTION,
+                key: shortcut::WIREFRAME_ONLY,
             },
             ShadingMode::Unlit => Self {
                 control: ViewControl::UnlitShading,
                 icon: &ICON_SHADING_UNLIT,
                 title: keys::ui_toolbar::UNLIT,
                 description: keys::ui_toolbar::UNLIT_DESCRIPTION,
+                key: shortcut::UNLIT,
             },
             // Shaded mode is environment-lit PBR; its IBL on/off + environment
             // options live on the dedicated IBL button in the status bar.
@@ -565,6 +569,7 @@ impl ShadingTile {
                 icon: &ICON_SHADING_SHADED,
                 title: keys::ui_toolbar::SHADED,
                 description: keys::ui_toolbar::SHADED_DESCRIPTION,
+                key: shortcut::SHADED,
             },
         }
     }
@@ -589,8 +594,8 @@ fn shading_tiles(ui: &mut egui::Ui, state: &mut UiState) {
             state.shading_mode == mode,
             Tip::new(tile.title)
                 .describe(tile.description)
+                .shortcut(tile.key)
                 .page(Page::Shading),
-            false,
             state.override_reason(tile.control),
         )
         .clicked()
@@ -608,7 +613,6 @@ fn shading_tiles(ui: &mut egui::Ui, state: &mut UiState) {
         Tip::new(keys::ui_toolbar::BACKFACE_RENDERING)
             .describe(keys::ui_toolbar::BACKFACE_RENDERING_DESCRIPTION)
             .page(Page::Shading),
-        false,
         state.override_reason(ViewControl::Backfaces),
     )
     .clicked()
@@ -698,7 +702,6 @@ fn material_tiles(ui: &mut egui::Ui, state: &mut UiState) {
             .cycles()
             .with_options()
             .page(Page::PanelsMaterialMode),
-        true,
         overridden.clone(),
     );
     if source_material.clicked() {
@@ -722,7 +725,6 @@ fn material_tiles(ui: &mut egui::Ui, state: &mut UiState) {
             .describe(keys::ui_toolbar::UV_CHECKER_DESCRIPTION)
             .with_options()
             .page(Page::PanelsUvChecker),
-        true,
         overridden.clone(),
     );
     if uv.clicked() {
@@ -740,7 +742,6 @@ fn material_tiles(ui: &mut egui::Ui, state: &mut UiState) {
             .describe(keys::ui_toolbar::VERTEX_COLORS_DESCRIPTION)
             .with_options()
             .page(Page::PanelsVertexColors),
-        true,
         overridden.clone(),
     );
     if vertex_colors.clicked() {
@@ -759,7 +760,6 @@ fn material_tiles(ui: &mut egui::Ui, state: &mut UiState) {
             .cycles()
             .with_options()
             .page(Page::PanelsBuffers),
-        true,
         overridden.clone(),
     );
     if buffers.clicked() {
@@ -786,7 +786,6 @@ fn material_tiles(ui: &mut egui::Ui, state: &mut UiState) {
             Tip::new(keys::ui_toolbar::SKIN_WEIGHTS)
                 .describe(keys::ui_toolbar::SKIN_WEIGHTS_DESCRIPTION)
                 .page(Page::PanelsMaterialMode),
-            false,
             overridden,
         )
         .clicked()
@@ -820,7 +819,6 @@ fn geometry_tiles(ui: &mut egui::Ui, state: &mut UiState) {
         OptionPanel::FaceNormals,
         Tip::new(keys::ui_toolbar::FACE_NORMALS)
             .describe(keys::ui_toolbar::FACE_NORMALS_DESCRIPTION)
-            .with_options()
             .page(Page::PanelsFaceNormals),
         face_overridden,
     );
@@ -832,7 +830,6 @@ fn geometry_tiles(ui: &mut egui::Ui, state: &mut UiState) {
         OptionPanel::VertexNormals,
         Tip::new(keys::ui_toolbar::VERTEX_NORMALS)
             .describe(keys::ui_toolbar::VERTEX_NORMALS_DESCRIPTION)
-            .with_options()
             .page(Page::PanelsVertexNormals),
         vertex_overridden,
     );
@@ -844,7 +841,6 @@ fn geometry_tiles(ui: &mut egui::Ui, state: &mut UiState) {
         OptionPanel::UvSeams,
         Tip::new(keys::ui_toolbar::UV_SEAMS)
             .describe(keys::ui_toolbar::UV_SEAMS_DESCRIPTION)
-            .with_options()
             .page(Page::PanelsUvSeams),
         seams_overridden,
     );
@@ -867,7 +863,6 @@ fn display_tiles(ui: &mut egui::Ui, state: &mut UiState) {
         OptionPanel::BoundingBox,
         Tip::new(keys::ui_toolbar::BOUNDING_BOX)
             .describe(keys::ui_toolbar::BOUNDING_BOX_DESCRIPTION)
-            .with_options()
             .page(Page::PanelsBoundingBox),
         box_overridden,
     );
@@ -883,7 +878,6 @@ fn display_tiles(ui: &mut egui::Ui, state: &mut UiState) {
             OptionPanel::Skeleton,
             Tip::new(keys::ui_toolbar::SKELETON)
                 .describe(keys::ui_toolbar::SKELETON_DESCRIPTION)
-                .with_options()
                 .page(Page::PanelsSkeleton),
             skeleton_overridden,
         );
@@ -898,7 +892,6 @@ fn display_tiles(ui: &mut egui::Ui, state: &mut UiState) {
         Tip::new(keys::ui_toolbar::PIVOT)
             .describe(keys::ui_toolbar::PIVOT_DESCRIPTION)
             .page(Page::Overlays),
-        false,
         state.override_reason(ViewControl::Pivot),
     )
     .clicked()
@@ -921,8 +914,8 @@ fn display_tiles(ui: &mut egui::Ui, state: &mut UiState) {
         state.show_grid,
         Tip::new(keys::ui_toolbar::GRID)
             .describe(keys::ui_toolbar::GRID_DESCRIPTION)
+            .shortcut(shortcut::GRID)
             .page(Page::Viewport),
-        false,
         state.override_reason(ViewControl::Grid),
     )
     .clicked()
@@ -941,7 +934,6 @@ fn display_tiles(ui: &mut egui::Ui, state: &mut UiState) {
             OptionPanel::Colliders,
             Tip::new(keys::ui_toolbar::COLLIDERS)
                 .describe(keys::ui_toolbar::COLLIDERS_DESCRIPTION)
-                .with_options()
                 .page(Page::PanelsColliders),
             colliders_overridden,
         );
@@ -971,17 +963,15 @@ fn side_panels_tile(ui: &mut egui::Ui, state: &mut UiState) {
 ///
 /// Innermost of the right-hand cluster, nearest the centre, because it is the
 /// one tile there that changes what the *mouse* does rather than what is drawn -
-/// and it is reached often enough to want the shorter travel. `Q` toggles the
-/// same thing.
+/// and it is reached often enough to want the shorter travel.
 fn tool_tile(ui: &mut egui::Ui, state: &mut UiState) {
     if icon_toggle_button(
         ui,
         &ICON_SELECT,
         state.tool == ViewportTool::Select,
         Tip::new(keys::ui_toolbar::SELECT_TOOL)
-            .describe(keys::ui_toolbar::select_tool_description(
-                review_localization::tr(keys::ui_toolbar::SELECT_TOOL_KEY).into_owned(),
-            ))
+            .describe(keys::ui_toolbar::SELECT_TOOL_DESCRIPTION)
+            .shortcut(shortcut::SELECT_TOOL)
             .page(Page::Selection),
     )
     .clicked()
@@ -1055,7 +1045,6 @@ fn diagnostic_view_tiles(ui: &mut egui::Ui, state: &mut UiState) {
                     diagnostic_view_icon(view),
                     state.shown_diagnostic() == Some(view),
                     Tip::new(title).describe(description).page(Page::AudViews),
-                    false,
                     overridden,
                 )
             })
@@ -1108,7 +1097,8 @@ fn help_tile(ui: &mut egui::Ui, state: &mut UiState) {
 
 /// The projection toggle: left-click switches between the perspective and
 /// orthographic cameras, right-click opens the Camera options (field of view and
-/// gesture speeds).
+/// gesture speeds). It is the one tile about the camera, so its tooltip is where
+/// the two ways of moving it that no button stands for are told.
 fn projection_tile(ui: &mut egui::Ui, state: &mut UiState) {
     let (icon, tooltip) = match state.projection_mode {
         ViewProjectionMode::Perspective => (
@@ -1123,11 +1113,15 @@ fn projection_tile(ui: &mut egui::Ui, state: &mut UiState) {
         ),
     };
 
-    let projection = icon_toggle_button_with_options(
+    let projection = icon_toggle_button(
         ui,
         icon,
         false,
-        tooltip.with_options().page(Page::PanelsCamera),
+        tooltip
+            .note(keys::ui_toolbar::camera_frame(key_name(shortcut::FRAME)))
+            .note(keys::ui_toolbar::CAMERA_FLY)
+            .with_options()
+            .page(Page::PanelsCamera),
     );
     if projection.clicked() {
         state.projection_mode = match state.projection_mode {

@@ -74,7 +74,7 @@ One `impl App` block per concern, one file each:
 | `redraw.rs` | Redraw pacing — `RedrawScheduler` and the `about_to_wait` body that drives it |
 | `frame.rs` | One frame, start to finish: the egui pass, when the next one is due, and `paint` - what the scene is drawn from (`SceneInputs`), what the workspace fills the viewport with (`ViewportContents`), and handing both to the renderer. Also the camera-animation tick and the GPU fault reports |
 | `input.rs` | Pointer / scroll / resize / pinch routing, the drag mode, the zoom sensitivities, the framing area (`sync_framing_area`, every frame from the chrome just laid out) |
-| `shortcuts.rs` | Keyboard dispatch. A key press is a shortcut unless the interface needs it (`ui`'s `keyboard_use`): while a text field is typed into, none is; while another control has the focus or a menu is open, all but `Space`, `Enter` and `Esc` are |
+| `shortcuts.rs` | Keyboard dispatch. The keys that work alone are `ui`'s `shortcut` constants, which the tooltips name too. A key press is a shortcut unless the interface needs it (`ui`'s `keyboard_use`): while a text field is typed into, none is; while another control has the focus or a menu is open, all but `Space`, `Enter` and `Esc` are |
 | `flycam.rs` | The RMB-held WASD/QE flycam: held-key direction bits, integrated once per frame |
 | `loading/` | The load funnel. `mod.rs`: every way of opening files (drop, Ctrl+O, File > Add Animations, Open Recent, double-click, CLI/file association) as a request with an intent — new session, attach, or drop — and the queue that parses one request at a time; `parse.rs`: a request's files parsed in parallel on a worker, one loading card for all of them; `classify.rs`: the pure rules deciding which file is the model and which attach to it (`docs/animation-sources-plan.md`); `session.rs`: the plan applied — a new model, attached files, the left-out card; `measure.rs`: what is measured once it is on screen (source capture, pick BVH, every clip's envelope, the stats table) |
 | `ui_intents.rs` | Applying `UiOutput` intents to the renderer (invariant 2, made concrete) |
@@ -92,6 +92,7 @@ One `impl App` block per concern, one file each:
 | `logging.rs` | The log from `app`'s side: where the day's file lives, the session header, the handover into the Log window |
 | `docs_dir.rs` | Where the manual's images live on this install |
 | `paths.rs` | Whether two paths name one file, and whether anybody has written one since (`FileStamp`). Where the viewer's own files live (settings, window placement, what was used last), and writing one whole; a test gets no folder, so none reaches the user's |
+| `cli_command.rs` | Copy review3d-cli command: the command that runs the Opt stack, or checks against the audit profile, on the model on screen, quoted for the system's shells. One no file holds as it stands is saved first |
 | `latest_run.rs` | Background runs of which only the newest counts, the Opt workspace's and the audit's: one worker at a time, stopped by the next request, and one more run owed for however many requests it missed |
 | `last_used.rs` | The documents the next launch starts with, saved or not: the audit profile and the Opt stack, each whole in a file of the config dir, written once an edit has settled and on exit |
 | `undo.rs` | The unified undo/redo snapshot stack, bounded in steps and in the memory they keep beside the state on screen. `undo/carry.rs`: what the user did, carried over to the next version of the file — a changed model, its textures landing, or a texture saved again — in every step of the history, and the card naming what had nowhere to go |
@@ -230,8 +231,10 @@ pure-Rust sine and power behind `exact`, which round the same on every OS - D27.
 - `bvh.rs` — a per-mesh-part triangle BVH, used for occlusion of the dimension
   labels and by the Opt AO bake.
 - The mesh facts more than one crate measures, written once: `topology.rs`
-  (logical and welded vertex ids, `EdgeUse` with the direction each face walks
-  an edge, `group_edge_uses`), `uv_islands.rs`, `measure.rs` (triangle world and
+  (logical and welded vertex ids, the exact-position key they are welded by,
+  `EdgeUse` with the direction each face walks an edge, `group_edge_uses`),
+  `union_find.rs` (`UnionFind`, whose sets are rooted at their smallest member),
+  `uv_islands.rs`, `measure.rs` (triangle world and
   signed UV area, `SurfaceMeasure::texel_density`, per-node bounds and
   triangles), `naming.rs` (`_LOD<n>` suffixes and the chains they make, the names
   that mark a collision mesh), `hierarchy.rs` (`is_synthetic`,
@@ -526,20 +529,23 @@ image of its own over as the swapchain image and copies it out after the frame's
 submit. The leaves are `Send`, so a windowless `Gpu` can live behind a shell's
 process-wide lock.
 
-The three modules are twins aliased as `backend`, **not a trait**: anything added to
-one must be added to the others. Vulkan's makes the device itself, to sokol's order
-(its feature set is `sokol_app.h`'s), and shares the instance, device and queue
-through one reference-counted context, because `Gpu` drops its device before its
-swapchain and a swapchain must not outlive its `VkDevice`. Its GPU timer brackets
-the frame, as Metal's does, and its bake readback reports itself unavailable (D28).
+The three modules are twins aliased as `backend`, **not a trait**: anything added
+to one must be added to the others. What each has is written once, as code, at the
+end of `backend/mod.rs`: every function with its signature, compiled against the
+module of the OS being built, so a twin that has drifted fails that OS's build.
+Vulkan's makes the device itself, to sokol's order (its feature set is
+`sokol_app.h`'s), and shares the instance, device and queue through one
+reference-counted context, because `Gpu` drops its device before its swapchain and
+a swapchain must not outlive its `VkDevice`. Its GPU timer brackets the frame, as
+Metal's does, and its bake readback reports itself unavailable (D28).
 
 The Windows swapchain is created with `ALLOW_TEARING` where the factory offers it,
 and a vsync-**off** present passes the matching flag; without that, a flip-model
 `Present(0, 0)` still queues behind DWM and `finish(false)` returns the refresh
 interval rather than the frame's own cost. Inert for the viewer, which always
 presents with vsync on, but it is what the performance gate measures.
-`dxgi_format` is deliberately exhaustive with **no** catch-all arm — the one it
-used to have made a wrong-format staging texture, and `CopySubresourceRegion`
+`dxgi_format` is deliberately exhaustive with **no** catch-all arm, and so is Vulkan's
+`vk_format` — the one the first used to have made a wrong-format staging texture, and `CopySubresourceRegion`
 between mismatched formats is a silent no-op.
 
 **The rest of `render`.**
@@ -634,7 +640,8 @@ the moment a single view is drawn — as is everything else only Opt uses (the g
 wireframe, the idle slot's derived views) the moment `render`, `render_uv` or the
 Tex path runs (`SceneGpu::release_opt_views`). The Aud split draws through the
 second set itself, so it releases only the mesh-derived half
-(`release_opt_derived`).
+(`release_opt_derived`), and Opt's UV view, which draws one of the two meshes, drops
+what the other one derived.
 
 **Shaders are one source**: `src/shaders/review.glsl`, all twenty programs in
 sokol-shdc's annotated GLSL. `scripts/gen-shaders.{sh,ps1}` turns it into the
@@ -762,8 +769,8 @@ report, the focused finding (`AuditFocus`: a check, one object's failure of it,
 or one object), the chosen diagnostic view and the Issues list's grouping and
 open groups. A focused finding and a scene selection are exclusive, like the Opt
 stack pane and the Outliner: `select_audit_focus` clears the selection and
-`release_stack_selection` clears the focus. Only the file dialogs travel as an
-`AuditIntent`. The exhaustive map from every typed audit value to catalog text
+`release_stack_selection` clears the focus. Only the file dialogs and the command
+for `review3d-cli` travel as an `AuditIntent`. The exhaustive map from every typed audit value to catalog text
 (invariant 12) is `review-labels`' `audit` module, shared with `review3d-cli`, and
 the chrome reaches it as `audit_labels`; `panels/outliner/issues.rs` is the Issues
 tab and `panels/aud_inspector.rs` the finding, object, summary and profile
@@ -806,7 +813,10 @@ comparison-view settings and the last run's measured figures. Ownership follows
 the convention already used for selection and the hidden-mesh set: `UiState` owns
 it, the chrome edits it in place, and bumping `stack_revision` is what tells `app`
 to reprocess and what undo compares. Only the file-dialog actions (export, preset
-load/save) travel as an `OptIntent`.
+load/save) and the command for `review3d-cli` travel as an `OptIntent`. Both states
+keep the file they were last saved to or loaded from beside what it holds
+(`state/saved_file.rs`), so the button that copies the command knows whether a file
+has what is on screen.
 
 Three modules exist for invariant 12: `labels.rs` maps every foreign enum variant
 the chrome alone shows to a catalog message (an operation's name, a rule's, a
@@ -872,10 +882,8 @@ it hands back plain `ModelData` and never touches GPU or UI types.
 Layers, bottom up:
 
 1. `ffi.rs` (raw `extern "C"` declarations) and `meshopt/` (the checked safe
-   wrappers) — together the entire unsafe surface for meshoptimizer. The option
-   bitmasks (`meshopt/options.rs`) sit outside the `has_meshopt` gate, since the
-   stack's parameter types need them in either build; `build.rs` pins the header
-   version and every bound declaration.
+   wrappers) — together the entire unsafe surface for meshoptimizer. `build.rs`
+   refuses a header of another release than the bindings were written for.
 2. `submesh/` — splits a `ModelData` into per-(node, material) pieces, the unit
    that can survive a simplify, since meshoptimizer returns a new index buffer
    with no triangle correspondence.
@@ -947,8 +955,11 @@ the objects its name patterns select with their convex hull, grown Quickhull's
 way one furthest point at a time and stopped at a vertex limit (an inner hull, as
 a physics engine's own limit makes one); it projects the attributes back through
 the same path as Shrinkwrap, and selects objects with `review_model::glob`, the
-matcher the audit's naming rules and the viewer's collider names use too. Remesh
+matcher the audit's naming rules and the viewer's collider names use too. An
+operation that follows the surface across a material border or a UV seam numbers
+its points and finds the faces along an edge through `welded.rs`. Remesh
 and Shrinkwrap run one object per core through `parallel.rs`, which also holds
+`share`, the one dealer of equal-sized jobs over threads, and on it
 `sweep` / `sweep_reduce`: the parallel pass the stages *inside* one object are
 built from, over a **fixed** 65536-element chunk so a reduction folds per chunk
 and merges in chunk order. That constant, not the thread count, is what the
@@ -975,8 +986,10 @@ lights / cameras / nulls / LOD groups, materials as authored (Lambert / Phong /
 custom shading model, every prop, textures with their paths as authored, embedded
 content, layered textures — a source without a capture gets Phong with
 `ShininessExponent = (10·smoothness)²` and `ReflectionFactor = metallic`), quads
-and n-gons wherever no operation rebuilt the buffer, every color set and topology
-layer, authored tangents (synthesized ones are not written), skins with their
+and n-gons wherever no operation rebuilt the buffer, one control point per point of
+the surface with the normals and UVs on the corners (`points.rs`,
+[GOTCHAS](GOTCHAS.md#an-fbx-has-one-control-point-per-point-of-the-surface)), every
+color set and topology layer, authored tangents (synthesized ones are not written), skins with their
 authored cluster matrices, extra layers, DQ weights and bind poses, blend shapes,
 the authored animation curves of every animated property, display layers,
 selection sets, and the scene settings and metadata. The FBX version is always
@@ -1446,8 +1459,8 @@ line and a terminal's, not the viewer's chrome.
 | `third_party/xatlas` | Unwrap's chart packer (D30). **Patched** (`review.patch`, listed in `NOTICE.txt`) |
 | `vendor/sokol-rust` | The graphics API bindings, with a Vulkan backend added (D28) |
 
-The first three are compiled only if present, and the workspace still builds
-without them; the dependent features report themselves unavailable.
+The build script of the crate that binds a C library compiles it: `import`'s for
+ufbx, `optimize`'s for the other three.
 
 ---
 
@@ -1500,12 +1513,16 @@ buffers. Implemented for the line views by `SceneGpu::sync_line_views` in
 `render/src/scene/line_views.rs`, which is where every other overlay's
 `sync_*` / `release_*` pair lives too (`scene/resources.rs` keeps the mesh
 upload, `scene/slot.rs` the per-model state and bake keys, `scene/draw_lists.rs`
-the selection and visibility index ordering). A builder reached from only *one* viewport still needs its free
-arm on the paths that leave them: `sync_uv_view` is called from `render_uv`
-and the Aud split (`render_aud_split`), so `release_uv_views` runs from the plain
-3D `render`, `render_opt` and `render_texture`; the overdraw views (Aud's and
-Opt's) are built only in a 3D frame, so `release_overdraw` runs from `render_uv`
-and `render_texture`, and so does `release_checker` for the UV checker's texture.
+the selection and visibility index ordering). A builder reached from only *one*
+viewport still needs its free arm on the paths that leave it. The UV layout is built
+for `render_uv` and the Aud and Opt splits, so `release_uv_views` runs from the plain
+3D `render`, the rest of `render_opt` and `render_texture`. Everything a 3D frame
+derives goes through one arm, `SceneGpu::release_scene_views`, which `render_uv` and
+`render_texture` call; the Tex viewport's uploads go in `Renderer::ensure_scene`,
+which every other view starts with. The mesh and its material textures are not
+derived and stay uploaded across workspaces, for as long as they are the open
+model's: each frame names its model's revision, and one that draws no mesh drops what
+is left of any other.
 
 **4. Heavy derived views are GPU passes and capability-gated.** Views that need
 more than a recoloured mesh run as GPU passes — raster or compute — over buffers
@@ -1621,9 +1638,7 @@ The sanctioned exceptions:
   instead `export_bridge.c` does the whole write in one call taking flat arrays,
   validating the payload up front and freeing the scene on every path. Those
   modules plus `export/write.rs`'s single call site are the whole unsafe surface:
-  `ops`, `process`, `stack`, `preset` and `submesh` are ordinary safe Rust, and
-  the crate `forbid`s `unsafe_code` outright when neither vendored tree is
-  present.
+  `ops`, `process`, `stack`, `preset` and `submesh` are ordinary safe Rust.
 - **The platform GPU leaf** (`crates/render/src/rhi/backend/`) is the only place
   the renderer's unsafe lives, and it is a few hundred lines per OS. Everything
   sokol_gfx draws with — pipelines, buffers, targets, textures, samplers — is safe

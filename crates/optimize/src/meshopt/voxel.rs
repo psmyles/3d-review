@@ -10,8 +10,6 @@
 //! `4..=256`, a whole number of triangles, a 12-byte position stride, and a
 //! destination that is present whenever a capacity is given.
 
-#![cfg(has_meshopt)]
-
 use crate::OptError;
 use crate::meshopt::options;
 

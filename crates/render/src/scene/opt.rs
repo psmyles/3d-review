@@ -129,6 +129,10 @@ impl SceneGpu {
                 SceneFrame { ..opt.base }
             }
         };
+        // The other mesh is not on screen, so it keeps nothing but itself
+        // (invariant 3) — and not even that once another model has been loaded.
+        self.idle.release_derived();
+        self.release_outdated_source(opt.base.model_revision);
         self.sync_frame(frame, &scene, material_states, material_revision, target)?;
         self.sync_ao_history(TargetSetId::Primary, camera, &scene);
         self.sync_split_targets(target)?;

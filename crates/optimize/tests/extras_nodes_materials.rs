@@ -6,15 +6,13 @@
 //! back out of a written file, read through the vendored ufbx reader and its own
 //! capture.
 
-#![cfg(all(has_meshopt, has_ufbxw))]
-
 use review_model::extras::Synthetic;
 use review_optimize::{ExportOptions, FbxFormat, export_fbx};
 
 mod common;
 
 use common::extras::{assert_props_survive, node_by_name, passthrough, prop, round_trip};
-use common::{fixture_full as fixture, reload_full as reload, temp_dir};
+use common::{fixture_full as fixture, load_full as reload, temp_dir};
 
 /// The wall's ninety-four translated pieces, and the monkey's one node, rotated
 /// a quarter turn and scaled 100x under the root's centimeter scale. (This ran
@@ -76,9 +74,7 @@ fn every_probe_node_survives_with_its_transform_and_kind() {
     let dir = temp_dir("extras_probe_nodes");
     let probe_path = dir.join("probe.fbx");
     review_optimize::probe::write_patch_probe(&probe_path, false).expect("probe written");
-    let Some((model, extras)) = common::load_full(&probe_path) else {
-        return;
-    };
+    let (model, extras) = common::load_full(&probe_path);
     nodes_survive(&model, &extras, &dir);
 }
 
@@ -179,9 +175,7 @@ fn textures_survive_with_their_files_and_connections() {
     let dir = temp_dir("extras_textures");
     let probe_path = dir.join("probe.fbx");
     review_optimize::probe::write_patch_probe(&probe_path, false).expect("probe written");
-    let Some((model, extras)) = common::load_full(&probe_path) else {
-        return;
-    };
+    let (model, extras) = common::load_full(&probe_path);
     assert!(!extras.textures.is_empty(), "the probe carries textures");
     materials_and_textures_survive(&model, &extras, &dir, false);
 }

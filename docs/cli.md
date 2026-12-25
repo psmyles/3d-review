@@ -5,7 +5,8 @@ optimizing models into LODs, checking them against an engine's rules, reading
 their stats and drawing pictures of them. It is a console program shipped beside
 the viewer, built for scripts, build pipelines and Launcher tools. Everything it
 does is a library call the viewer also makes, so a run measures and writes exactly
-what the viewer would.
+what the viewer would. **Copy review3d-cli command**, in the viewer's Opt list and
+audit profile, gives the command for the model and the settings on screen.
 
 Up to 0.8.0 it was called `review-cli`, and 0.9.0's pre-release builds called it
 `3d-review-cli` - a name PowerShell cannot run as typed, since it reads `3d` as a
@@ -409,7 +410,7 @@ index a hook reads is the one git itself is committing.
           "rule": "geometry.triangle_budget", "severity": "error", "title": "Triangle budget",
           "what": "Parts, or the whole file, with more triangles than the profile allows. Found in one object. Measured 8200; the profile allows at most 5000.",
           "why": "Triangles cost memory and draw time on every frame the asset is seen.",
-          "how": "Reduce the mesh, or split detail into LODs. The Opt workspace can do both.",
+          "how": "Reduce the mesh, or split detail into LODs. In the Opt workspace, Reduce does the first and Generate LODs the second.",
           "note": "Quest budget for props.",
           "measured": { "value": 8200, "unit": "count", "total": 1 },
           "limit": { "max": 5000, "unit": "count" },

@@ -295,24 +295,20 @@ pub(crate) fn simplify_submeshes(
             };
             held = breaks(&pieces);
             if held.is_some() {
-                // The fewest triangles between the target and all of them that
-                // keep to the limits, found by halving: fewer triangles never
-                // change an object less, near enough to search on. Each candidate
-                // starts again from the object as it came.
-                let (mut low, mut high) = (triangles, before);
-                while high - low > (before / 256).max(1) {
-                    let middle = low + (high - low) / 2;
+                // Each candidate starts again from the object as it came.
+                let Some(fewest) = fewest_kept(triangles, before, cancel, |middle| {
                     let mut attempt = restore(submeshes, node, original);
                     ops::simplify_object(&mut attempt, &settings, middle, error_limit);
-                    if breaks(&attempt).is_none() {
-                        high = middle;
-                    } else {
-                        low = middle;
-                    }
-                }
+                    breaks(&attempt).is_none()
+                }) else {
+                    return SimplifyRun {
+                        error: worst_error,
+                        aim,
+                    };
+                };
                 pieces = restore(submeshes, node, original);
-                outcome = if high < before {
-                    ops::simplify_object(&mut pieces, &settings, high, error_limit)
+                outcome = if fewest < before {
+                    ops::simplify_object(&mut pieces, &settings, fewest, error_limit)
                 } else {
                     ops::ObjectSimplified::default()
                 };
@@ -387,6 +383,32 @@ pub(crate) fn simplify_submeshes(
         error: worst_error,
         aim,
     }
+}
+
+/// The fewest triangles between `target` and `all` that `keeps` to the limits,
+/// to within a 256th of them all. Found by halving: fewer triangles never change
+/// an object less, near enough to search on. `None` once the run is superseded,
+/// asked before each candidate, as each one simplifies and measures the object
+/// all over again.
+fn fewest_kept(
+    target: usize,
+    all: usize,
+    cancel: Option<&CancelToken>,
+    mut keeps: impl FnMut(usize) -> bool,
+) -> Option<usize> {
+    let (mut low, mut high) = (target, all);
+    while high - low > (all / 256).max(1) {
+        if cancelled(cancel) {
+            return None;
+        }
+        let middle = low + (high - low) / 2;
+        if keeps(middle) {
+            high = middle;
+        } else {
+            low = middle;
+        }
+    }
+    Some(high)
 }
 
 /// An object's pieces, with their contents put back as they were in `original`:
@@ -616,4 +638,41 @@ pub(crate) fn apply_op(
         }
     }
     SimplifyRun::NONE
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use super::*;
+
+    /// The search a quality limit makes ends near the fewest triangles that keep to
+    /// it, whatever that number is.
+    #[test]
+    fn the_fewest_triangles_that_keep_to_a_limit_are_found() {
+        for needed in [101, 250, 999, 1000] {
+            let fewest = fewest_kept(100, 1000, None, |triangles| triangles >= needed)
+                .expect("nobody cancels it");
+            assert!(
+                (needed..=needed + 3).contains(&fewest),
+                "{fewest} found, {needed} needed"
+            );
+        }
+    }
+
+    /// A superseded run stops at the candidate it is on: each one simplifies and
+    /// measures the whole object again.
+    #[test]
+    fn a_superseded_search_tries_no_more_candidates() {
+        let current = Arc::new(AtomicU64::new(1));
+        let token = CancelToken::new(Arc::clone(&current), 1);
+        let mut tried = 0;
+        let found = fewest_kept(100, 100_000, Some(&token), |_| {
+            tried += 1;
+            current.store(2, Ordering::Relaxed);
+            true
+        });
+        assert_eq!((found, tried), (None, 1));
+    }
 }

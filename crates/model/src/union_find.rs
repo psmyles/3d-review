@@ -1,30 +1,25 @@
-//! Union-find over `u32` ids: the one grouping structure the rebuild and the
-//! wrap use wherever they ask "which of these are connected".
-//!
-//! Four passes need it - a vertex's fans and the mesh's components
-//! ([`super::topology`]), the source's attribute regions ([`super::project`])
-//! and a wrapped shell's pieces (`crate::shrinkwrap::mc`) - and each had grown
-//! a copy, with three different rules for which root wins a merge.
+//! Union-find over `u32` ids: the one grouping structure used wherever something
+//! asks "which of these are connected" — faces into UV islands, a mesh's triangles
+//! into its loose parts, a point's corners into the fans that share a normal.
 //!
 //! ## The lower root wins
 //!
 //! So a set's root is always its **smallest member**, whatever order the pairs
-//! were joined in. That is the property every caller wants and none of the
-//! copies had all of: an id read off a root is then a function of the sets
-//! rather than of the walk, which is what lets a component be numbered, a tie
-//! between two shells be broken, or two runs be compared, without a second
-//! pass to canonicalize the answer. Path halving alone keeps the trees shallow
-//! enough; union by size would buy little here and would give up the rule.
+//! were joined in. An id read off a root is then a function of the sets rather
+//! than of the walk, which is what lets a component be numbered, a tie between two
+//! parts be broken, or two runs be compared, without a second pass to
+//! canonicalize the answer. Path halving alone keeps the trees shallow enough;
+//! union by size would buy little here and would give up the rule.
 
 /// Disjoint sets over `0..count`.
 #[derive(Debug, Default)]
-pub(crate) struct UnionFind {
+pub struct UnionFind {
     parent: Vec<u32>,
 }
 
 impl UnionFind {
     /// Every id in a set of its own.
-    pub(crate) fn new(count: usize) -> Self {
+    pub fn new(count: usize) -> Self {
         let mut sets = Self::default();
         sets.reset(count);
         sets
@@ -32,13 +27,13 @@ impl UnionFind {
 
     /// Start over with `count` singleton sets, keeping the allocation: the fan
     /// test runs one of these per vertex, millions of times.
-    pub(crate) fn reset(&mut self, count: usize) {
+    pub fn reset(&mut self, count: usize) {
         self.parent.clear();
         self.parent.extend(0..count as u32);
     }
 
     /// The root of `node`'s set, which is its smallest member.
-    pub(crate) fn find(&mut self, mut node: u32) -> u32 {
+    pub fn find(&mut self, mut node: u32) -> u32 {
         while self.parent[node as usize] != node {
             // Path halving: point each node at its grandparent as we climb.
             self.parent[node as usize] = self.parent[self.parent[node as usize] as usize];
@@ -48,7 +43,7 @@ impl UnionFind {
     }
 
     /// Join the sets holding `a` and `b`.
-    pub(crate) fn union(&mut self, a: u32, b: u32) {
+    pub fn union(&mut self, a: u32, b: u32) {
         let (a, b) = (self.find(a), self.find(b));
         if a != b {
             let (low, high) = if a < b { (a, b) } else { (b, a) };

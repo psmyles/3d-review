@@ -11,6 +11,8 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 
+use glam::Vec3;
+
 use crate::ModelData;
 
 /// One use of one mesh edge by one face, keyed by the pair of logical vertices
@@ -98,25 +100,29 @@ pub fn welded_logical_ids(model: &ModelData) -> Vec<u32> {
             let Some(vertex) = model.vertices.get(corner) else {
                 continue;
             };
-            let key = (
-                node,
-                [
-                    position_bits(vertex.position.x),
-                    position_bits(vertex.position.y),
-                    position_bits(vertex.position.z),
-                ],
-            );
             let next = welded.len() as u32;
-            ids[corner] = *welded.entry(key).or_insert(next);
+            ids[corner] = *welded
+                .entry((node, position_key(vertex.position)))
+                .or_insert(next);
         }
     }
     ids
 }
 
-/// One position component as a hash key. `-0.0` folds onto `0.0` and every NaN
-/// onto one canonical NaN, because the comparison is bitwise: without that, two
-/// vertices at the same visible point could miss each other over a sign bit.
-fn position_bits(value: f32) -> u32 {
+/// A position as the identity vertices are welded by: two that are one point give
+/// one key.
+///
+/// Exact bits rather than a tolerance because a corner split *is* exact: the
+/// copies of one authored vertex share their position bit for bit, so this rejoins
+/// every seam import made and nothing the artist authored apart.
+pub fn position_key(position: Vec3) -> [u32; 3] {
+    position.to_array().map(canonical_bits)
+}
+
+/// A number as bits that are equal wherever it is: `-0.0` folds onto `0.0` and
+/// every NaN onto one. Exporters write a point on an axis plane with either sign,
+/// and keyed apart the two would be a seam that is not there.
+pub fn canonical_bits(value: f32) -> u32 {
     if value == 0.0 {
         0.0f32.to_bits()
     } else if value.is_nan() {
@@ -302,10 +308,21 @@ fn push_edge_use(edges: &mut Vec<EdgeUse>, logical: &[u32], a: usize, b: usize, 
 
 #[cfg(test)]
 mod tests {
-    use glam::Vec3;
-
     use super::*;
     use crate::{TopologyFace, TriangleData, Vertex};
+
+    #[test]
+    fn the_two_zeros_are_one_point() {
+        assert_eq!(
+            position_key(Vec3::new(-0.0, 1.0, 0.0)),
+            position_key(Vec3::new(0.0, 1.0, -0.0))
+        );
+        assert_ne!(
+            position_key(Vec3::new(1.0e-30, 0.0, 0.0)),
+            position_key(Vec3::ZERO),
+            "anything that is not zero keeps its own bits"
+        );
+    }
 
     /// Two quads sharing an edge plus a third face hanging off the same edge — a
     /// fin, the textbook non-manifold case.

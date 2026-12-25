@@ -23,7 +23,7 @@ use super::state::{AlphaMode, MaterialState, MaterialUniform, TextureBinding};
 
 /// How many uploads the cache keeps beyond what the *current* material table
 /// references — the same LRU bound `TexGpu` puts on the Tex viewport's cache, for
-/// the same reason: a mipped 4K RGBA8 upload is ~22 MB, and without a bound a
+/// the same reason: a mipped 4K RGBA8 upload is ~90 MB, and without a bound a
 /// session that re-points one slot at a series of candidate files grows VRAM for
 /// as long as it runs.
 ///
@@ -100,7 +100,7 @@ impl CachedTexture {
 /// Whether `held` and `image` are one decode. The address comparison is sound
 /// only because `held` keeps the allocation it points at: no other image can be
 /// placed there while it exists.
-fn same_decode(held: &Weak<DecodedImage>, image: &Arc<DecodedImage>) -> bool {
+pub(crate) fn same_decode(held: &Weak<DecodedImage>, image: &Arc<DecodedImage>) -> bool {
     std::ptr::eq(held.as_ptr(), Arc::as_ptr(image))
 }
 
@@ -268,11 +268,8 @@ impl MaterialTable {
             return;
         }
         // A model load replaces every texture at once, and a device with room for one
-        // model's may not have room for two. So what nobody holds the image of goes
-        // first, and the entries drawing with it before that.
-        self.entries.clear();
-        self.cache
-            .retain(|_, cached| cached.image.strong_count() > 0);
+        // model's may not have room for two.
+        self.release_unheld();
 
         // One stamp for the whole sync: every entry this table references shares it,
         // which is what lets the eviction below tell "live" from "left over".
@@ -313,6 +310,16 @@ impl MaterialTable {
             self.cutouts = cutouts;
             self.cutout_revision += 1;
         }
+    }
+
+    /// Empty the table, and drop the uploads whose image nobody holds any more: those
+    /// of a model that is gone. The next [`Self::sync`] fills it again.
+    pub(crate) fn release_unheld(&mut self) {
+        self.synced = None;
+        // The entries draw with the uploads, so they go first.
+        self.entries.clear();
+        self.cache
+            .retain(|_, cached| cached.image.strong_count() > 0);
     }
 
     /// Moves with whatever changes the surface the materials leave, and with none of
@@ -384,7 +391,7 @@ impl MaterialTable {
     /// than the cap must still hold every texture it draws with, and one of them was
     /// just handed out by `Arc` above. Evicting only the leftovers keeps the bound on
     /// what no longer has a reader — a slot re-pointed at another file, which
-    /// previously kept its old ~22 MB upload for the session. A refused upload holds
+    /// previously kept its old ~90 MB upload for the session. A refused upload holds
     /// no memory, so it is not counted and not forgotten.
     fn evict_stale(&mut self, tick: u64) {
         let mut stale: Vec<(u64, (PathBuf, bool))> = self

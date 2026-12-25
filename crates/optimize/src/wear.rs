@@ -10,14 +10,13 @@
 //! the same value. Only `sqrt`, `acos` (through `libm`) and comparisons: the
 //! same bits everywhere.
 
-use std::collections::HashMap;
-
 use glam::Vec3;
 use review_model::ModelData;
 
 use crate::process::{RunContext, is_excluded, resolve_op};
 use crate::stack::{BakeWearParams, OpInstance, OpKind, OptStack};
 use crate::submesh::Submesh;
+use crate::welded::{EdgeFaces, Points, sides};
 
 /// Bake wear into every eligible object's pieces.
 pub(crate) fn bake_wear_submeshes(
@@ -56,28 +55,12 @@ pub(crate) fn bake_wear_submeshes(
     }
 }
 
-/// `-0.0` and `+0.0` as one position.
-fn key(position: Vec3) -> [u32; 3] {
-    position
-        .to_array()
-        .map(|value| if value == 0.0 { 0 } else { value.to_bits() })
-}
-
 fn bake_node(pieces: &mut [&mut Submesh], params: &BakeWearParams) {
     // Every vertex's point, across the object's pieces.
-    let mut points: HashMap<[u32; 3], u32> = HashMap::new();
+    let mut points = Points::default();
     let point_of: Vec<Vec<u32>> = pieces
         .iter()
-        .map(|piece| {
-            piece
-                .vertices
-                .iter()
-                .map(|vertex| {
-                    let next = points.len() as u32;
-                    *points.entry(key(vertex.position)).or_insert(next)
-                })
-                .collect()
-        })
+        .map(|piece| points.numbers(piece.vertices.iter().map(|vertex| vertex.position)))
         .collect();
 
     // Every face: its points, its unit normal and its centre.
@@ -101,29 +84,15 @@ fn bake_node(pieces: &mut [&mut Submesh], params: &BakeWearParams) {
         }
     }
 
-    // Edges by their two points, with the faces on them.
-    let mut edges: HashMap<(u32, u32), Vec<u32>> = HashMap::new();
-    for (index, face) in faces.iter().enumerate() {
-        for k in 0..3 {
-            let (a, b) = (face.points[k], face.points[(k + 1) % 3]);
-            if a != b {
-                edges
-                    .entry((a.min(b), a.max(b)))
-                    .or_default()
-                    .push(index as u32);
-            }
-        }
-    }
+    let edges = EdgeFaces::of(faces.iter().map(|face| face.points));
 
-    // Each point's strongest wear. Walking the faces' own edges, in face order,
-    // keeps the visit order fixed (the map is only looked up).
+    // Each point's strongest wear.
     let span = (params.angle_full - params.angle_start).max(1.0e-3);
     let mut wear = vec![0.0f32; points.len()];
     for face in &faces {
-        for k in 0..3 {
-            let (a, b) = (face.points[k], face.points[(k + 1) % 3]);
+        for (a, b) in sides(face.points) {
             // A border, or a non-manifold edge, has no one angle.
-            let Some(&[first, second]) = edges.get(&(a.min(b), a.max(b))).map(Vec::as_slice) else {
+            let &[first, second] = edges.along(a, b) else {
                 continue;
             };
             let (one, other) = (&faces[first as usize], &faces[second as usize]);

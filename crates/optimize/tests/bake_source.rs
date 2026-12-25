@@ -6,8 +6,6 @@
 //! has a value of its own at the one place, and comparing by place alone lets
 //! one face's value pass for another's.
 
-#![cfg(has_meshopt)]
-
 use std::collections::HashMap;
 
 use glam::{Vec3, Vec4};

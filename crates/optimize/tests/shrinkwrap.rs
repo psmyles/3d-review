@@ -5,8 +5,6 @@
 //! with no one surface to walk — comes back as one closed shell, and that a
 //! Remesh then runs on it.
 
-#![cfg(has_meshopt)]
-
 use glam::{Quat, Vec3};
 use review_model::ModelData;
 use review_optimize::{

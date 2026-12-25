@@ -19,17 +19,26 @@ impl App {
     /// An info card that expires on its own, and only ever the once, since a user who
     /// never opens a terminal has nothing to fix.
     pub(crate) fn suggest_cli_install(&mut self) {
-        if review_shell_macos::cli_install_offered() && !crate::settings::cli_notice_shown() {
+        if !crate::settings::cli_notice_shown() && self.explain_cli_install() {
             self.remember_cli_notice();
-            self.notifications.info(
-                keys::app_notifications::CliNotOnPath {
-                    command: CLI_NAME.to_owned(),
-                    product: APP_NAME.to_owned(),
-                }
-                .text(),
-            );
-            self.redraw.requested = true;
         }
+    }
+
+    /// Say how to get `review3d-cli` on the PATH, if a shell cannot find it and this
+    /// app can see to that. Returns whether there was anything to say.
+    pub(crate) fn explain_cli_install(&mut self) -> bool {
+        if !review_shell_macos::cli_install_offered() {
+            return false;
+        }
+        self.notifications.info(
+            keys::app_notifications::CliNotOnPath {
+                command: CLI_NAME.to_owned(),
+                product: APP_NAME.to_owned(),
+            }
+            .text(),
+        );
+        self.redraw.requested = true;
+        true
     }
 
     /// Start an install, unless one is already waiting on its password prompt.

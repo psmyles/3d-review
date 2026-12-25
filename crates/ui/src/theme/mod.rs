@@ -34,15 +34,16 @@ pub fn init_style(ctx: &egui::Context) {
 
 /// Apply the app's egui style onto `ctx`.
 ///
-/// Essentially **pure egui `Visuals::dark()`** — no surface/accent/spacing
+/// Essentially **egui's `Visuals::dark()`** — no surface/accent/spacing
 /// overrides. The egui chrome (toolbar / status bar / option panels / side
 /// panels / native widgets) uses egui's stock dark theme so every control,
 /// visual and layout reads exactly like the egui demo. The app's *own* fonts are
 /// still installed separately ([`init_style`] → [`crate::assets::install_fonts`]);
 /// the only deliberate divergences from stock egui are the bundled fonts, a
-/// slightly smaller `TextStyle::Heading` ([`font::PANEL_HEADING`]), and the
+/// slightly smaller `TextStyle::Heading` ([`font::PANEL_HEADING`]), the
 /// rectangular slider grab ([`size::SLIDER_HANDLE_ASPECT_RATIO`], matching the
-/// egui.rs demo rather than the library default circle).
+/// egui.rs demo rather than the library default circle), and the text colours,
+/// which are lighter so that every text reads at 4.5:1 or better.
 ///
 /// Note: the hand-painted overlays (axis gizmo, stats, dimension labels) and
 /// the toolbar / status-bar chrome paint with explicit theme tokens in
@@ -61,6 +62,9 @@ pub fn apply_visuals(ctx: &egui::Context) {
     style.visuals.handle_shape = egui::style::HandleShape::Rect {
         aspect_ratio: size::SLIDER_HANDLE_ASPECT_RATIO,
     };
+    style.visuals.widgets.noninteractive.fg_stroke.color = color::TEXT_MUTED;
+    style.visuals.weak_text_color = Some(color::TEXT_HINT);
+    style.visuals.error_fg_color = color::TEXT_ERROR;
     // A tooltip here is where a control explains itself (`widgets::tooltip`), so
     // it is worth reaching sooner than egui's stock half-second.
     style.interaction.tooltip_delay = motion::TOOLTIP_DELAY_SECS;
@@ -110,3 +114,114 @@ pub fn with_opacity(color: Color32, opacity: f32) -> Color32 {
 /// has no glyph for U+2715 and it came out as a tofu box. Written once here so
 /// the buttons cannot end up with different glyphs.
 pub const REMOVE_GLYPH: &str = "X";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The contrast text needs to be read without effort (WCAG 2, level AA).
+    const READABLE: f32 = 4.5;
+
+    /// What `fill` looks like over an opaque `backdrop`, blended in sRGB as the
+    /// interface is.
+    fn over(fill: Color32, backdrop: Color32) -> Color32 {
+        let through = 1.0 - f32::from(fill.a()) / 255.0;
+        let channel = |fill: u8, backdrop: u8| {
+            (f32::from(fill) + f32::from(backdrop) * through).round() as u8
+        };
+        Color32::from_rgb(
+            channel(fill.r(), backdrop.r()),
+            channel(fill.g(), backdrop.g()),
+            channel(fill.b(), backdrop.b()),
+        )
+    }
+
+    /// WCAG 2's contrast ratio of two opaque colours.
+    fn contrast(text: Color32, surface: Color32) -> f32 {
+        let luminance = |color: Color32| {
+            let [r, g, b, _] = egui::Rgba::from(color).to_array();
+            0.2126 * r + 0.7152 * g + 0.0722 * b
+        };
+        let (text, surface) = (luminance(text) + 0.05, luminance(surface) + 0.05);
+        text.max(surface) / text.min(surface)
+    }
+
+    /// Assert that every one of `texts` can be read on `surface`.
+    fn readable(place: &str, surface: Color32, texts: &[(&str, Color32)]) {
+        for (name, text) in texts {
+            let ratio = contrast(over(*text, surface), surface);
+            assert!(ratio >= READABLE, "{name} on {place}: {ratio:.2}:1");
+        }
+    }
+
+    /// The two ends the ratio is defined by.
+    #[test]
+    fn contrast_is_measured_as_the_guideline_does() {
+        assert!((contrast(Color32::WHITE, Color32::BLACK) - 21.0).abs() < 0.01);
+        assert!((contrast(Color32::BLACK, Color32::BLACK) - 1.0).abs() < 0.01);
+        // The guideline's own borderline grey on white.
+        assert!((contrast(Color32::from_gray(118), Color32::WHITE) - 4.54).abs() < 0.01);
+    }
+
+    /// The viewport's background goes from black to white, and a model can put
+    /// either behind a card.
+    #[test]
+    fn cards_over_the_viewport_are_readable_on_any_background() {
+        for (backdrop, name) in [(Color32::BLACK, "black"), (Color32::WHITE, "white")] {
+            readable(
+                &format!("a stats card over {name}"),
+                over(color::STATS_OVERLAY_BG, backdrop),
+                &[
+                    ("a label", color::TEXT_MUTED),
+                    ("a value", color::TEXT_VALUE),
+                    ("a legend's line", color::TEXT_BODY),
+                    ("a better figure", color::STATS_DELTA_BETTER),
+                    ("a worse figure", color::STATS_DELTA_WORSE),
+                ],
+            );
+            readable(
+                &format!("a dimension label over {name}"),
+                over(color::DIMENSION_LABEL_BG, backdrop),
+                &[
+                    ("X", color::DIMENSION_LABEL_X),
+                    ("Y", color::DIMENSION_LABEL_Y),
+                    ("Z", color::DIMENSION_LABEL_Z),
+                ],
+            );
+        }
+    }
+
+    /// Panels, windows, tooltips and cards, and the field text is typed into.
+    #[test]
+    fn text_in_the_panels_is_readable() {
+        let ctx = egui::Context::default();
+        apply_visuals(&ctx);
+        let visuals = ctx.global_style().visuals.clone();
+        for (place, surface) in [
+            ("a panel", visuals.panel_fill),
+            ("a window", visuals.window_fill),
+            ("a field", visuals.text_edit_bg_color()),
+            (
+                "a striped row",
+                over(visuals.faint_bg_color, visuals.panel_fill),
+            ),
+        ] {
+            readable(
+                place,
+                surface,
+                &[
+                    ("a label", visuals.text_color()),
+                    ("a hint", visuals.weak_text_color()),
+                    ("a title", visuals.strong_text_color()),
+                    ("a link", visuals.hyperlink_color),
+                    ("a warning", visuals.warn_fg_color),
+                    ("an error", visuals.error_fg_color),
+                    ("a success", color::NOTICE_SUCCESS),
+                    ("a row", color::TEXT_BODY),
+                    ("a filtered row", color::OUTLINER_FILTERED),
+                    ("a check that did not run", color::AUDIT_SKIPPED),
+                ],
+            );
+        }
+    }
+}

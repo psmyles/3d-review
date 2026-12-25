@@ -850,7 +850,7 @@ fn draw_viewport(
         }
         ViewportContents::Uv(uv) => renderer.render_uv_scene(frame, &uv.frame(scene)),
         ViewportContents::Texture { image, background } => {
-            renderer.render_texture(frame, image, background)
+            renderer.render_texture(frame, image, background, scene.model_revision)
         }
     }
 }
