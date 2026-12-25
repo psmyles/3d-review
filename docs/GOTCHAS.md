@@ -401,13 +401,19 @@ after a slider tick, say — would never schedule the follow-up that converges i
 It sets `redraw.requested` after `render_scene` instead, which is the same
 coalescing path input events take and is paced identically.
 
-What is in the reset key matters as much as what is not. The selection highlight
+The reset key (`AoKey`) has to hold everything the passes read, or a settled picture
+keeps the shadows of a surface that is gone: a leaf card whose opacity map arrives
+late, the shadow of the whole card. `AoKey::new` therefore answers for every field of
+the frame, the look and the debug options by name, and a new one does not compile
+until it is decided there. What is not in it matters as much. The selection highlight
 colour never touches the G-buffer, so including it would restart the average for
 nothing; the MSAA level does not either, since the
 GTAO targets are single-sample by design and an AA change does not recreate them.
-The hidden-mesh set reaches the key as `ModelSlot::visibility_generation` — a
-counter bumped when the visibility list is rebuilt — because the key is compared
-every frame and must not walk a `Vec`.
+The hidden meshes and the materials reach the key as counters, because it is compared
+every frame and must not walk a `Vec`: `ModelSlot::visibility_generation`, bumped when
+the visibility list is rebuilt, and `MaterialTable::cutout_revision`, bumped when an
+alpha-clipped material cuts something else away and not when it is only shaded
+differently.
 
 **A view that runs no AO must say so.** Every render entry point
 (`SceneGpu::render`, `render_opt`, `render_uv`, `render_aud_split`,
