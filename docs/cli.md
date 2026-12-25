@@ -537,7 +537,7 @@ render engine is missing.
 {
   "schema": "3d-review.cli-report",
   "version": 1,
-  "generator": "review3d-cli 0.7.0",
+  "generator": "review3d-cli 0.12.0",
   "created_unix": 1791907669,
   "command": "optimize",
   "ok": false,
@@ -615,7 +615,10 @@ the next three),
 `passed`, `not_evaluated`, and `audit`, the full `3d-review.audit-report` document
 the Aud workspace's **Save report** writes, with every finding's objects, faces and
 points numbered as the modelling program numbers them. Its `source.unit_meters` and
-`source.up_axis` are written as `info`'s `unit_meters` and `up_axis` are.
+`source.up_axis` are written as `info`'s `unit_meters` and `up_axis` are, and its
+`source.collision_meshes` names the parts read as collision meshes, by their names
+and the profile's: the checks on UVs, shading and budgets leave those out, since
+they are never drawn.
 
 ### info
 
