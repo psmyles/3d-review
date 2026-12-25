@@ -14,6 +14,7 @@
 //! channel — the side that draws text maps it to a catalog key (invariant 12).
 
 use crate::cancel::CancelToken;
+use crate::notice::OptWarning;
 use crate::stack::OpKind;
 use crate::submesh::Submesh;
 
@@ -71,6 +72,10 @@ pub struct OptProgress<'a> {
     /// operation are meaningful.
     pub done: u32,
     pub total: u32,
+    /// Something about the work [`Self::op`] is about to start that its user may
+    /// want to stop it for. The run goes on, and its result lists the warning
+    /// with the rest; this is the one that would come too late there.
+    pub warning: Option<&'a OptWarning>,
 }
 
 impl<'a> OptProgress<'a> {
@@ -82,28 +87,31 @@ impl<'a> OptProgress<'a> {
             object: None,
             done: 0,
             total: 0,
+            warning: None,
         }
     }
 
     /// An operation starting, with no per-object detail.
     pub fn operation(op: &'a OpKind) -> Self {
         Self {
-            stage: OptStage::Operation,
             op: Some(op),
-            object: None,
-            done: 0,
-            total: 0,
+            ..Self::stage(OptStage::Operation)
+        }
+    }
+
+    /// An operation starting work its user should hear about first.
+    pub fn warning(op: &'a OpKind, warning: &'a OptWarning) -> Self {
+        Self {
+            warning: Some(warning),
+            ..Self::operation(op)
         }
     }
 
     /// An operation part way through its objects.
     pub fn object(op: &'a OpKind, object: &'a str, done: u32, total: u32) -> Self {
         Self {
-            stage: OptStage::Operation,
-            op: Some(op),
             object: Some(object),
-            done,
-            total,
+            ..Self::operation_step(op, done, total)
         }
     }
 
@@ -111,22 +119,18 @@ impl<'a> OptProgress<'a> {
     /// the LOD fan-out's levels.
     pub fn operation_step(op: &'a OpKind, done: u32, total: u32) -> Self {
         Self {
-            stage: OptStage::Operation,
-            op: Some(op),
-            object: None,
             done,
             total,
+            ..Self::operation(op)
         }
     }
 
     /// A counted stage with no operation behind it.
     pub fn counted(stage: OptStage, done: u32, total: u32) -> Self {
         Self {
-            stage,
-            op: None,
-            object: None,
             done,
             total,
+            ..Self::stage(stage)
         }
     }
 

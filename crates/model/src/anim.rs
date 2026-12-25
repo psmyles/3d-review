@@ -390,6 +390,30 @@ pub struct DeformPose {
     pub shape_weights: Vec<f32>,
 }
 
+impl DeformPose {
+    /// `model` in the file's default pose ([`rest_pose`]), ready to draw or measure.
+    pub fn at_rest(model: &ModelData, ctx: &AnimContext) -> Self {
+        let mut pose = Pose::new(model);
+        let mut deform = Self::default();
+        rest_pose(model, ctx, &mut pose);
+        build_palette(model, ctx, &pose, &mut deform);
+        deform
+    }
+}
+
+/// What a host draws `model` with while no clip is on: the pose it rests in, or
+/// `None` for a static model, whose buffers are drawn as they are.
+///
+/// A skinned model's buffers hold its *bind* pose, so one drawn with no pose at all
+/// stands as it was bound rather than as the file leaves it. The viewer evaluates
+/// the same pose through [`evaluate_pose`] with no clip, on buffers it keeps for
+/// playback.
+pub fn rest_deform(model: &ModelData) -> Option<DeformPose> {
+    model
+        .needs_deform()
+        .then(|| DeformPose::at_rest(model, &AnimContext::new(model)))
+}
+
 /// Number of palette entries `model` needs: its nodes plus its skin clusters.
 pub fn palette_len(model: &ModelData) -> usize {
     model.nodes.len() + model.skin.as_ref().map_or(0, |skin| skin.clusters.len())
@@ -604,11 +628,7 @@ where
 /// The bounds of the file's default pose — what a skinned or morphed model's
 /// [`ModelData::bounds`] is, since that is the pose it rests in on screen.
 pub fn rest_bounds(model: &ModelData, ctx: &AnimContext) -> Option<Bounds> {
-    let mut pose = Pose::new(model);
-    let mut deform = DeformPose::default();
-    rest_pose(model, ctx, &mut pose);
-    build_palette(model, ctx, &pose, &mut deform);
-    posed_bounds(model, ctx, &deform)
+    posed_bounds(model, ctx, &DeformPose::at_rest(model, ctx))
 }
 
 /// [`rest_bounds`] over only the geometry of the nodes *not* in `hidden_nodes` —
@@ -624,10 +644,7 @@ pub fn visible_rest_bounds(
     let Some(corners) = visible_corners(model, ctx, hidden_nodes) else {
         return rest_bounds(model, ctx);
     };
-    let mut pose = Pose::new(model);
-    let mut deform = DeformPose::default();
-    rest_pose(model, ctx, &mut pose);
-    build_palette(model, ctx, &pose, &mut deform);
+    let deform = DeformPose::at_rest(model, ctx);
     posed_corner_bounds(model, ctx, &deform, corners.into_iter())
 }
 
@@ -659,10 +676,7 @@ pub fn triangle_rest_bounds(model: &ModelData, ctx: &AnimContext, mask: &[bool])
     let corners = triangle_corners(model, ctx, |triangle| {
         mask.get(triangle).copied().unwrap_or(false)
     });
-    let mut pose = Pose::new(model);
-    let mut deform = DeformPose::default();
-    rest_pose(model, ctx, &mut pose);
-    build_palette(model, ctx, &pose, &mut deform);
+    let deform = DeformPose::at_rest(model, ctx);
     posed_corner_bounds(model, ctx, &deform, corners.into_iter())
 }
 
@@ -1670,6 +1684,21 @@ mod tests {
         // What import measures for a model that deforms.
         model.bounds = rest_bounds(&model, &AnimContext::new(&model));
         model
+    }
+
+    /// What every host draws with while no clip is on: the default pose for a model
+    /// that deforms, however far that is from its buffers, and nothing for one whose
+    /// buffers are already what is shown.
+    #[test]
+    fn a_model_is_drawn_at_rest_and_not_as_it_was_bound() {
+        let model = rest_away_from_bind();
+        let ctx = AnimContext::new(&model);
+        let deform = rest_deform(&model).expect("a skinned model is posed even at rest");
+        let (corner, _) = deform_corner(&model, &ctx, &deform, 0);
+        assert!(corner.abs_diff_eq(Vec3::X * 10.0, 1e-6), "{corner}");
+        assert_eq!(posed_bounds(&model, &ctx, &deform), model.bounds);
+
+        assert_eq!(rest_deform(&crate::demo_cube_model()), None);
     }
 
     fn x_span(bounds: Option<Bounds>) -> Option<(f32, f32)> {

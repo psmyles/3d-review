@@ -9,7 +9,7 @@
 use std::ffi::CStr;
 
 use crate::GtaoQuality;
-use crate::rhi::{ColorTarget, DepthTarget, Format, Frame, GpuResult, Zone};
+use crate::rhi::{ColorTarget, DepthTarget, Format, Frame, GpuError, GpuResult, Zone};
 
 use super::ao_accum::{AoAccumState, AoPlan};
 use super::pipelines::build_scene_pipelines;
@@ -91,12 +91,7 @@ pub(super) struct TargetSet {
 pub(super) const DEPTH_MIP_LEVELS: usize = 5;
 
 impl TargetSet {
-    pub(super) fn new(
-        width: u32,
-        height: u32,
-        sample_count: u32,
-        role: TargetSetId,
-    ) -> GpuResult<Self> {
+    fn new(width: u32, height: u32, sample_count: u32, role: TargetSetId) -> GpuResult<Self> {
         let (width, height) = (width.max(1), height.max(1));
         Ok(Self {
             color: ColorTarget::hdr(width, height, sample_count, c"scene colour")?,
@@ -142,45 +137,74 @@ impl TargetSet {
         Ok(())
     }
 
-    /// Recreate the set when the render size or the MSAA level moved. Steady-state
-    /// frames allocate nothing.
+    /// Bring the set `slot` holds in line with the render size and the MSAA level, or
+    /// make the first one. Steady-state frames allocate nothing.
     ///
-    /// **All or nothing.** Every replacement is created before any member is
-    /// assigned, so a creation that fails leaves the whole set as it was: still one
-    /// size and one sample count, and still differing from the request — which is
-    /// what makes the next frame try again. Assigning member by member instead
-    /// stranded a new `color` beside the old `ambient` and `depth` when a later one
-    /// failed; the next frame compared only `color`, found it current, and drew into
-    /// mismatched attachments for good (a fatal validation error in a debug build).
-    pub(super) fn sync(&mut self, size: (u32, u32), sample_count: u32) -> GpuResult<()> {
-        let (width, height) = (size.0.max(1), size.1.max(1));
-        let size_changed = self.color.size() != (width, height);
-        let samples_changed = self.color.sample_count() != sample_count;
-        if !size_changed && !samples_changed {
+    /// **The old targets go before the new ones are made.** A set is up to sixteen images,
+    /// and a model may have left room for one set but not for two at once: made
+    /// first, the new set is refused and a resize blanks the viewport for as long as
+    /// the model is open.
+    ///
+    /// **All or nothing.** A creation that fails leaves `slot` empty, never holding a
+    /// set of mixed sizes or sample counts - which would be drawn into as if it were
+    /// whole - and an empty slot is what makes the next frame try again.
+    fn sync(
+        slot: &mut Option<Self>,
+        size: (u32, u32),
+        sample_count: u32,
+        role: TargetSetId,
+    ) -> GpuResult<()> {
+        let size = (size.0.max(1), size.1.max(1));
+        if slot
+            .as_ref()
+            .is_some_and(|set| set.color.size() == size && set.color.sample_count() == sample_count)
+        {
             return Ok(());
         }
-        if size_changed {
-            // Everything is sized together, so a new size is a new set.
-            let overdraw = match self.overdraw_count {
-                Some(_) => Some(overdraw_count(width, height)?),
-                None => None,
-            };
-            let mut fresh = TargetSet::new(width, height, sample_count, self.role)?;
-            fresh.overdraw_count = overdraw;
-            // `fresh.ao` is a new accumulator: the history buffers the average lived
-            // in are gone, so the average is too — whatever the key says.
-            *self = fresh;
-            return Ok(());
-        }
-        // An MSAA change alone. The scratch depth and GTAO's targets are single-sample
-        // by design, so only the three multisampled attachments are replaced.
-        let color = ColorTarget::hdr(width, height, sample_count, c"scene colour")?;
-        let ambient = ColorTarget::hdr(width, height, sample_count, c"scene ambient")?;
-        let depth = DepthTarget::new(width, height, sample_count, c"scene depth")?;
-        self.color = color;
-        self.ambient = ambient;
-        self.depth = depth;
+        // Everything is sized together, so another size is a whole new set - and a
+        // new occlusion average, since the history it lived in goes with the old one.
+        let same_size = slot.take().filter(|set| set.color.size() == size);
+        *slot = Some(match same_size {
+            Some(set) => set.with_sample_count(sample_count)?,
+            None => Self::new(size.0, size.1, sample_count, role)?,
+        });
         Ok(())
+    }
+
+    /// This set at another MSAA level. The scratch depth and GTAO's targets are
+    /// single-sample by design, so only the three multisampled attachments are
+    /// replaced and the occlusion average carries on.
+    fn with_sample_count(self, sample_count: u32) -> GpuResult<Self> {
+        let (width, height) = self.color.size();
+        let Self {
+            color,
+            ambient,
+            depth,
+            scratch_depth,
+            gtao_gbuffer,
+            gtao_depth_mips,
+            ao_history,
+            ao_denoise,
+            ao,
+            ao_plan,
+            overdraw_count,
+            role,
+        } = self;
+        drop((color, ambient, depth));
+        Ok(Self {
+            color: ColorTarget::hdr(width, height, sample_count, c"scene colour")?,
+            ambient: ColorTarget::hdr(width, height, sample_count, c"scene ambient")?,
+            depth: DepthTarget::new(width, height, sample_count, c"scene depth")?,
+            scratch_depth,
+            gtao_gbuffer,
+            gtao_depth_mips,
+            ao_history,
+            ao_denoise,
+            ao,
+            ao_plan,
+            overdraw_count,
+            role,
+        })
     }
 
     /// The target the last denoise pass wrote, which is what the composite reads.
@@ -265,7 +289,7 @@ impl SceneGpu {
         sample_count: u32,
     ) -> GpuResult<()> {
         let sample_count = self.sync_sample_count(frame, sample_count)?;
-        self.targets.sync(size, sample_count)
+        TargetSet::sync(&mut self.targets, size, sample_count, TargetSetId::Primary)
     }
 
     /// Reconcile the MSAA level the scene pipelines are built for with what the AA
@@ -300,24 +324,21 @@ impl SceneGpu {
         Ok(sample_count)
     }
 
-    /// Build (or resize) the split's second target set, and hand back both. Called
-    /// only by the splits; every other path uses [`Self::targets`] alone. Runs after
-    /// the first half's `sync_frame`, so the overdraw view's state is this frame's.
+    /// Build (or resize) the split's second target set. Called only by the splits;
+    /// every other path uses [`Self::targets`] alone. Runs after the first half's
+    /// `sync_frame`, so the MSAA level and the overdraw view's state are this
+    /// frame's.
     pub(super) fn sync_split_targets(&mut self, size: (u32, u32)) -> GpuResult<()> {
+        TargetSet::sync(
+            &mut self.split_targets,
+            size,
+            self.sample_count,
+            TargetSetId::Split,
+        )?;
         let overdraw = self.overdraw.is_some();
-        let set = match self.split_targets.as_mut() {
-            Some(set) => {
-                set.sync(size, self.sample_count)?;
-                set
-            }
-            None => self.split_targets.insert(TargetSet::new(
-                size.0,
-                size.1,
-                self.sample_count,
-                TargetSetId::Split,
-            )?),
-        };
-        set.sync_overdraw_count(overdraw)
+        self.split_targets
+            .as_mut()
+            .map_or(Ok(()), |set| set.sync_overdraw_count(overdraw))
     }
 
     /// Drop the split's second set (invariant 3) — no split is on screen.
@@ -332,31 +353,32 @@ impl SceneGpu {
     /// a 3D view into, and every other path — the UV and Tex viewports, the Aud
     /// split's UV half, a frame that fails before it gets that far — leaves them idle.
     pub(crate) fn idle_ao_history(&mut self) {
-        self.targets.idle_ao();
-        if let Some(split) = self.split_targets.as_mut() {
-            split.idle_ao();
+        for set in [&mut self.targets, &mut self.split_targets]
+            .into_iter()
+            .flatten()
+        {
+            set.idle_ao();
         }
     }
 
-    /// The primary target set, which every single-view path renders through.
-    pub(super) fn targets(&self) -> &TargetSet {
-        &self.targets
-    }
-
-    /// The split's second set, or the primary one if it somehow has not been built —
-    /// a wrong-looking right half beats a blank frame.
-    pub(super) fn split_targets(&self) -> &TargetSet {
-        self.split_targets.as_ref().unwrap_or(&self.targets)
-    }
-
-    /// A target set by name, for the reconciliation that has to write to it. Falls
-    /// back to the primary set on the same terms as [`Self::split_targets`].
-    pub(super) fn targets_mut(&mut self, set: TargetSetId) -> &mut TargetSet {
+    /// A target set by name, once this frame has synced it.
+    ///
+    /// An error rather than a panic for one that is not there: a set the device
+    /// refused has already failed the frame that asked for it, and drawing without
+    /// one is a fault like any other the caller reports.
+    pub(super) fn target_set(&self, set: TargetSetId) -> GpuResult<&TargetSet> {
         match set {
-            TargetSetId::Split if self.split_targets.is_some() => {
-                self.split_targets.as_mut().unwrap_or(&mut self.targets)
-            }
-            _ => &mut self.targets,
+            TargetSetId::Primary => self.targets.as_ref(),
+            TargetSetId::Split => self.split_targets.as_ref(),
+        }
+        .ok_or_else(|| GpuError::Backend(format!("the {set:?} render targets are missing")))
+    }
+
+    /// [`Self::target_set`] for the reconciliation that has to write to it.
+    pub(super) fn target_set_mut(&mut self, set: TargetSetId) -> Option<&mut TargetSet> {
+        match set {
+            TargetSetId::Primary => self.targets.as_mut(),
+            TargetSetId::Split => self.split_targets.as_mut(),
         }
     }
 }

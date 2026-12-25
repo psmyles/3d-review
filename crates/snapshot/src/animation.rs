@@ -13,9 +13,11 @@ use review_model::{
 
 use crate::cli::ClipSpec;
 
-/// A subject's model posed on one frame, and what the overlays draw over it.
+/// A subject's model in the pose it is drawn in, and what the overlays draw over it.
+#[derive(Default)]
 pub struct Posed {
-    pub deform: DeformPose,
+    /// `None` for a static model, whose buffers are drawn as they are.
+    pub deform: Option<DeformPose>,
     /// The clip's whole motion — what the viewer frames on while a clip is
     /// selected, so the views do too.
     pub envelope: Option<Bounds>,
@@ -100,15 +102,22 @@ fn nth_clip(clips: Clips<'_>, index: usize) -> Option<ClipId> {
 
 /// Pose `model` on `clip`, sample its curves when asked, and resolve `select`
 /// to node indices. `hidden` are the subject's hidden nodes, which take their
-/// curves with them as they do in the viewer.
+/// curves with them as they do in the viewer. With no clip the model rests as the
+/// viewer opens it, and there is nothing to draw over it.
 pub fn pose(
     model: &ModelData,
     attached: &[Arc<AttachedAnimation>],
-    clip: ClipSpec,
+    clip: Option<ClipSpec>,
     curves: bool,
     select: &[String],
     hidden: &[u32],
 ) -> Result<Posed> {
+    let Some(clip) = clip else {
+        return Ok(Posed {
+            deform: anim::rest_deform(model),
+            ..Posed::default()
+        });
+    };
     let clips = Clips::new(model, attached);
     let Some(animation) = nth_clip(clips, clip.index).and_then(|id| clips.get(id)) else {
         let total: usize = (0..=attached.len())
@@ -177,11 +186,32 @@ pub fn pose(
     }
 
     Ok(Posed {
-        deform,
+        deform: Some(deform),
         envelope: anim::clip_bounds(model, &ctx, animation),
         paths,
         shown,
         selected_bones,
         selected_nodes,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use glam::Vec3;
+    use review_model::demo_skinned_cube_model;
+
+    /// Without `--clip` a skinned subject stands as the viewer opens it, which is not
+    /// how its buffers hold it.
+    #[test]
+    fn a_subject_with_no_clip_is_drawn_at_rest() {
+        let posed = pose(&demo_skinned_cube_model(), &[], None, false, &[], &[]).unwrap();
+        let deform = posed.deform.expect("a pose");
+        // The palette ends with what the skin moves by.
+        let skin = deform
+            .palette
+            .last()
+            .expect("a skinned model has a palette");
+        assert_eq!(skin.w_axis.truncate(), Vec3::X * 10.0);
+    }
 }

@@ -83,7 +83,7 @@ mod tests {
     use super::*;
     use crate::stack::{
         AoQuality, AoTarget, BakeAoParams, LodParams, NormalMode, NormalParams, OpKind,
-        ReduceParams, SimplifyAlgorithm, TargetMode, WeldParams,
+        ReduceParams, ShellTarget, SimplifyAlgorithm, TargetMode, WeldParams,
     };
 
     #[test]
@@ -324,6 +324,35 @@ mod tests {
         assert_eq!(
             reloaded.ops.last().map(|op| &op.kind),
             stack.ops.last().map(|op| &op.kind)
+        );
+    }
+
+    /// Every preset names a target for the voxel method, whichever method it
+    /// wraps with. One saved when that was the only method with a target keeps
+    /// its distance-field shell whole, and its voxel one reduced as before.
+    #[test]
+    fn an_older_wraps_target_stays_with_the_voxel_method() {
+        let wrap = |method: &str| {
+            let json = format!(
+                r#"{{ "version": 1, "stack": {{ "ops": [{{ "id": 1, "enabled": true, "kind": {{
+                    "Shrinkwrap": {{ "method": "{method}", "resolution": 64, "voxel_target": "Ratio",
+                        "voxel_ratio": 0.5, "voxel_triangles": 700, "voxel_regularize": true }}
+                }} }}] }} }}"#
+            );
+            let loaded = from_json(&json).expect("an older preset still parses");
+            let reloaded = from_json(&to_json(&loaded).expect("serializes")).expect("parses");
+            assert_eq!(reloaded.ops, loaded.ops);
+            match loaded.ops[0].kind {
+                OpKind::Shrinkwrap(params) => params,
+                ref other => panic!("a Shrinkwrap: {other:?}"),
+            }
+        };
+        assert_eq!(wrap("Winding").target(), ShellTarget::Keep);
+        let voxel = wrap("Voxel");
+        assert_eq!(voxel.target(), ShellTarget::Ratio);
+        assert_eq!(
+            (voxel.target_ratio, voxel.target_triangles, voxel.regularize),
+            (0.5, 700, true)
         );
     }
 

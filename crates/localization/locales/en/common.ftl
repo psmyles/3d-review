@@ -19,3 +19,7 @@ common-help-open = Open the manual page for this tool.
 common-learn-more = Learn more
 
 common-copied = Copied to clipboard
+
+# The button that stops the job a Working card describes, and the one that leaves a
+# question without changing anything.
+common-cancel = Cancel

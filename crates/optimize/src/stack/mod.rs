@@ -165,6 +165,14 @@ impl OptStack {
         })
     }
 
+    /// Whether hiding or showing an object changes what this stack makes, so a
+    /// caller whose user just did has to run it again.
+    pub fn reads_visibility(&self) -> bool {
+        self.ops
+            .iter()
+            .any(|op| op.enabled && op.kind.reads_visibility())
+    }
+
     /// How many mesh levels processing will produce: the base mesh plus one per
     /// configured LOD level, or just the base mesh with no enabled LOD op.
     pub fn output_level_count(&self) -> usize {
@@ -647,12 +655,12 @@ impl OpKind {
                     SHRINKWRAP_VOXEL_RESOLUTION_MAX,
                 );
                 fit(
-                    &mut params.voxel_ratio,
+                    &mut params.target_ratio,
                     SHRINKWRAP_TARGET_RATIO_MIN,
                     SHRINKWRAP_TARGET_RATIO_MAX,
-                    default.voxel_ratio,
+                    default.target_ratio,
                 );
-                params.voxel_triangles = params.voxel_triangles.clamp(
+                params.target_triangles = params.target_triangles.clamp(
                     SHRINKWRAP_TARGET_TRIANGLES_MIN,
                     SHRINKWRAP_TARGET_TRIANGLES_MAX,
                 );
@@ -813,6 +821,55 @@ impl OpKind {
         }
     }
 
+    /// Whether which objects are hidden in the Outliner is part of what this
+    /// operation reads. A run hands the hidden set to no other, so an operation
+    /// cannot start reading it without answering here — which is also what tells
+    /// a caller to run again when an object is hidden or shown
+    /// ([`OptStack::reads_visibility`]).
+    pub fn reads_visibility(&self) -> bool {
+        match self {
+            // A hidden object neither casts a shadow nor receives one.
+            OpKind::BakeAo(_) => true,
+            // Everything else treats a hidden object like any other, since it is
+            // exported like any other.
+            OpKind::Weld(_)
+            | OpKind::FilterTriangles
+            | OpKind::PruneComponents { .. }
+            | OpKind::Reduce(_)
+            | OpKind::Remesh(_)
+            | OpKind::Shrinkwrap(_)
+            | OpKind::ConvexHull(_)
+            | OpKind::RecalculateNormals(_)
+            | OpKind::SimplifyLod(_)
+            | OpKind::Unwrap(_)
+            | OpKind::BakeWear(_)
+            | OpKind::VertexCache
+            | OpKind::Overdraw { .. }
+            | OpKind::VertexFetch => false,
+        }
+    }
+
+    /// Whether this operation runs the simplifier, which rebuilds the triangles
+    /// with no correspondence to the ones it was given.
+    pub fn simplifies(&self) -> bool {
+        match self {
+            OpKind::Reduce(_) | OpKind::SimplifyLod(_) => true,
+            OpKind::Weld(_)
+            | OpKind::FilterTriangles
+            | OpKind::PruneComponents { .. }
+            | OpKind::Remesh(_)
+            | OpKind::Shrinkwrap(_)
+            | OpKind::ConvexHull(_)
+            | OpKind::RecalculateNormals(_)
+            | OpKind::Unwrap(_)
+            | OpKind::BakeAo(_)
+            | OpKind::BakeWear(_)
+            | OpKind::VertexCache
+            | OpKind::Overdraw { .. }
+            | OpKind::VertexFetch => false,
+        }
+    }
+
     /// Whether this operation leaves the tangents stale, so processing has to
     /// rebuild them: anything that changes the shape, and anything that rewrites
     /// the normals they are built perpendicular to.
@@ -853,6 +910,24 @@ mod tests {
             stack.overrides.is_empty(),
             "an override with nothing left to say should not persist"
         );
+    }
+
+    /// Hiding an object is worth a run only while an operation that looks at it
+    /// is switched on.
+    #[test]
+    fn only_an_enabled_ao_bake_reads_visibility() {
+        for make in OpKind::ALL {
+            let mut stack = OptStack::default();
+            stack.push_op(make());
+            assert_eq!(
+                stack.reads_visibility(),
+                matches!(stack.ops[0].kind, OpKind::BakeAo(_)),
+                "{}",
+                stack.ops[0].kind.label()
+            );
+            stack.ops[0].enabled = false;
+            assert!(!stack.reads_visibility());
+        }
     }
 
     #[test]

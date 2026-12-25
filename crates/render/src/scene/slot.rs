@@ -245,7 +245,7 @@ pub(super) struct DerivedViews {
     /// of drop-in replacement for the mesh's vertex buffer); the model revision
     /// and the map it was built for. At most one of this and `weights_baked` is
     /// set.
-    pub(super) heat_baked: Option<(u64, crate::HeatMap, [[f32; 3]; 3])>,
+    pub(super) heat_baked: Option<(u64, crate::HeatMap)>,
     /// The vertex colours view's own buffer (a palette index or one channel),
     /// sharing `weights_buf`'s slot too: the model revision, the mode, the
     /// index channel and the palette it was built for.

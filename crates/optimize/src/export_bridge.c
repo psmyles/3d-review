@@ -72,6 +72,11 @@ enum {
     RVO_FLAG_VALUE_BLOB = 0x4000000
 };
 
+/* The exporter's own flag, past the reader's: a property from a format where the
+ * artist's names mean nothing (a glTF's `extras`), so it is never the one FBX has
+ * by that name. */
+#define RVO_FLAG_CUSTOM 0x80000000u
+
 /* `a * b` with explicit overflow rejection, mirroring `ufbx_bridge.c`'s helper of
    the same shape: a plain multiply before an allocation defeats the allocator's
    own overflow check. Returns 1 and leaves `*out` untouched on overflow. */
@@ -196,6 +201,8 @@ static void rvo_apply_prop(ufbxw_scene *out, ufbxw_id id, const rvo_export_prop 
 {
     const char *name = prop->name;
     ufbxw_prop_data_type existing = ufbxw_get_prop_data_type(out, id, name);
+    /* Longer than any name a template declares. */
+    char renamed[128];
     ufbxw_vec2 v2;
     ufbxw_vec3 v3;
     ufbxw_vec4 v4;
@@ -207,6 +214,12 @@ static void rvo_apply_prop(ufbxw_scene *out, ufbxw_id id, const rvo_export_prop 
 
     if (prop->flags & RVO_FLAG_NO_VALUE) {
         return;
+    }
+    if ((prop->flags & RVO_FLAG_CUSTOM) && existing != UFBXW_PROP_DATA_NONE) {
+        /* Set as FBX's own, a custom "Visibility" of 0 would hide the part. */
+        snprintf(renamed, sizeof(renamed), "%s_custom", name);
+        name = renamed;
+        existing = ufbxw_get_prop_data_type(out, id, name);
     }
     v2.x = prop->value_real[0];
     v2.y = prop->value_real[1];
@@ -938,6 +951,7 @@ static ufbxw_material rvo_write_material(ufbxw_scene *out, const rvo_export_scen
             ufbxw_set_real(out, material.id, "ShininessExponent", source->shininess_exponent);
             ufbxw_set_real(out, material.id, "ReflectionFactor", source->reflection_factor);
         }
+        rvo_apply_props(out, material.id, scene, source->props);
     }
     return material;
 }

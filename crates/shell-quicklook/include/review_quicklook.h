@@ -2,9 +2,9 @@
  * review_quicklook.h - the C ABI of libreview_quicklook.dylib
  * (crates/shell-quicklook), which the two Quick Look extensions call.
  *
- * Hand-kept against src/thumbnail.rs, src/preview.rs and src/image.rs: every
- * declaration here has exactly one `extern "C"` definition there, and nothing
- * else is exported.
+ * Every declaration here has exactly one `extern "C"` definition in
+ * src/thumbnail.rs, src/preview.rs and src/image.rs, and nothing else is exported:
+ * xtask/tests/c_bindings holds the two to each other.
  *
  * Images are RGBA8, top row first, `width * 4` bytes a row with no padding, in
  * the sRGB space. A thumbnail is *straight* alpha over nothing (the model alone,

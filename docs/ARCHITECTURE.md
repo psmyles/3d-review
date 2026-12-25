@@ -55,7 +55,7 @@ the source mesh and each processed Opt level.
 
 ## Crate map
 
-Sixteen crates. The boundaries carry real weight — see [Invariants](#invariants) 2,
+The boundaries carry real weight — see [Invariants](#invariants) 2,
 9 and 10.
 
 ### `app` — `review-app`
@@ -71,9 +71,9 @@ One `impl App` block per concern, one file each:
 | `main.rs` | `fn main`, the `App` struct, the `ApplicationHandler` impl, window + GPU startup — and nothing else |
 | `events.rs` | `UserEvent`: the cross-module message bus every worker posts back through |
 | `redraw.rs` | Redraw pacing — `RedrawScheduler` and the `about_to_wait` body that drives it |
-| `frame.rs` | The per-frame render loop, including the camera-animation tick |
+| `frame.rs` | One frame, start to finish: the egui pass, when the next one is due, and `paint` - what the scene is drawn from (`SceneInputs`), what the workspace fills the viewport with (`ViewportContents`), and handing both to the renderer. Also the camera-animation tick and the GPU fault reports |
 | `input.rs` | Pointer / scroll / resize / pinch routing, the drag mode, the zoom sensitivities, the framing area (`sync_framing_area`, every frame from the chrome just laid out) |
-| `shortcuts.rs` | Keyboard dispatch (the help tables in `ui` mirror it) |
+| `shortcuts.rs` | Keyboard dispatch. A key press is a shortcut unless the interface needs it (`ui`'s `keyboard_use`): while a text field is typed into, none is; while another control has the focus or a menu is open, all but `Space`, `Enter` and `Esc` are |
 | `flycam.rs` | The RMB-held WASD/QE flycam: held-key direction bits, integrated once per frame |
 | `loading/` | The load funnel. `mod.rs`: every way of opening files (drop, Ctrl+O, File > Add Animations, Open Recent, double-click, CLI/file association) as a request with an intent — new session, attach, or drop — and the queue that parses one request at a time; `parse.rs`: a request's files parsed in parallel on a worker, one loading card for all of them; `classify.rs`: the pure rules deciding which file is the model and which attach to it (`docs/animation-sources-plan.md`); `session.rs`: the plan applied — a new model, attached files, the left-out card; `measure.rs`: what is measured once it is on screen (source capture, pick BVH, every clip's envelope, the stats table) |
 | `ui_intents.rs` | Applying `UiOutput` intents to the renderer (invariant 2, made concrete) |
@@ -226,7 +226,8 @@ pure-Rust sine and power behind `exact`, which round the same on every OS - D27.
   (logical and welded vertex ids, `EdgeUse` with the direction each face walks
   an edge, `group_edge_uses`), `uv_islands.rs`, `measure.rs` (triangle world and
   signed UV area, `SurfaceMeasure::texel_density`, per-node bounds and
-  triangles), `naming.rs` (`_LOD<n>` suffixes), `hierarchy.rs` (`is_synthetic`,
+  triangles), `naming.rs` (`_LOD<n>` suffixes and the chains they make, the names
+  that mark a collision mesh), `hierarchy.rs` (`is_synthetic`,
   the authored parent and roots that see through ufbx's helper nodes) and
   `cancel.rs` (`CancelToken`, re-exported by `import` and `optimize`). `render`,
   `optimize` and `audit` all call these rather than keeping copies.
@@ -416,9 +417,13 @@ the whole GPU layer.
 
 **Configuration and cameras.**
 
-- `config.rs` — `ShadingMode`, `VertexColorMode`, `ActiveMaterial`,
-  `CameraProjection`, `AntiAliasing`, `EnvironmentSettings`, `GtaoSettings`,
-  `TonemapSettings`, `SceneDebugOptions`, `RendererConfig`.
+- `config/` — `ShadingMode`, `CameraProjection`, `AntiAliasing`,
+  `RendererConfig` (`mod.rs`); `EnvironmentSettings`, `GtaoSettings`,
+  `TonemapSettings` (`lighting.rs`); `ActiveMaterial`, `VertexColorMode`
+  (`material.rs`); `SceneDebugOptions` (`debug.rs`); `SceneLook`, all of them
+  together (`look.rs`); and the colours of the overlays and the diagnostic ramps
+  (`scene_colors.rs`), defined once: they are the defaults here and what the
+  viewer's theme tokens refer to.
 - `camera.rs` — `OrbitCamera` (framing / orbit / pan / zoom, ortho and
   perspective, reversed-Z infinite perspective, plus the flycam's `look` — which
   turns about the eye rather than the pivot — and `fly`), `FramingArea` (the
@@ -428,6 +433,26 @@ the whole GPU layer.
   (0.3 s ease-in-out cubic) and the shared `ease_in_out_cubic` curve the chrome's
   own animations reuse.
 - `lib.rs` — the `Renderer` façade.
+
+**One look, three hosts.** The viewer, the render engine and the file-browser
+previews all draw through `Renderer::render_scene`, and one model has to look the same
+in each. So everything that decides how a scene is drawn is one value, `SceneLook`,
+and a frame is a model and a look (`SceneFrame::new(model, revision, &look)`),
+extended with what only that host has: a selection, hidden parts, a pose, a finding.
+`SceneLook::default()` is what a freshly opened viewer draws, which a test in `ui`
+holds it to.
+
+| Host | Where its look is decided |
+| --- | --- |
+| Viewer | `UiState::scene_look`, in `ui`'s `state/scene_look.rs` |
+| Render engine | `Look::scene`, in `snapshot`'s `look.rs`: one `match` over what `--look` accepts |
+| Previews | `preview_look`, in `preview`'s `viewport.rs`: the default, less the grid and the background |
+
+So a new setting is a field of `SceneLook`, or of a group in it, with the viewer's
+starting value. The viewer writes every field out and does not compile until its
+interface answers for the new one; the other two start from the default, and so draw
+what the viewer draws until they choose otherwise. A new `--look` is one variant of
+`Look`, and the compiler then asks for the rest.
 
 **`src/rhi/` — the sole home for the drawing API and for the backend's types.**
 Nothing outside `rhi` names an `sg::` type, a pixel format enum or a window
@@ -457,10 +482,15 @@ device and sokol setup as the viewer's, with the swapchain swapped for an
 offscreen backbuffer that `Gpu::read_back` copies to the CPU. Everything above it
 — `Frame`, the one swapchain pass, the `Renderer` — runs unchanged, which is the
 point: the [`snapshot`](#snapshot--review-snapshot) tool's images and the shell
-extensions' thumbnails are the viewer's own frames. Its sokol pools are sized for
-eight renderers (`HEADLESS_RENDERERS`) rather than sokol's defaults, which fit the
-viewer's one: every pipeline owns its shader, and a second renderer — a preview
-beside a thumbnail, two preview panes in one host — exhausted the 32-shader pool.
+extensions' thumbnails are the viewer's own frames.
+
+Every `Gpu`, windowed or not, takes sokol's resource pools at eight times their
+default size (`POOL_SCALE`). They are fixed at setup and a resource past the end of
+one is refused, and the defaults run out: the 128 images on a model with a few
+dozen textures, the 32 shaders on a second renderer (a preview beside a thumbnail,
+two preview panes in one host), since every pipeline owns its shader. A slot costs
+bookkeeping, not GPU memory. `render/tests/gpu.rs` draws a model with 200 textures
+to hold the images to it.
 
 `Frame` carries a `Drop` guard that closes an abandoned pass, so one bad frame
 cannot wedge the next. `SwapchainJob` is a draw *recorded* before the swapchain
@@ -539,7 +569,7 @@ between mismatched formats is a silent no-op.
   has one. Binding makes the connected color's factor white (a connected texture
   *replaces* the color) and switches a glossiness map's material to smoothness.
   The viewer, the snapshot tool and the shell extensions all go through it.
-- `SceneFrame::transparent_background` — the composite leaves the background
+- `SceneLook::transparent_background` — the composite leaves the background
   out: alpha is coverage and color the surface's own (straight alpha), what a file
   thumbnail is drawn as. `bg_top.w` carries it to `fs_post`, 1 for every viewport
   preset.
@@ -660,7 +690,8 @@ leave, and hands the image to the renderer: `ui` owns no GPU state. Its image is
 picked in the Textures tab, and its measured properties are in the Inspector.
 
 Modules: `theme`, `state`, `assets`, `widgets`, `overlay`, `toolbar`,
-`status_bar`, `stats`, `texture_view`, `gizmo`, `dimensions`, `help`, `transport`
+`status_bar`, `stats`, `texture_view`, `gizmo`, `dimensions`, `help`, `keyboard`
+(whose a key press is), `transport`
 (the playback controls and the animation-curve toggle, drawn in the status bar's
 centre span only while a clip is selected in the 3D workspace), `notifications`, plus `panels/` (one file per tool: `anti_aliasing`,
 `bounding_box`, `camera` (the projection button's right-click: field of view and
@@ -669,6 +700,25 @@ gesture speeds), `environment`, `normals`, `gtao`, `tonemap`, `uv_checker`,
 `opt_stack` / `opt_inspector`). The Outliner is itself a directory —
 `panels/outliner/{mod,tree,rows,nav,materials,textures,animations}.rs`. Pooled-texture
 thumbnails, shared by the Textures tab and the Inspector, are `widgets/thumbnail.rs`.
+
+**The toolbar.** `toolbar/layout.rs` lays the bar out afresh each frame: which
+groups a workspace has, how wide each is (from its number of tiles,
+`widgets::icon_group_width`) and which of them fold. The five workspace buttons are
+placed first, at one x for every workspace so a click never moves the next one,
+and the tools either side fold until they fit beside them, in `FOLD_ORDER`. A
+folded group is one button, showing what is picked or on in it, that opens the same
+tiles underneath. `tests/toolbar_layout.rs` runs the real overlay from 960 pt, the
+narrowest window `app` allows, and checks that the groups clear one another, that
+each is as wide as its tiles, and that the workspace buttons stay put.
+
+**The keyboard.** `Tab` moves egui's focus from control to control and `Space`
+presses the one it is on, so a control this crate paints itself draws
+`widgets::focus_ring`, in the stroke egui gives its own buttons; a surface with
+nothing to press (the gizmo's backing, the Tex canvas) takes no focus.
+`tests/keyboard.rs` presses `Tab` all the way round the real overlay and fails on
+a control that looks the same with the focus and without. `keyboard_use` tells
+`app` what the interface needs the keyboard for, which decides whether a press is a
+shortcut.
 
 **Notifications.** `notifications.rs` is ours, drawn on plain egui —
 `egui-notify` is gone, because it slid every toast in and out with no way to stop
@@ -710,12 +760,20 @@ stack pane and the Outliner: `select_audit_focus` clears the selection and
 (invariant 12) is `review-labels`' `audit` module, shared with `review3d-cli`, and
 the chrome reaches it as `audit_labels`; `panels/outliner/issues.rs` is the Issues
 tab and `panels/aud_inspector.rs` the finding, object, summary and profile
-views. The Aud view group follows the 3D tools in the left cluster
-(`TOOLBAR_LEFT_AUD_WIDTH`; `toolbar::mode_group_left` keeps room for it in
-every workspace, so the workspace buttons never jump), and the Aud segment
-widens only while it has a count to show. Opt shows the same group less its
-Issues tile (`TOOLBAR_LEFT_OPT_WIDTH`) over the one `AudUiState::view`, and `app`
-hands the renderer the density and overdraw views in both workspaces.
+views. The Aud view group follows the 3D tools in the left cluster, and the Aud
+segment widens only while it has a count to show, into room the toolbar always
+keeps for it. Opt shows the same group less its Issues tile over the one
+`AudUiState::view`, and `app` hands the renderer the density and overdraw views in
+both workspaces.
+
+**Scene look.** `state/scene_look.rs` turns the interface's state into the
+`SceneLook` the 3D views are drawn with (`UiState::scene_look`), once a frame and
+nowhere else. Most of it copies the panels' values across; the rest is what a view on
+screen does to them. A focused finding is shown on neutral clay, a heat map takes the
+surface over from the material and measures with the matching check's own parameters,
+and Opt's UV layout puts the checker on the model in the set laid out beside it.
+`UiState::debug` (`DebugToggles`) holds only the toolbar's own switches: how each
+overlay is drawn stays in its panel's settings, so no value is kept twice.
 
 **View rules.** `state/view_rules.rs` is the one table of which view settings
 the view on screen overrides: an overdraw count replaces the frame, Wireframe
@@ -731,7 +789,7 @@ greys out unticked through `labeled_checkbox` when its `Tip` is overridden, and
 The material tiles and the diagnostic views are peers rather than overrides:
 `AudUiState::view` is `None` while a material paints the model, so the two
 groups are one choice (`shows_material`, `shown_diagnostic`), and what
-`shown_diagnostic` says is what `app` hands the renderer.
+`shown_diagnostic` says is what `scene_look` draws.
 
 **Opt state.** `opt_state.rs` holds the `OptStack` the chrome edits, the
 comparison-view settings and the last run's measured figures. Ownership follows
@@ -763,7 +821,8 @@ catalog's.
   format), is the one description of every rule: id, category, the release it
   came in, its parameters (kind, limits, label), its defaults in each engine's
   set, its texts (name, what, why per engine, how), and in `[rule.app]` the
-  audit's own facts (element kind, marker, views). `build.rs` has asset-rules
+  audit's own facts (which parts it looks at, element kind, marker, views).
+  `build.rs` has asset-rules
   check it and generate `RuleId` (in catalog order) from it, and adds those facts
   and the parameter specs. A rule added to the catalog fails the build until its
   check exists in `checks/`. `review3d-cli rules catalog` prints it.
@@ -771,6 +830,13 @@ catalog's.
   pinned by a test, because saved profiles and reports key on it), category,
   element kind, viewport marker, `related_view` and `see_also`; `Severity`;
   `DiagnosticView`.
+- `roles.rs` — what each part is to the asset: a collision mesh, a level of a LOD
+  chain, or neither. `context.rs` holds a run's shared tables and hands each check
+  a `Context` that lists only the parts its rule looks at (`RuleId::parts`: `all`,
+  or `rendered`, which leaves collision meshes out), so no check asks for itself.
+  It also answers what a file really holds for a part (`authored`: from the FBX
+  capture, or the vertices a glTF model keeps) and which corners are one point
+  (`logical`) as against one vertex of the file (`source_vertex`).
 - `finding.rs` — `Status`, `Measured`, `Threshold`, `Offender` (a node, an exact
   count and the elements as triangles / edges / vertices / points, capped at
   `ELEMENT_CAP` with `truncated` set), `RuleResult`, `AuditSummary`,
@@ -863,12 +929,16 @@ collapse each to one vertex, clean up, pair triangles into quads, and project th
 source's attributes back on (`remesh/solve.rs` is the per-object order; see
 [Settled decisions](#settled-decisions) and [GOTCHAS](GOTCHAS.md#remesh)).
 `shrinkwrap/` rebuilds a closed shell around an object, from a distance field or
-voxels. `hull.rs` replaces the objects its name patterns select with their
-convex hull, grown Quickhull's way one furthest point at a time and stopped at a
-vertex limit (an inner hull, as a physics engine's own limit makes one); it
-projects the attributes back through the same path as Shrinkwrap, and selects
-objects with `review_model::glob`, the matcher the audit's naming rules and the
-viewer's collider names use too. Remesh and Shrinkwrap run one object per core through `parallel.rs`, which also holds
+voxels, at a resolution lowered until the shell is within
+`density::MAX_TRIANGLES`; objects forecast to pass that between them are warned
+of before the first is wrapped, through the progress sink
+(`OptProgress::warning`), while the run can still be stopped. `hull.rs` replaces
+the objects its name patterns select with their convex hull, grown Quickhull's
+way one furthest point at a time and stopped at a vertex limit (an inner hull, as
+a physics engine's own limit makes one); it projects the attributes back through
+the same path as Shrinkwrap, and selects objects with `review_model::glob`, the
+matcher the audit's naming rules and the viewer's collider names use too. Remesh
+and Shrinkwrap run one object per core through `parallel.rs`, which also holds
 `sweep` / `sweep_reduce`: the parallel pass the stages *inside* one object are
 built from, over a **fixed** 65536-element chunk so a reduction folds per chunk
 and merges in chunk order. That constant, not the thread count, is what the
@@ -889,21 +959,26 @@ failed write never destroys what was there.
 ufbx_write (suffixed siblings in one file or one file per level, rebuilt or
 flattened hierarchy), giving back **every source property the stack did not
 change**: the authored node graph (props, pivots, rotation order, inherit type,
-geometric transforms, user properties with the `U` flag; ufbx's synthetic helper
-nodes are skipped and their children re-parented), bones / lights / cameras /
-nulls / LOD groups, materials as authored (Lambert / Phong / custom shading
-model, every prop, textures with their paths as authored, embedded content,
-layered textures — a source without a capture gets Phong with
+geometric transforms, user properties with the `U` flag; the nodes ufbx adds are
+left out, and what it moved onto a scale helper goes back on its node), bones /
+lights / cameras / nulls / LOD groups, materials as authored (Lambert / Phong /
+custom shading model, every prop, textures with their paths as authored, embedded
+content, layered textures — a source without a capture gets Phong with
 `ShininessExponent = (10·smoothness)²` and `ReflectionFactor = metallic`), quads
 and n-gons wherever no operation rebuilt the buffer, every color set and topology
 layer, authored tangents (synthesized ones are not written), skins with their
 authored cluster matrices, extra layers, DQ weights and bind poses, blend shapes,
 the authored animation curves of every animated property, display layers,
 selection sets, and the scene settings and metadata. The FBX version is always
-7700. `ExportReport.notes` lists only genuine losses: a level written as
-triangles because a simplify rebuilt it, an unmapped animation target, an export
-issued before the capture landed. Output is written in the source file's own
-unit (`UnitScale`), since import normalizes every file to meters.
+7700. `ExportReport.notes` says what a file could not hold, once for the whole
+export and only when the source had it: `losses.rs` compares the source with what
+the file type and the layout have a place for, and a builder adds what only it
+can see (an animation curve with nothing to drive). What an operation did away
+with is not a loss of the export. Output is written in the source file's own
+unit (`UnitScale`), since import normalizes every file to meters. A glTF source
+has no capture: every node is written all the same, named and placed as the glTF
+stored it, a light or a camera as an empty, and the `extras` of its nodes, meshes
+and materials go out as user properties (`user_props.rs`).
 
 `unwrap/` is the Unwrap operation, a seams / unfold / layout pipeline of our
 own that uses the vendored xatlas only to pack (`xatlas/`, whose `ffi.rs` is
@@ -966,9 +1041,12 @@ material, each primitive's vertices compacted in first-use order, `COLOR_0` in
 the format `GltfSource` recorded (`f32` for a colour the stack made), the custom
 attributes in their own types unless `strip_custom_attributes`, and a glTF
 source's materials, textures, samplers and images verbatim (images in the
-binary chunk are re-homed in this file's). The LOD layout is the FBX one: level
-roots renamed `<name>_LOD<n>`, further levels on copies of the root-to-mesh path
-beside the root, the authored lower levels of a generated chain left out. A
+binary chunk are re-homed in this file's). `export/tree.rs` plans the nodes of
+both kinds of file: which of the source's are written, under which parent and by
+what name, and where each level goes - level roots renamed `<name>_LOD<n>`,
+further levels on copies of the root-to-mesh path beside the root, the authored
+lower levels of a generated chain left out. The nodes ufbx adds stay in a glb,
+whose transforms are relative to them and whose format has no inherit type. A
 vertex still bit-identical to its source corner (`LevelCarry::source_corner`) is
 written with the values the file stored (`GltfVertices`); only one an operation
 changed is taken back out of world space and turned V-down. A primitive gets a UV
@@ -1010,9 +1088,9 @@ compiles whichever way round they are passed, and 17 calls had them swapped.
 The English catalog is `crates/localization/locales/en/*.ftl`, one file per area. Every
 id is prefixed with its file's stem: that is what keeps ids unique inside the one
 flat bundle, what the generated const name drops, and what lets one catalog serve
-five crates without handing each of them the others' keys (`ui` takes `common-`
-and `ui-`, `app` takes `app-`, `shell-macos` takes `menu-`, `labels` takes
-`labels-`, `cli` takes `cli-`).
+several crates without handing each of them the others' keys (`ui` takes
+`common-` and `ui-`, `app` takes `app-`, `shell-macos` takes `menu-`, `labels`
+takes `labels-`, `batch` takes `batch-`, `cli` takes `cli-`).
 
 ### `labels` — `review-labels`
 
@@ -1067,15 +1145,18 @@ windowless GPU: the safe, host-agnostic core of the shell extensions.
 
 - `scene.rs` — `PreviewScene::load` from a path or from bytes (`SceneSource`):
   the model, its textures decoded through `imported_textures` (halved to a size
-  the caller gives — a thumbnail has no use for a 4K map), its rest pose. The
-  source capture is dropped once the textures are found. Every scene's id is also
-  its mesh revision, unique across the process.
+  the caller gives — a thumbnail has no use for a 4K map), its rest pose and its
+  collision meshes, known by the names the viewer starts out with. The source
+  capture is dropped once the textures are found. Every scene's id is also its mesh
+  revision, unique across the process.
 - `viewport.rs` — `Host`, the process's GPU and every `Viewport` drawing through
   it. sokol_gfx is a process singleton and a resource id from a device since shut
   down can alias the next one's, so viewports live *inside* the host: they can
   never outlive the device, and the one `&mut Host` a shell holds under its lock
   serializes every GPU call. Each viewport has its own camera (two preview panes
-  in one host). Frames are read back as straight-alpha `Image`s.
+  in one host). `scene_frame` draws a model as the viewer opens it — at rest, its
+  collision meshes as their edges — in the viewer's look less the grid. Frames are
+  read back as straight-alpha `Image`s.
 - `thumbnail.rs` — one still at the viewer's default angle, drawn at twice the
   size and halved alpha-weighted, AO converged.
 - `interaction.rs` — pointer input to camera moves at the viewer's own rates
@@ -1140,9 +1221,10 @@ does, drives it with the pointer and captures each step.
 
 Finder's thumbnails and Quick Look preview for `.fbx` (D23): the macOS twin of
 `shell-windows`, without COM. A C-ABI dylib over `review-preview`
-(`include/review_quicklook.h`, hand-kept against the `extern "C"` functions) and
-two small Swift app extensions that call it (`extension/`), built with `swiftc` and
-no Xcode project by `scripts/build-quicklook.sh`:
+(`include/review_quicklook.h`, held to the `extern "C"` functions by
+`xtask/tests/c_bindings`) and two small Swift app extensions that call it
+(`extension/`), built with `swiftc` and no Xcode project by
+`scripts/build-quicklook.sh`:
 
 ```
 3D Review.app/Contents/
@@ -1193,13 +1275,14 @@ is a re-export of this crate, not a copy.
 
 ### `snapshot` — `review-snapshot`
 
-Shipped as `review3d-render`, the engine `review3d-cli render` runs (D31); not
-part of the viewer. It renders models, their
-`_LOD<n>` levels, or an Opt stack's output to PNG through the real `Renderer` on
-`Gpu::headless`, so nothing opens a window, takes focus or reads input — a change
-can be looked at from a script while the machine is in use. `cli.rs` is the
+Builds `review3d-render`, the engine `review3d-cli render` runs (D31); not part
+of the viewer. It renders models, their `_LOD<n>` levels, or an Opt stack's output
+to PNG through the real `Renderer` on `Gpu::headless`, so nothing opens a window,
+takes focus or reads input — a change can be looked at from a script while the
+machine is in use. `cli.rs` is the
 command line (`--help` documents it), `inputs.rs` turns `file.fbx[@stack][#level]` (or `.glb`, `.gltf`)
-into subjects (a model plus the nodes hidden from it), `capture.rs` drives the
+into subjects (a model plus the nodes hidden from it), `look.rs` says what each
+`--look` draws (the viewer's settings it stands for), `capture.rs` drives the
 frame loop (drawing until ambient occlusion converges, as the viewer does),
 `sheet.rs` lays views out as a labelled contact sheet. Two modes measure rather
 than show: `--compare` renders every subject's interpolated vertex normals from
@@ -1208,17 +1291,50 @@ against the first subject, with a heat-map sheet (`compare.rs`); `--inspect`
 reports how a simplified mesh's vertices relate to its source's — kept or moved,
 normals copied or refit (`inspect.rs`). The two are how the simplifier's shading
 was matched against a commercial tool's output, and they are the way to check a
-change to it: e.g. `review-snapshot --look matte --compare src.fbx src.fbx@lods`.
+change to it: e.g. `review3d-cli render --look matte --compare src.fbx src.fbx@lods`.
 `--chrome l,t,r,b` frames each view into what the viewer's panels and bars would
 leave, at their pixel sizes, and dims the covered bands. That is how framing is
-checked against a real model without the window. `--clip n[:frame]` poses every
-subject on one frame of a clip and frames on its whole motion, and `--curves`,
+checked against a real model without the window. A subject is drawn in the pose it
+rests in, as the viewer opens it (`anim::rest_deform`); `--clip n[:frame]` poses it
+on one frame of a clip instead and frames on the whole motion, and `--curves`,
 `--skeleton` and `--select names` draw the animation curves, the skeleton and a
 selection over it (`animation.rs`, through the same `selected_paths` rule the
-viewer uses): e.g. `review-snapshot --clip 4:6 --curves --skeleton dog.fbx`.
+viewer uses): e.g. `review3d-cli render --clip 4:6 --curves --skeleton dog.fbx`.
 `--curve-style straight:3:0.5:6` draws them as the Animation Curves window would,
 and `--attach file.fbx` attaches an animation file first, printing its binding
 report's coverage and any mismatch.
+
+### `batch` — `review-batch`
+
+What the command line tools share: a run over models, from the files and folders
+named to the report written. Every `review3d-cli` command that works on models is
+built on it, so the contract in `docs/cli.md` is kept in one place. It links no
+GPU, for the reason in D31.
+
+- `inputs.rs` — files, folders and `--files-from` lists into models, each with
+  its place below the argument that named it (what an output keeps).
+- `load.rs` — the viewer's load: the funnel, the GPU-vertex count, the
+  source-property capture, which costs the model nothing when it fails, and what
+  the model opened without, in words.
+- `stack.rs` — a preset read from its file, its per-object settings matched to
+  each model by name, and the targets `--lods` and `--reduce` lay over it.
+- `notices.rs` — an import's, a stack's or an export's warnings in words. The same
+  one about many objects is one line, with a count and a few of their names.
+- `outputs.rs` — which model writes which file. Settled before any model loads,
+  so `--if-exists` costs nothing and no model can write over another, or over a
+  model being read (`--replace-models` lets a model replace itself).
+- `run.rs` — the run itself. Every model is worked on by a thread of its own, up
+  to six at once and as many as their files' sizes leave memory for; each one's
+  lines are held until its turn, so the output, the report and the results are the
+  same whichever finishes first. A panic fails the model it was in and no other.
+  The exit status comes from here.
+- `report.rs` — the `--report` document: flat run-wide counts for a tool's
+  results, an entry per model, removed before a run and written after it.
+- `console.rs` — every line and the `OSC 9;4` bar, on standard error once
+  `--report -` has given standard output to the report. Writes ignore a closed pipe.
+
+Its messages are `batch.ftl`, and the localization gate scans it as it does
+`cli`. `#![forbid(unsafe_code)]`.
 
 ### `cli` — `review-cli`
 
@@ -1229,6 +1345,8 @@ name cannot start with a digit, and was the binary's name up to 0.8.0):
 pipelines and Launcher. It links the libraries the viewer's Opt and Aud
 workspaces call — `import`, `optimize`, `audit`, `labels` — and nothing that
 draws, so a run measures and writes exactly what the viewer would, with no GPU.
+What a run does around its models is [`batch`](#batch--review-batch); a command
+here is what it does to one.
 
 It is also Asset Check's model checker, providing the Models category (Lookout's
 `docs/CHECKERS.md`): `check --rules / --results / --staged` and the `rules`
@@ -1239,40 +1357,42 @@ shared with every checker, so they cannot drift apart; this crate only runs the
 checks and words the findings. The rules are edited in Lookout; the viewer's
 Aud workspace edits its own profiles.
 
-- `args.rs` — the command line. One table is both what is accepted and what
-  `--help` lists. Parsing is all or nothing: anything wrong is exit status 2 and
-  nothing runs. An empty value is the option left out and a list is one
-  comma-separated value, which is how a form-filled command line arrives.
-- `inputs.rs` — files, folders and `--files-from` lists into models, each with
-  its place below the argument that named it (what an output keeps).
-- `load.rs` — the viewer's load: the funnel, the GPU-vertex count, the
-  source-property capture, which costs the model nothing when it fails. A Git LFS
-  pointer is named as one.
+- `args/` — the command line. A command is a type (`Command`, or `ModelCommand`
+  for one that works on models, which gets the models, the report, the progress bar
+  and the exit status from `OverModels`) and its line in the `COMMANDS` table; an
+  option is one entry of a group (`options!`, in `options.rs`): the field it is read
+  into, its name, what it takes and its `--help` text. Parsing, `--help`
+  (`help.rs`, wrapped for an 80-column terminal) and every refusal, down to which
+  command an option belongs to, come from those two, and an option nothing reads
+  does not build. `values.rs` reads what is more than a word. Parsing is all or
+  nothing: anything wrong is exit status 2 and nothing runs. An empty value is the
+  option left out and a list is one comma-separated value, which is how a
+  form-filled command line arrives.
 - `optimize.rs` — the preset with `--lods` / `--reduce` / the export options laid
-  over it, then per model the rebind, the run and `export_fbx`. Every file a model
+  over it, then per model the rebind, the run and the export. Every file a model
   will write is known before it loads (`export::planned_files`, the export's own
-  naming), so `--if-exists` costs nothing and no model can write over another, or
-  over a model being read (`--replace-models` lets a model replace itself).
+  naming), which is what `review_batch::outputs` settles `--if-exists` from. Its
+  options are two groups, each model's and the run's.
+- `jobs.rs` — `--jobs`: a list of models, each line read into the first of those
+  groups on top of the command line's.
 - `audit.rs` — `check`: each model checked against its profile (`--profile`'s,
   or the one its type's settings make), its entry carrying the
   `3d-review.audit-report` document; `--fail-on` is the run's verdict, and rules
   with an error are refused (exit status 2). Two passes: in order on the main
   thread, what each model is checked against (matching, its type's profile, the
-  cache); then the loads and audits on up to four workers, each model's lines
-  held and said in the models' order, so output, report and results do not
-  depend on which finished first.
+  cache); then the loads and audits.
 - `results.rs` — Asset Check's results: a finding per failing check, with the
   catalog's name / what / why / how text (through `review-labels`) and the
   profile's `note`.
-- `staged.rs` — `--staged`: the staged `.fbx` files, through `asset-rules`' git
-  helpers.
+- `staged.rs` — `--staged`: the staged models, through `asset-rules`' git
+  helpers. A glTF is staged with the files it keeps its buffers in
+  (`review_import::gltf::separate_files`): any of them brings the model in, all of
+  their blobs are its cache key, and when one has changed since it was staged they
+  are all read from copies laid out as they are in the repository.
 - `rules.rs` — `rules check` / `rules explain`, `asset-rules`' own (`check`
   reads the Models category against the catalog), `rules catalog`, and the
   repository context matching reads.
 - `info.rs` — the stats card's counts.
-- `report.rs` — the `--report` document: flat run-wide counts for a tool's
-  results, an entry per model, removed before a run and written after it.
-- `console.rs` — every line and the `OSC 9;4` bar. Writes ignore a closed pipe.
 
 Its messages are `cli.ftl`, and the localization gate scans it with print macros
 and `console::say` / `console::warn` as text sinks: the terminal is its screen.
@@ -1453,6 +1573,13 @@ The workspace also denies `clippy::undocumented_unsafe_blocks`, which is what
 makes "every unsafe carries a `// SAFETY:` rationale" a build error rather than a
 convention.
 
+A C library's structs and functions are written out in Rust by hand, and nothing
+compiles the two together: a field added on one side alone builds on both, and
+every field after it is read from the wrong bytes. `xtask/tests/c_bindings` reads
+the header and the Rust and compares them from the functions down, through every
+struct one of them reaches. A file that declares C functions and is not listed
+there fails it.
+
 The sanctioned exceptions:
 
 - **fire-decode's PSD and HEIF bridges** (outside the workspace: its
@@ -1534,12 +1661,13 @@ one that nothing names is a `dead_code` warning that `-D warnings` turns into a
 failed build. A message that takes variables gets no key constant at all, only its
 typed formatter — so the formatter is what goes unused, and is reported, when no
 screen shows the message. `crates/localization/tests/no_inline_strings.rs` parses
-`ui`, `app` and `shell-macos` and fails on a literal handed to any text sink —
-egui's widgets and builders, `painter.text`, `LayoutJob`, the window title — or
-routed there through a `let` or a formatter's value; it carries self-tests for
-each sink, since a gate that silently misses one is worse than none, and reports a
-file it cannot parse rather than passing it. A literal
-that genuinely is not user-visible is marked `// localization: exempt <reason>`.
+every crate a user reads text from (its `SCANNED` list) and fails on a literal
+handed to any text sink — egui's widgets and builders, `painter.text`,
+`LayoutJob`, the window title, a printed line — or routed there through a `let` or
+a formatter's value; it carries self-tests for each sink, since a gate that
+silently misses one is worse than none, and reports a file it cannot parse rather
+than passing it. A literal that genuinely is not user-visible is marked
+`// localization: exempt <reason>`.
 
 Widgets take `impl Into<egui::WidgetText>`, into which a `Key` converts, and a
 runtime value — a file name, a count — is formatted *through* a message with a
@@ -1723,15 +1851,16 @@ one settled.
 | D21 | `vendor/sokol-rust` is a pinned upstream checkout, `exclude`d in the root manifest so `-D warnings` does not lint it. `--exclude` on the command line is not enough: cargo lints every path dependency inside the workspace directory as local. |
 | D22 | Textures decode through fire-decode, a git dependency (fire-decode plan, step 4). psd_sdk still compiles from source, inside it; the HEIF stack (libheif, libde265, dav1d) arrives as prebuilt static libraries committed in its tree, built `/MT` on Windows and for macOS 11. They are the first LGPL code in the binaries (libheif, libde265), statically linked under the relink terms in `docs/THIRD-PARTY-NOTICES.md`. |
 | D23 | Explorer integration is a COM DLL over a shared, safe core (`crates/preview`) that the macOS Quick Look extensions call too, through a C-ABI dylib (`crates/shell-quicklook`) and two Swift app extensions. The thumbnail provider is **stream-initialized and isolated** in Explorer's COM Surrogate, and accepts that a stream has no directory: textures beside the model reach the preview pane, not the thumbnail (measured alternatives in GOTCHAS). The preview handler gets a `prevhost.exe` of its own AppID and a window thread of its own. Both render offscreen and read back. |
-| D24 | Every binary unwinds on panic. The shell DLL and dylib build with the `release-shell` profile, so `guard::guarded` answers a panic with an `HRESULT` (or a fallback) instead of aborting a surrogate Explorer shares with other vendors' handlers. The viewer's `release` profile unwinds too, so fire-decode can turn a decode's panic into an error (its FD7) and `review-import` one of a model reader's; the hook `review-log` installs in a release viewer (`install_aborting`) still aborts on every other panic. `review3d-cli` installs no hook, so a panic there exits with code 101. |
-| D25 | Every Windows binary links the C and C++ runtimes statically (`-C target-feature=+crt-static` for `x86_64-pc-windows-msvc` in the committed `.cargo/config.toml`; FD20 in fire-decode's plan). The vendored C++ made the viewer import `MSVCP140.dll`, and no installer ships the redistributable, so a clean machine could not start it; the shell DLL also must not pick up whatever `msvcp140.dll` another vendor's handler loaded into the shared surrogate. Everything `cc` builds follows the flag (`/MT`), and the one prebuilt set, fire-decode's HEIF libraries, is built `/MT` for it (its `heif-sys` refuses a Windows build without `crt-static`). The gate is the import tables of `3d-review.exe`, `review3d-cli.exe` and `review_shell.dll`: no `MSVCP140`, `VCRUNTIME140*` or `api-ms-win-crt-*` entry. A `RUSTFLAGS` environment variable replaces the config's list, so it must repeat the flag. |
+| D24 | Every binary unwinds on panic. The shell DLL and dylib build with the `release-shell` profile, so `guard::guarded` answers a panic with an `HRESULT` (or a fallback) instead of aborting a surrogate Explorer shares with other vendors' handlers. The viewer's `release` profile unwinds too, so fire-decode can turn a decode's panic into an error (its FD7) and `review-import` one of a model reader's; the hook `review-log` installs in a release viewer (`install_aborting`) still aborts on every other panic. `review3d-cli` installs no hook: a panic while it works on a model fails that model (`review-batch`'s `run.rs`), and one anywhere else exits with code 101. |
+| D25 | Every Windows binary links the C and C++ runtimes statically (`-C target-feature=+crt-static` for `x86_64-pc-windows-msvc` in the committed `.cargo/config.toml`; FD20 in fire-decode's plan). The vendored C++ made the viewer import `MSVCP140.dll`, and no installer ships the redistributable, so a clean machine could not start it; the shell DLL also must not pick up whatever `msvcp140.dll` another vendor's handler loaded into the shared surrogate. Everything `cc` builds follows the flag (`/MT`), and the one prebuilt set, fire-decode's HEIF libraries, is built `/MT` for it (its `heif-sys` refuses a Windows build without `crt-static`). The gate is the import tables of every shipped `.exe` (D33) and `review_shell.dll`: no `MSVCP140`, `VCRUNTIME140*` or `api-ms-win-crt-*` entry. A `RUSTFLAGS` environment variable replaces the config's list, so it must repeat the flag. |
 | D26 | Linux (x86_64) is a third host, added beside Windows and macOS and never in place of either: Windows stays first (D13), and every change still builds and passes there. The console tool builds on Linux unchanged, since the Windows-only code on its path was already behind `cfg` for macOS. `scripts/build-linux.sh` packages it and the viewer as a tarball with no installer (unpack anywhere; both binaries are at the folder's top, and the manual's pictures, once it has any, in `docs/` beside them), reproducible to the byte. glibc and `libstdc++` are the system's, so the binary runs on distributions at least as new as the build machine's (the script prints the glibc floor); a build for older ones is made on an older one. The viewer runs on a Vulkan leaf beside `d3d11.rs` and `metal.rs` (D28). Its settings are under `~/.config/3D Review` and its logs under `~/.local/share/3D Review/logs`, where `dirs` puts them. |
 | D27 | The same input and settings write the same bytes: on every run, at any thread count and on every OS. Nothing written may depend on the clock (the FBX export pins every date to the Unix epoch), on `HashMap` order, or on how work fell across threads (`parallel.rs`'s fixed chunks), and nothing on the platform's maths library: a sine, arccosine, power or logarithm whose value reaches a file or a report goes through `review_model::exact` (the pure-Rust `libm` crate) rather than `f32::sin` and its kin, which call glibc, the Windows CRT or Apple's libm, free to round the last bit differently. The vendored C and C++ (ufbx, ufbx_write, meshoptimizer) build with `-ffp-contract=off` (MSVC: `/fp:precise`), so no compiler fuses `a * b + c` into one FMA - Clang's default on Apple Silicon - where another does not. Rust never fuses on its own. `review-cli`'s `tests/determinism.rs` runs `optimize` over the fixtures and checks every file's SHA-256 against `tests/determinism.sha256`, recorded on one OS and checked on the others; a mismatch there is a rounding difference between two compilers or maths libraries, to be found and removed, not re-recorded. The one thing that differs between versions is the version the files carry; the test pins it with `REVIEW_WRITTEN_VERSION`, so a release changes no hash. |
 | D28 | The renderer on Linux is sokol_gfx's **Vulkan** backend (1.3, plus `VK_EXT_descriptor_buffer`), on a third leaf, `rhi/backend/vulkan.rs` (over `ash`), twin of the other two — not GL. Its SPIR-V is compiled by glslang inside sokol-shdc when `scripts/gen-shaders` runs, into a reflection of its own (`generated/review_vk.rs`, the only one Linux compiles, so no other OS carries it), which keeps D4/D5's promises — a broken shader fails before the build and nothing compiles one at run time — with no blob for `build.rs` to make. The vendored sokol-rust's build script gains the backend (vendor/NOTICE.txt), since upstream's has none. A device is picked the way D3D11 falls back to WARP: discrete GPU, integrated, then a software rasterizer such as Mesa's lavapipe, which is also what renders on a machine with no GPU at all. sokol names no native image here, so the IBL bake's readback (D19) is unavailable and the bake stays a Windows job; the windowless backbuffer is an image of the leaf's own. HEIC / HEIF / AVIF decode only where fire-decode vendors libheif (Windows, macOS), and are reported unsupported on Linux until it vendors a Linux stack. |
 | D29 | **glTF is a first-class format, read in safe Rust** (`gltf` crate, `import/src/gltf/`) beside ufbx, into the same `ModelData`. Its application attributes (names starting `_`, any component type) are carried exactly as raw 32-bit words (`ModelData::custom_attributes`), never blended: the optimizer keeps them as a fixed-width table on every `Submesh` and in `row_ids`, so vertices that differ in one are never merged and the line between them is a seam the simplifier keeps; Remesh and Shrinkwrap give each new face the words of the source triangle nearest its centre, as they do its material. What glTF says that `ModelData` has no field for - `COLOR_0`'s stored type, extras, materials with their textures, each vertex as stored - is kept verbatim in `GltfSource` as text and numbers (invariant 10), for the glb writer to write back unchanged. The writer (`export/glb.rs`) writes an untouched vertex with the values the file stored rather than undoing the world bake and the V flip, neither of which is exact in floating point; so a glb through a stack that changes nothing reproduces itself byte for byte (`optimize/tests/glb_export.rs`), and CAD parts Blender wrote come back with every triangle, attribute, transform and extra as they were. |
 | D30 | **UV unwrapping is our own pipeline; xatlas only packs.** Seams, seam placement, flattening (LSCM, then as-rigid-as-possible) and the tiled layout are ours, in safe Rust, deterministic in `f64`; xatlas (MIT) packs the finished charts through its UV-mesh API. It is compiled single-threaded with `XA_DEBUG=0` and `NDEBUG` in every profile, its four transcendentals redirected to `libm` (patch P1) so its bytes are the same on every OS. P5 makes the packer's 90-degree option a rotation: it was a transpose, which mirrored a chart, and a mirrored chart flips its tangent space and paints backwards. P2 (an orthogonal projection kept only when all but exact) and P4 (OpenNL's row comparator, which never returned a negative value, so MSVC's `qsort` left rows unsorted and Windows wrote different UVs) sit on xatlas's own charting and LSCM, which the Unwrap no longer calls; P3, which let that charting grow whole islands, is withdrawn. xatlas's segmentation was the slow part and the poor one: 324 s on a 614,000-triangle scan, and 148 charts on the Suzanne test model, 95 of them slivers; merged back within a stretch limit from our own atoms, Suzanne was 28 islands at the default settings with seams wherever the merging stopped, and 14-16 triangles stretched across the atlas by a seam inside a quad; with seams placed top-down (cheapest where they show least, branches only from cone-like points, a split only where branching stalls, no seam inside a polygon) it is 14 at the default limit of 1.2, none of them crossing. On scans with doubled faces and saddles everywhere it splits more than the merge did (the Triceratops fossil 445 islands to about 900); see GOTCHAS. On a kit of CAD parts (`common::cad_kit`, kept outside this repository; those tests are ignored by default), against Blender's minimum-stretch baseline, cut into CAD regions (`cad_islands("_CAD_REGION")`: faces joined across straight tangent edges, decided by the CAD exporter on the exact surfaces): stretch p95 1.000 on every mechanical part's levels and 1.18-1.31 on a doubly curved shell (Blender 1.26-1.33; xatlas's own islands were 1.16-1.25), density spread narrower everywhere, and on a filleted part 41 islands where one per CAD face gave 56; `optimize/tests/unwrap.rs` holds it. |
-| D31 | **`review3d-cli render` runs a separate render engine** (`crates/snapshot`, shipped as `review3d-render`; `review-snapshot` in a development build) found beside the CLI, passing its arguments through. Linking the renderer into the CLI would make every command load the GPU stack - on Linux, the Vulkan loader - so `optimize` on a headless build machine would need a library it never uses. The engine's messages are its own, in English, as the developer tool's always were; moving them into the CLI's catalog is the price of making it the CLI's own process, not yet paid. |
+| D31 | **`review3d-cli render` runs a separate render engine** (`crates/snapshot`, which builds `review3d-render`) found beside the CLI - beside the binary itself, since the Mac app and the Linux install put a link to it on the PATH and macOS gives `current_exe()` as the link - passing its arguments through. Linking the renderer into the CLI would make every command load the GPU stack - on Linux, the Vulkan loader - so `optimize` on a headless build machine would need a library it never uses. The engine's messages are its own, in English, as the developer tool's always were; moving them into the CLI's catalog is the price of making it the CLI's own process, not yet paid. |
 | D32 | **On Linux, `cargo xtask register` installs a checkout's release build for the current user**, and `cargo xtask unregister` removes it; Windows and macOS keep Setup and the .dmg. It needs no root, and everything goes under `~/.local`. The folder the tarball holds (D26), laid out by `scripts/build-linux.sh --stage` so an install and the tarball cannot differ, goes to `~/.local/lib/3d-review`. It replaces the previous install by a rename, so a running viewer keeps its files. `3d-review` and `review3d-cli` are symlinks to it from `~/.local/bin`, rather than copies, because the viewer finds the manual's pictures beside its executable and the CLI finds its engine beside its own (D31), and `current_exe()` resolves the link. Under `$XDG_DATA_HOME` it adds `3d-review.desktop` (named after the window's Wayland app id, so the desktop matches the window to the entry), hicolor icons scaled from the logo, and the FBX file type: shared-mime-info has none, so the install declares `application/vnd.fbx`, the name F3D uses, so that the two share one type rather than competing over `*.fbx`. glb and glTF are shared-mime-info's `model/gltf-binary` and `model/gltf+json`. All three are made the default through `xdg-mime`, and register checks that each one took. `unregister` removes only what register wrote: a PATH link only if it points into the install, the folder only if it holds both binaries, and the entry's id from every `mimeapps.list`, so each type falls back to the desktop's next choice. The settings and logs (D26) stay. The tool is an xtask rather than a script because it scales the icons and edits `mimeapps.list`. |
+| D33 | **What a release ships is one list**, `programs` in `product.json`: the cargo package, the program's name and, for one that ships on a single system, `on`. The packaging scripts of all three systems, `scripts/dev-app.sh` and the Windows installer build, check, sign and pack from it (`scripts/programs.sh` reads it for the shell scripts). Each program is built in a cargo run of its own: built in one, they share every feature any of them turns on, and the console tool would link the interface library only the viewer needs. `xtask/tests/shipped_programs.rs` fails on a program the workspace builds that is neither listed nor named there as one that never ships. Every script used to keep its own list, and the macOS app went out without the render engine (D31). |
 
 The structural rules the decisions add up to:
 

@@ -14,7 +14,7 @@
 //! trait spread across four crates.
 
 use review_localization::{Key, tr};
-use review_optimize::{ExportNote, OpKind, OptError, OptWarning, RebindReport, StackRepairs};
+use review_optimize::{ExportNote, Lost, OpKind, OptError, OptWarning, RebindReport, StackRepairs};
 
 use crate::keys::labels_opt as k;
 
@@ -77,6 +77,7 @@ pub fn explain_opt_error(error: &OptError) -> String {
             supported: f64::from(*supported),
         }
         .text(),
+        OptError::GlbTooLarge { .. } => tr(k::GLB_TOO_LARGE).into_owned(),
         // `ExportIncomplete` is deliberately absent: the viewer gives it a report
         // of its own that names every file the run did replace, and a one-line
         // summary here would say less.
@@ -103,6 +104,7 @@ pub fn explain_opt_warning(warning: &OptWarning) -> String {
         }
         .text(),
         OptWarning::BakeBeforeSimplify => tr(k::WARNING_BAKE_BEFORE_SIMPLIFY).into_owned(),
+        OptWarning::WearBeforeSimplify => tr(k::WARNING_WEAR_BEFORE_SIMPLIFY).into_owned(),
         OptWarning::QuadsLostToSimplify => tr(k::WARNING_QUADS_LOST).into_owned(),
         OptWarning::ShrinkwrapBelowShapeChange => {
             tr(k::WARNING_SHRINKWRAP_BELOW_SHAPE_CHANGE).into_owned()
@@ -183,6 +185,11 @@ pub fn explain_opt_warning(warning: &OptWarning) -> String {
             resolution: f64::from(*resolution),
         }
         .text(),
+        OptWarning::ShrinkwrapHeavyScene { objects, millions } => k::WarningShrinkwrapHeavyScene {
+            millions: f64::from(*millions),
+            objects: count(*objects),
+        }
+        .text(),
         OptWarning::RemeshKeptDeforming { object } => {
             k::warning_remesh_kept_deforming(object.clone())
         }
@@ -233,13 +240,28 @@ pub fn explain_export_note(note: &ExportNote) -> String {
     let count = |value: usize| value as f64;
     match note {
         ExportNote::CaptureNotLoaded => tr(k::NOTE_CAPTURE_NOT_LOADED).into_owned(),
-        ExportNote::GltfIntoFbx => tr(k::NOTE_GLTF_INTO_FBX).into_owned(),
-        ExportNote::FbxIntoGlb => tr(k::NOTE_FBX_INTO_GLB).into_owned(),
+        ExportNote::GltfIntoFbx { lost } => k::note_gltf_into_fbx(lost_list(lost)),
+        ExportNote::CustomAttributesLeftOut { names } => k::NoteCustomAttributesLeftOut {
+            count: count(names.len()),
+            names: names.join(", "),
+        }
+        .text(),
+        ExportNote::FbxIntoGlb { lost } => k::note_fbx_into_glb(lost_list(lost)),
+        ExportNote::NotWritten { lost } => k::note_not_written(lost_list(lost)),
+        ExportNote::ExtensionsLeftOut { names } => k::NoteExtensionsLeftOut {
+            count: count(names.len()),
+            names: names.join(", "),
+        }
+        .text(),
+        ExportNote::PlainNodes { lost } => k::note_plain_nodes(lost_list(lost)),
+        ExportNote::GlbTriangles => tr(k::NOTE_GLB_TRIANGLES).into_owned(),
         ExportNote::GlbNoDeform => tr(k::NOTE_GLB_NO_DEFORM).into_owned(),
         ExportNote::GlbExtraColorSets => tr(k::NOTE_GLB_EXTRA_COLOR_SETS).into_owned(),
         ExportNote::GlbAxesMirrored => tr(k::NOTE_GLB_AXES_MIRRORED).into_owned(),
         ExportNote::DeformNotWrittenFlat => tr(k::NOTE_DEFORM_NOT_WRITTEN_FLAT).into_owned(),
         ExportNote::AnimationNotWrittenFlat => tr(k::NOTE_ANIMATION_NOT_WRITTEN_FLAT).into_owned(),
+        ExportNote::FlatNodesLeftOut { count: nodes } => k::note_flat_nodes_left_out(count(*nodes)),
+        ExportNote::HiddenPartsShown { count: parts } => k::note_hidden_parts_shown(count(*parts)),
         ExportNote::OrphanedAnimationLayers { count: layers } => {
             k::note_orphaned_animation_layers(count(*layers))
         }
@@ -264,10 +286,40 @@ pub fn explain_export_note(note: &ExportNote) -> String {
             k::note_nested_layered_textures(count(*textures))
         }
         ExportNote::ParentChainLooped => tr(k::NOTE_PARENT_CHAIN_LOOPED).into_owned(),
-        ExportNote::NonInvertibleTransform { node } => {
-            k::note_non_invertible_transform(node.clone())
+        ExportNote::Squashed { node, count: parts } => k::NoteSquashed {
+            count: count(*parts),
+            node: node.clone(),
         }
+        .text(),
     }
+}
+
+/// The things an export left behind, as a list in a sentence.
+fn lost_list(lost: &[Lost]) -> String {
+    let phrase = |lost: &Lost| {
+        tr(match lost {
+            Lost::Textures => k::LOST_TEXTURES,
+            Lost::MaterialSettings => k::LOST_MATERIAL_SETTINGS,
+            Lost::CustomProperties => k::LOST_CUSTOM_PROPERTIES,
+            Lost::FileInfo => k::LOST_FILE_INFO,
+            Lost::Pivots => k::LOST_PIVOTS,
+            Lost::Smoothing => k::LOST_SMOOTHING,
+            Lost::Creases => k::LOST_CREASES,
+            Lost::Holes => k::LOST_HOLES,
+            Lost::PolygonGroups => k::LOST_POLYGON_GROUPS,
+            Lost::HiddenEdges => k::LOST_HIDDEN_EDGES,
+            Lost::UvSetNames => k::LOST_UV_SET_NAMES,
+            Lost::DisplayLayers => k::LOST_DISPLAY_LAYERS,
+            Lost::SelectionSets => k::LOST_SELECTION_SETS,
+            Lost::SmoothPreview => k::LOST_SMOOTH_PREVIEW,
+            Lost::LoosePoints => k::LOST_LOOSE_POINTS,
+            Lost::Lights => k::LOST_LIGHTS,
+            Lost::Cameras => k::LOST_CAMERAS,
+            Lost::LodGroups => k::LOST_LOD_GROUPS,
+            Lost::SpecialObjects => k::LOST_SPECIAL_OBJECTS,
+        })
+    };
+    lost.iter().map(phrase).collect::<Vec<_>>().join(", ")
 }
 
 /// What to tell the user about a loaded preset's per-object overrides, one line
@@ -354,6 +406,9 @@ mod tests {
         };
         assert_ne!(explain_opt_error(&versioned), versioned.to_string());
 
+        let too_large = OptError::GlbTooLarge { bytes: 1 << 33 };
+        assert_ne!(explain_opt_error(&too_large), too_large.to_string());
+
         let diagnostic = OptError::IndexCount(7);
         assert_eq!(explain_opt_error(&diagnostic), diagnostic.to_string());
     }
@@ -379,6 +434,14 @@ mod tests {
         assert!(
             quads.contains("only 40 of 'Barrel' came back as quads (100 faces)"),
             "{quads}"
+        );
+        let heavy = explain_opt_warning(&OptWarning::ShrinkwrapHeavyScene {
+            objects: 94,
+            millions: 9,
+        });
+        assert!(
+            heavy.contains("about 9 million triangles from these 94 objects"),
+            "{heavy}"
         );
         let failed = explain_opt_warning(&OptWarning::RemeshFailed {
             object: "Barrel".to_owned(),

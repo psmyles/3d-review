@@ -13,6 +13,8 @@ use serde_json::{Value, json};
 use crate::AuditError;
 use crate::finding::{AuditReport, Axis, ElementSet, Offender, RuleResult};
 use crate::profile::AuditProfile;
+use crate::roles::collision_nodes;
+use crate::rule::{ElementKind, RuleId};
 use review_model::ModelData;
 use review_model::extras::SourceExtras;
 
@@ -56,6 +58,7 @@ pub fn to_value(
     profile: &AuditProfile,
     source: &ReportSource,
 ) -> Result<Value, AuditError> {
+    let parts = PartNumbering::new(model, extras);
     Ok(json!({
         "schema": REPORT_SCHEMA,
         "version": REPORT_VERSION,
@@ -66,7 +69,9 @@ pub fn to_value(
             "unit_meters": figure(model.stats.source_unit_meters),
             // Spelled as the profile's `scene.up_axis` target is (`positive_y`),
             // so one document never names an axis two ways.
-            "up_axis": extras.and_then(|extras| Axis::from_coordinate(extras.scene.axes[1])),
+            "up_axis": extras
+                .and_then(|extras| Axis::from_coordinate(extras.scene.axes[1]))
+                .or_else(|| model.stats.source_axes.map(|axes| Axis::from_model(axes.up))),
             "counts": {
                 "polygons": model.stats.polygon_count,
                 "triangles": model.stats.triangle_count,
@@ -76,6 +81,12 @@ pub fn to_value(
                 "uv_sets": model.stats.uv_set_count,
                 "bones": model.stats.bone_count,
             },
+            // The parts the checks on UVs, shading and budgets left out.
+            "collision_meshes": collision_nodes(model, profile)
+                .into_iter()
+                .zip(&model.nodes)
+                .filter_map(|(collision, node)| collision.then_some(&node.name))
+                .collect::<Vec<_>>(),
         },
         "profile": {
             "digest": format!("{:016x}", report.profile_digest),
@@ -94,7 +105,7 @@ pub fn to_value(
         "results": report
             .results
             .iter()
-            .map(|result| result_value(result, model, extras))
+            .map(|result| result_value(result, &parts))
             .collect::<Result<Vec<_>, _>>()?,
     }))
 }
@@ -113,11 +124,53 @@ fn serialized(value: &impl Serialize) -> Result<Value, AuditError> {
     serde_json::to_value(value).map_err(|error| AuditError::Report(error.to_string()))
 }
 
-fn result_value(
-    result: &RuleResult,
-    model: &ModelData,
-    extras: Option<&SourceExtras>,
-) -> Result<Value, AuditError> {
+/// How the modelling program numbers polygons and vertices: from the start in
+/// every part, where the model numbers the whole file's through.
+struct PartNumbering<'a> {
+    model: &'a ModelData,
+    extras: Option<&'a SourceExtras>,
+    /// Per node of a glTF file, its first vertex. A capture says it otherwise.
+    gltf_first: Vec<u32>,
+}
+
+impl<'a> PartNumbering<'a> {
+    fn new(model: &'a ModelData, extras: Option<&'a SourceExtras>) -> Self {
+        let gltf_first = if model.gltf.is_some() {
+            model
+                .nodes
+                .iter()
+                .scan(0u32, |next, node| {
+                    let first = *next;
+                    *next = first.saturating_add(node.source_vertex_count as u32);
+                    Some(first)
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        Self {
+            model,
+            extras,
+            gltf_first,
+        }
+    }
+
+    /// The first polygon and the first vertex of the part on `node`.
+    fn first(&self, node: Option<usize>) -> (u32, u32) {
+        let Some(node) = node else {
+            return (0, 0);
+        };
+        match self
+            .extras
+            .and_then(|extras| extras.mesh_of_node(node as u32))
+        {
+            Some(mesh) => (mesh.face_first, mesh.logical_first),
+            None => (0, self.gltf_first.get(node).copied().unwrap_or(0)),
+        }
+    }
+}
+
+fn result_value(result: &RuleResult, parts: &PartNumbering<'_>) -> Result<Value, AuditError> {
     Ok(json!({
         "rule": result.rule.as_str(),
         "category": result.rule.category(),
@@ -129,28 +182,25 @@ fn result_value(
         "offenders": result
             .offenders
             .iter()
-            .map(|offender| offender_value(offender, model, extras))
+            .map(|offender| offender_value(result.rule, offender, parts))
             .collect::<Result<Vec<_>, _>>()?,
     }))
 }
 
 fn offender_value(
+    rule: RuleId,
     offender: &Offender,
-    model: &ModelData,
-    extras: Option<&SourceExtras>,
+    parts: &PartNumbering<'_>,
 ) -> Result<Value, AuditError> {
+    let model = parts.model;
     let node = offender.node.map(|node| node as usize);
-    let mesh = node.and_then(|node| extras.and_then(|extras| extras.mesh_of_node(node as u32)));
-    // Per-mesh numbering, as the DCC counts: the part's own polygon and
-    // control-point indices.
-    let face_first = mesh.map_or(0, |mesh| mesh.face_first);
-    let logical_first = mesh.map_or(0, |mesh| mesh.logical_first);
+    let (face_first, vertex_first) = parts.first(node);
+    let in_part = |vertex: u32| vertex.saturating_sub(vertex_first);
     let control_point = |corner: u32| {
         model
             .corner_to_logical
             .get(corner as usize)
-            .map(|&logical| logical.saturating_sub(logical_first))
-            .unwrap_or(corner)
+            .map_or(corner, |&vertex| in_part(vertex))
     };
     let elements = match &offender.elements {
         ElementSet::None => Value::Null,
@@ -187,7 +237,11 @@ fn offender_value(
             "points": points
                 .iter()
                 .take(REPORT_ELEMENT_CAP)
-                .map(|(position, id)| json!({ "position": position, "id": id }))
+                .map(|&(position, id)| {
+                    // A pivot's or a bone's is its node.
+                    let vertex = rule.element() == ElementKind::Vertex;
+                    json!({ "position": position, "id": if vertex { in_part(id) } else { id } })
+                })
                 .collect::<Vec<_>>(),
         }),
     };

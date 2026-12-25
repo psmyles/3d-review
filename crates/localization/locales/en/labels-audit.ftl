@@ -1,9 +1,8 @@
 ### The audit's typed values, as every surface that prints them names them: the
 ### viewer's Aud workspace and `review3d-cli audit` alike (`crates/labels`).
 ###
-### Every check has four messages - its name, what it checks, why it matters
-### (worded per target engine through `$engine`: unity, unreal or generic), and a
-### hint for fixing it in the modelling program.
+### A check's own texts - its name, what it looks for, why it matters and how to fix
+### it - are not here: they are in `rules-catalog.toml`, with the rest of the rule.
 
 ## Profile names
 
@@ -17,7 +16,9 @@ labels-audit-severity-info = Info
 labels-audit-skip-disabled = Switched off in this profile.
 labels-audit-skip-no-properties = Needs the file's source properties, which could not be read.
 labels-audit-skip-no-skin = The model has no skin.
+labels-audit-skip-skin-not-read = The model has a skin, but skins in glTF files are not read.
 labels-audit-skip-no-uv-set = The model does not have the UV set this check reads.
+labels-audit-skip-fixed-by-format = Always right in a glTF file: the format itself sets it to meters and Y up.
 labels-audit-skip-invalid-pattern = One of this check's name patterns is not valid.
 labels-audit-skip-empty = There is nothing in the model to check.
 labels-audit-skip-cancelled = The check was interrupted.
@@ -140,7 +141,13 @@ labels-audit-figure-patterns = The profile allows names matching { $patterns }.
 ## The copied summary
 
 labels-audit-text-heading = Audit of { $file } against the { $profile } profile
-labels-audit-text-counts = { $errors } errors, { $warnings } warnings, { $info } info, { $passed } passed
+labels-audit-text-counts = { $errors ->
+        [one] { $errors } error
+       *[other] { $errors } errors
+    }, { $warnings ->
+        [one] { $warnings } warning
+       *[other] { $warnings } warnings
+    }, { $info } info, { $passed } passed
 labels-audit-text-finding = { $severity }: { $rule } ({ $count })
 labels-audit-text-none = No findings.
 

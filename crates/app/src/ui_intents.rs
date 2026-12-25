@@ -202,6 +202,12 @@ impl App {
             MenuCommand::ToggleReloadChangedFiles => MenuIntent::ToggleReloadChangedFiles,
             MenuCommand::ToggleTracyProfiler => MenuIntent::ToggleTracyProfiler,
             MenuCommand::CheckForUpdates => MenuIntent::CheckForUpdates,
+            MenuCommand::Workspace(number) => {
+                if let Some(mode) = review_ui::WorkspaceMode::numbered(number) {
+                    self.ui.mode = mode;
+                }
+                return self.request_redraw();
+            }
             MenuCommand::About => {
                 self.ui.about.open = true;
                 return self.request_redraw();
@@ -240,6 +246,7 @@ impl App {
                 remember_settings: self.ui.remember_settings,
                 reload_changed_files: self.ui.reload_changed_files,
                 tracy_profiler: self.ui.tracy_profiler,
+                workspace: self.ui.mode.number(),
                 recent_files: &self.ui.recent_files,
             });
         }

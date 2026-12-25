@@ -210,6 +210,15 @@ impl Renderer {
         changed
     }
 
+    /// The bound textures the graphics device has refused since this was last asked,
+    /// each once: the materials using them are drawn without them. Read after a
+    /// frame, which is what uploads them.
+    pub fn take_refused_textures(&mut self) -> Vec<PathBuf> {
+        self.scene
+            .as_mut()
+            .map_or_else(Vec::new, |scene| scene.take_refused_textures())
+    }
+
     /// Every distinct source path currently bound to a material slot (for the disk
     /// watcher to register / reconcile).
     pub fn texture_paths(&self) -> Vec<PathBuf> {

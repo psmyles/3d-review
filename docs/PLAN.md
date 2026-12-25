@@ -1,24 +1,19 @@
 # 3D Review - Work Plan
 
-**Status, 10 November 2026:** the Windows half is done (4 November), and Asset Check is done across
-its repositories.
-- **The fire-decode plan was re-checked against this repo on 10 November.** It now settles step 4's
-  details: `texture()` takes no GPU limit and returns float textures as float. B.3 below lists them.
-- **A (AC13) is done:** `note`, `--results`, `--rules`, `--staged`, `--files-from`, the `rules`
-  commands, `docs/cli.md`, and the tests in `crates/cli/tests/cli.rs`. Its gate is met on Windows
-  (below).
-- **B.1 is done**, and so are the **Windows** items: the step 0 baselines, the static CRT (FD20,
-  recorded as D25), and the upgrade check, which includes a real upgrade over an installed 0.8.0.
-- **Still to do:** section 0 and B.2 on the Mac. **B.3 and B.4 (fire-decode steps 4 and 7) are
-  done on the Mac and on Windows** (10 and 11 November 2026) on the `fire-decode` branch, which
-  now takes fire-decode's `v0.1.1`, the release that sets every decoder's version, and merges
-  into `main` from there. Their Windows halves are under "Needs Windows"; a few hands-on checks
-  remain.
-- **A2, the rules catalog, is done** (5 November): below. It depends on asset-rules `v0.2.1`.
+**Status, 25 December 2026:** both designs below are built and released: Asset Check in 0.9.0, the
+fire-decode migration in 0.9.2. This file is kept for its decisions and measurements. What was
+never recorded here as done is hands-on:
+- section 0's checks of the console tool on a Mac: the Install Command Line Tool link, and a check
+  started by `git commit`;
+- B.2's macOS baselines;
+- on Windows, HEIC and AVIF textures in the viewer's own window and in Explorer's thumbnail and
+  preview pane (the first item under "Needs Windows").
 
-The console tool was renamed from `review-cli` to `3d-review-cli` just before this work, and to
-**`review3d-cli`** on 6 November, before 0.9.0 shipped: PowerShell reads a command that starts
-`3d` as the number 3 (`docs/GOTCHAS.md`).
+Names have moved on since it was written. The console tool was renamed from `review-cli` to
+`3d-review-cli` just before this work, and to **`review3d-cli`** on 6 November, before 0.9.0
+shipped: PowerShell reads a command that starts `3d` as the number 3 (`docs/GOTCHAS.md`). Its
+`audit` command, as this file has it, has been `check` since 0.11.0; `docs/cli.md` describes it as
+it is now.
 
 ## Context
 

@@ -20,9 +20,11 @@
 //! Everything here is plain data with no GPU types, so the decision is unit-testable
 //! and the one place it is made.
 
-use crate::{GtaoSettings, OrbitCamera, SceneFrame};
+use crate::{GtaoSettings, OrbitCamera, SceneDebugOptions, SceneFrame, SceneLook};
 
+use super::gpu_types::{buffer_view_value, skin_weight_value, vertex_color_value};
 use super::slot::SlotId;
+use super::uniforms::gtao_view_radius;
 
 /// How many frames are averaged before the result is called converged.
 ///
@@ -63,8 +65,7 @@ pub(super) fn temporal_pattern(index: u32) -> (f32, f32) {
 /// frames already averaged describe a different image and have to be thrown away.
 ///
 /// Compared by value every frame, so it is deliberately all `Copy` scalars — no
-/// slice, no `Vec`, nothing that would allocate or walk. The hidden-mesh set reaches
-/// it as [`super::slot::ModelSlot::visibility_generation`] for exactly that reason.
+/// slice, no `Vec`, nothing that would allocate or walk.
 ///
 /// What is *not* in here matters as much as what is. The selection highlight's colour
 /// and opacity never touch the G-buffer, so including them would restart the average
@@ -76,38 +77,132 @@ pub(super) struct AoKey {
     /// position, orientation, zoom, and the perspective/orthographic switch.
     view: [[f32; 4]; 4],
     proj: [[f32; 4]; 4],
+    /// How far the search reaches, which follows from the distance to the camera's
+    /// pivot and the model's size as well as from the settings.
+    radius: f32,
     gtao: GtaoSettings,
     model_revision: u64,
-    /// The evaluated pose. While a clip plays this moves every frame, which keeps
-    /// the average at a single sample — correct, since each frame is a different
-    /// pose and blending them would smear.
-    pose_revision: u64,
-    visibility_generation: u64,
-    slot: SlotId,
-    size: (u32, u32),
+    /// The evaluated pose, or `None` for the buffers as they are. While a clip plays
+    /// this moves every frame, which keeps the average at a single sample — correct,
+    /// since each frame is a different pose and blending them would smear.
+    pose: Option<u64>,
+    /// The UV set the mesh was built with, which an opacity map is looked up by.
+    uv_channel: u32,
+    render_backfaces: bool,
+    /// What `surface_cut_out` in `review.glsl` reads of the view being shown: whether
+    /// it cuts at all, and whether by the material's coverage or the vertices'.
+    cut_by: [f32; 3],
+    drawn: AoDrawn,
+}
+
+/// What the renderer's own state adds to the frame for the occlusion passes.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct AoDrawn {
+    pub(super) slot: SlotId,
+    /// Stands for the hidden meshes ([`super::slot::ModelSlot::visibility_generation`]).
+    pub(super) visibility_generation: u64,
+    /// Stands for the materials ([`crate::material::MaterialTable::cutout_revision`]).
+    pub(super) cutout_revision: u64,
+    /// The occlusion targets, in pixels.
+    pub(super) size: (u32, u32),
 }
 
 impl AoKey {
-    /// Read the key out of the frame's own inputs, so there is no second list of
-    /// what matters to keep in step with [`SceneFrame`].
-    pub(super) fn new(
-        camera: OrbitCamera,
-        scene: &SceneFrame<'_>,
-        visibility_generation: u64,
-        slot: SlotId,
-        size: (u32, u32),
-    ) -> Self {
+    /// Read the key out of the frame's own inputs.
+    ///
+    /// Every one of them is answered for by name, so a new setting does not compile
+    /// until it is decided here whether the occlusion depends on it. The rest (`_`)
+    /// shade the surface, are drawn over it, or belong to the composite.
+    pub(super) fn new(camera: OrbitCamera, scene: &SceneFrame<'_>, drawn: AoDrawn) -> Self {
+        let SceneFrame {
+            // `model_revision` says which it is.
+            model: _,
+            model_revision,
+            look,
+            // An isolated part keeps the shadows the others cast on it.
+            selection: _,
+            // `AoDrawn::visibility_generation`.
+            hidden_meshes: _,
+            wire_meshes: _,
+            selected_bones: _,
+            selected_nodes: _,
+            hover: _,
+            hover_bone: _,
+            pose,
+            pose_revision,
+            scene_bounds: _,
+            pixels_per_point: _,
+            audit: _,
+            trajectories: _,
+        } = *scene;
+        let SceneLook {
+            debug,
+            projection,
+            environment: _,
+            gtao,
+            tonemap: _,
+            anti_aliasing: _,
+            background: _,
+            transparent_background: _,
+            palette: _,
+        } = look;
+        let SceneDebugOptions {
+            shading_mode: _,
+            wireframe_overlay: _,
+            // These three through `cut_by`.
+            active_material: _,
+            buffer_view: _,
+            vertex_color_mode: _,
+            // `AoDrawn::cutout_revision`.
+            material_mode: _,
+            uv_checker_texture: _,
+            indexed_color: _,
+            uv_checker_tiling: _,
+            uv_channel,
+            show_grid: _,
+            show_bounding_box: _,
+            show_pivot: _,
+            show_skeleton: _,
+            skeleton_joint_scale: _,
+            skeleton_color: _,
+            hover_color: _,
+            skeleton_hover_color: _,
+            skeleton_selected_color: _,
+            face_normals: _,
+            vertex_normals: _,
+            face_normal_length: _,
+            vertex_normal_length: _,
+            face_normal_color: _,
+            vertex_normal_color: _,
+            uv_seams: _,
+            uv_seam_color: _,
+            uv_seam_channel: _,
+            wireframe_color: _,
+            wireframe_width: _,
+            wire_mesh_color: _,
+            bounding_box_color: _,
+            bounding_box_scope: _,
+            render_backfaces,
+            // Also through `cut_by`.
+            heat_map: _,
+            // The passes do not run under it ([`super::gpu::SceneGpu::gtao_active`]).
+            overdraw: _,
+        } = *debug;
         Self {
-            view: camera.view_matrix_for(scene.projection).to_cols_array_2d(),
-            proj: camera
-                .projection_matrix(scene.projection)
-                .to_cols_array_2d(),
-            gtao: scene.gtao,
-            model_revision: scene.model_revision,
-            pose_revision: scene.pose_revision,
-            visibility_generation,
-            slot,
-            size,
+            view: camera.view_matrix_for(*projection).to_cols_array_2d(),
+            proj: camera.projection_matrix(*projection).to_cols_array_2d(),
+            radius: gtao_view_radius(camera, *gtao),
+            gtao: *gtao,
+            model_revision,
+            pose: pose.map(|_| pose_revision),
+            uv_channel,
+            render_backfaces,
+            cut_by: [
+                vertex_color_value(*debug),
+                buffer_view_value(*debug),
+                skin_weight_value(*debug),
+            ],
+            drawn,
         }
     }
 }
@@ -210,30 +305,99 @@ impl AoAccumState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::GtaoQuality;
+    use crate::{ActiveMaterial, CameraProjection, ModelData, TonemapOperator, VertexColorMode};
+    use review_model::DeformPose;
+
+    const DRAWN: AoDrawn = AoDrawn {
+        slot: SlotId::Source,
+        visibility_generation: 0,
+        cutout_revision: 0,
+        size: (800, 600),
+    };
+
+    fn key_of(look: &SceneLook) -> AoKey {
+        let model = ModelData::default();
+        AoKey::new(
+            OrbitCamera::default(),
+            &SceneFrame::new(&model, 1, look),
+            DRAWN,
+        )
+    }
 
     /// A key that differs from another only in the AO radius, which stands in for
-    /// "the user changed something" without needing a whole `SceneFrame`.
+    /// "the user changed something".
     fn key(radius: f32) -> Option<AoKey> {
-        let camera = OrbitCamera::default();
-        Some(AoKey {
-            view: camera.view_matrix().to_cols_array_2d(),
-            proj: camera
-                .projection_matrix(crate::CameraProjection::Perspective)
-                .to_cols_array_2d(),
-            gtao: GtaoSettings {
-                enabled: true,
-                radius,
-                intensity: 1.0,
-                thickness: 0.25,
-                quality: GtaoQuality::Medium,
-            },
-            model_revision: 1,
-            pose_revision: 0,
-            visibility_generation: 0,
-            slot: SlotId::Source,
-            size: (800, 600),
-        })
+        let mut look = SceneLook::default();
+        look.gtao.radius = radius;
+        Some(key_of(&look))
+    }
+
+    /// What changes the surface the occlusion is worked out from starts the average
+    /// over; what shades it or is drawn over it does not, since the picture would only
+    /// turn noisy for nothing.
+    #[test]
+    fn the_average_starts_over_for_the_surface_and_not_for_its_shading() {
+        let starts_over = |edit: fn(&mut SceneLook)| {
+            let mut look = SceneLook::default();
+            edit(&mut look);
+            key_of(&look) != key_of(&SceneLook::default())
+        };
+        let flipped = |look: &mut SceneLook| look.debug.render_backfaces ^= true;
+        assert!(starts_over(flipped), "faces seen from behind occlude too");
+        assert!(
+            starts_over(|look| look.debug.uv_channel = 1),
+            "another UV set puts an opacity map elsewhere"
+        );
+        assert!(
+            starts_over(|look| {
+                look.debug.active_material = ActiveMaterial::VertexColors;
+                look.debug.vertex_color_mode = VertexColorMode::RgbAlpha;
+            }),
+            "the vertices' alpha cuts instead of the material's"
+        );
+        assert!(starts_over(|look| {
+            look.projection = CameraProjection::Orthographic;
+        }));
+
+        assert!(!starts_over(|look| look.debug.wireframe_overlay ^= true));
+        assert!(!starts_over(|look| look.debug.show_grid ^= true));
+        assert!(!starts_over(|look| {
+            look.debug.active_material = ActiveMaterial::UvChecker;
+        }));
+        assert!(!starts_over(|look| look.environment.intensity += 1.0));
+        assert!(!starts_over(|look| {
+            look.tonemap.operator = TonemapOperator::Linear;
+        }));
+    }
+
+    /// The Opt workspace draws the model unposed with the pose's own revision still
+    /// standing, so the two are told apart by there being a pose at all.
+    #[test]
+    fn a_posed_model_is_not_the_same_surface_as_its_buffers() {
+        let (model, look) = (ModelData::default(), SceneLook::default());
+        let pose = DeformPose::default();
+        let bound = SceneFrame::new(&model, 1, &look);
+        let posed = SceneFrame {
+            pose: Some(&pose),
+            ..bound
+        };
+        let key = |scene: &SceneFrame<'_>| AoKey::new(OrbitCamera::default(), scene, DRAWN);
+        assert!(key(&bound) != key(&posed));
+    }
+
+    /// In a perspective view the matrices do not say how far off the pivot is, and the
+    /// search reaches further the more of the scene is in view.
+    #[test]
+    fn the_reach_of_the_search_is_part_of_the_key() {
+        let (model, look) = (ModelData::default(), SceneLook::default());
+        let scene = SceneFrame::new(&model, 1, &look);
+        let near = OrbitCamera {
+            scene_radius: 0.001,
+            ..OrbitCamera::default()
+        };
+        assert!(
+            AoKey::new(near, &scene, DRAWN) != AoKey::new(OrbitCamera::default(), &scene, DRAWN)
+        );
     }
 
     /// The first frame under a key must not read the history: nothing has written it.

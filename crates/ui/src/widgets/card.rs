@@ -1,6 +1,7 @@
-//! The floating stats cards drawn over the viewport.
+//! What is drawn over the viewport: the floating stats cards, and the line an
+//! empty one has in its middle.
 
-use crate::theme::{color, size};
+use crate::theme::{color, font, size};
 
 /// A floating stats-style overlay card anchored bottom-left above the status
 /// bar: the shared `Area` + framed card (translucent fill, hairline border,
@@ -90,4 +91,33 @@ pub(crate) fn stats_overlay_card_at(
         })
         .response
         .rect
+}
+
+/// One quiet line in the middle of a viewport with nothing in it, saying how to
+/// begin. It is on the stats cards' plate, so it reads over any background and over
+/// the grid. Only painted: a double-click on it is a double-click on the viewport.
+pub(crate) fn viewport_hint(
+    painter: &egui::Painter,
+    viewport: egui::Rect,
+    hint: review_localization::Key,
+) {
+    let pad = egui::vec2(
+        f32::from(size::STATS_PANEL_PAD_X),
+        f32::from(size::STATS_PANEL_PAD_Y),
+    );
+    let mut job = egui::text::LayoutJob::simple(
+        review_localization::tr(hint).into_owned(),
+        egui::FontId::proportional(font::VIEWPORT_EMPTY_HINT),
+        color::TEXT_MUTED,
+        (viewport.width() - 2.0 * (size::STATS_OVERLAY_MARGIN + pad.x)).max(0.0),
+    );
+    job.halign = egui::Align::Center;
+    let galley = painter.layout_job(job);
+    let pos = viewport.center() - egui::vec2(0.0, galley.size().y * 0.5);
+    painter.rect_filled(
+        galley.rect.translate(pos.to_vec2()).expand2(pad),
+        size::STATS_CORNER_RADIUS,
+        color::STATS_OVERLAY_BG,
+    );
+    painter.galley(pos, galley, color::TEXT_MUTED);
 }

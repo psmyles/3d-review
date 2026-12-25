@@ -4,8 +4,32 @@ Every check below can be switched on or off, and given its own severity and
 limits, in the [profile](profiles.md). The starting values depend on the
 profile's engine.
 
+## Collision meshes and LODs
+
+A collision mesh is never drawn, so the checks on UVs, shading, density,
+materials and top-level objects leave it out. A part counts as one when:
+
+- its name matches a **Collision prefixes** pattern of the Orphaned collision
+  check (`UCX_*`, `UBX_*`, `USP_*` and `UCP_*` to start with), or a
+  **Colliders** pattern of the Collider vertex limit check while that is on; or
+- it is named after another part of the file in one of the other usual ways:
+  `Crate_box`, `Crate_sphere`, `Crate_capsule`, `Crate_hull`, `Crate_convex`,
+  `Crate-col`, `Crate-colonly`, `Crate-convcol` or `Crate-convcolonly` beside a
+  part called `Crate`.
+
+An `Ammo_box` in a file with no `Ammo` is therefore checked like any other part.
+The [Colliders](../panels/colliders.md) tool goes by the name alone, so it can
+draw parts as collision meshes that the audit still checks in full.
+
+The levels of a LOD chain (`Crate_LOD0`, `Crate_LOD1` and so on) are one object
+that is drawn one level at a time. The whole file's triangles and draw calls
+count its most detailed level, its levels may share a texture without
+overlapping, and only its last level can need a further LOD.
+
 ## Geometry
 
+- **Broken points**: points whose position is not a number, or is infinite. The
+  whole part is tinted, as such a point is nowhere to be shown.
 - **Degenerate triangles**: triangles with no area. They draw nothing and can
   break normals and baking.
 - **Non-manifold edges**: edges shared by more than two faces.
@@ -64,7 +88,8 @@ profile's engine.
 - **Texel density**: texture pixels per meter, for the texture size the profile
   names, against its target.
 - **Needs a LOD**: the screen size below which a part's triangles get too small,
-  so it should switch to a LOD there.
+  so it should switch to a LOD there. A part with a further LOD in the file is
+  not listed.
 - **Too dense for its size**: a part whose triangles are too small even when it
   fills the screen. A LOD cannot help; the mesh itself needs reducing. While
   this check is off, Needs a LOD lists these parts instead, at a screen size

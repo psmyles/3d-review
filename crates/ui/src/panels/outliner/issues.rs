@@ -18,7 +18,7 @@ use crate::docs::Page;
 use crate::keys;
 use crate::state::UiState;
 use crate::theme::{color, size};
-use crate::widgets::{Tip, list_row, list_row_label, segment_button, tip, wide_button};
+use crate::widgets::{Tip, focus_ring, list_row, list_row_label, segment_button, tip, wide_button};
 
 /// One drawn row of the flattened list.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -533,6 +533,7 @@ fn draw_row(
             color::TEXT_MUTED,
             egui::Stroke::NONE,
         ));
+        focus_ring(ui, &arrow, arrow_rect, size::OUTLINER_ICON_ROUNDING);
     }
     x += size::AUD_GLYPH_COLUMN;
 

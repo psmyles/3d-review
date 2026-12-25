@@ -116,11 +116,11 @@ unsafe extern "C" {
     fn xatlasCreate() -> *mut RawAtlas;
     fn xatlasDestroy(atlas: *mut RawAtlas);
     fn xatlasAddUvMesh(atlas: *mut RawAtlas, decl: *const UvMeshDecl) -> i32;
-    fn xatlasComputeCharts(atlas: *mut RawAtlas, options: *const ChartOptions);
-    fn xatlasPackCharts(atlas: *mut RawAtlas, options: *const PackOptions);
-    fn xatlasUvMeshDeclInit(decl: *mut UvMeshDecl);
-    fn xatlasChartOptionsInit(options: *mut ChartOptions);
-    fn xatlasPackOptionsInit(options: *mut PackOptions);
+    fn xatlasComputeCharts(atlas: *mut RawAtlas, chart_options: *const ChartOptions);
+    fn xatlasPackCharts(atlas: *mut RawAtlas, pack_options: *const PackOptions);
+    fn xatlasUvMeshDeclInit(uv_mesh_decl: *mut UvMeshDecl);
+    fn xatlasChartOptionsInit(chart_options: *mut ChartOptions);
+    fn xatlasPackOptionsInit(pack_options: *mut PackOptions);
 }
 
 impl Default for ChartOptions {

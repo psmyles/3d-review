@@ -50,9 +50,15 @@ panel.
 
 - `X` - in the Opt overlay, swap which model is solid.
 - `F1` - open this manual, at the page for whatever is under the pointer.
+- `Tab` - go to the next button, row or box, and `Shift` + `Tab` to the one
+  before. A white outline shows where you are: `Space` presses it, and `Esc`
+  lets go of it. Every other key keeps its meaning on this page unless you are
+  typing in a box.
 - `Esc` - clear the selection, in the viewport or the Outliner. In UV it also
   takes away the texture behind the layout. In Aud it lets go of the picked
   finding.
+- Primary + `1` to `5` - switch to the 3D, UV, Tex, Opt or Aud
+  [workspace](workspaces.md), in the order of their buttons.
 - Primary + `N` - start over with an empty viewer.
 - Primary + `O` - open a model.
 - Primary + `W` - close the viewer.

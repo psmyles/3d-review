@@ -1,7 +1,8 @@
 //! `#[repr(C)]` mirrors of the geometry and rig structs `ufbx_bridge.h` declares.
 //!
-//! Field for field, in declaration order. Nothing here has behavior: these are
-//! the shapes the bridge writes and [`super::marshal_model`] reads.
+//! Field for field, in declaration order, which `xtask/tests/c_bindings` checks.
+//! Nothing here has behavior: these are the shapes the bridge writes and
+//! [`super::marshal_model`] reads.
 
 use std::ffi::c_void;
 use std::os::raw::c_char;

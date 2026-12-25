@@ -1,13 +1,15 @@
-//! Geometry and topology: degenerate and inverted faces, non-manifold and hard
-//! edges, stray and duplicate vertices, n-gons, missing shading data, budgets.
+//! Geometry and topology: broken points, degenerate and inverted faces,
+//! non-manifold and hard edges, stray and duplicate vertices, n-gons, missing
+//! shading data, budgets.
 
 use std::collections::{HashMap, HashSet};
 
 use glam::Vec3;
-use review_model::topology::{edge_uses_of_faces, group_edge_uses};
+use review_model::ModelData;
+use review_model::topology::{EdgeUse, edge_uses_of_faces, group_edge_uses};
 
-use super::{Outcome, count_param, largest, offenders_from_flags};
-use crate::context::Context;
+use super::{Outcome, count_param, largest, offenders_from_flags, vertex_offenders};
+use crate::context::{Authored, Context};
 use crate::finding::{ElementSet, Measured, Offender, RangeSet, Skip, Threshold};
 use crate::profile::RuleConfig;
 
@@ -61,6 +63,20 @@ fn triangles_of_faces(ctx: &Context<'_>, node: usize, flagged: impl Fn(u32) -> b
     )
 }
 
+/// Points whose position is not a number, or is infinite. Import keeps them,
+/// since which point is broken is what the artist needs to know, and nothing else
+/// here judges a distance or an area that one of them is part of.
+pub(super) fn invalid_positions(ctx: &Context<'_>) -> Outcome {
+    let corners = ctx.source_corner();
+    let offenders = vertex_offenders(ctx, |vertex| {
+        ctx.model
+            .vertices
+            .get(corners[vertex] as usize)
+            .is_some_and(|vertex| !vertex.position.is_finite())
+    });
+    Outcome::judged(offenders, Threshold::None)
+}
+
 pub(super) fn degenerate_triangles(ctx: &Context<'_>) -> Outcome {
     let Some(per_node) = ctx.par_nodes(|node| {
         RangeSet::from_sorted(
@@ -69,6 +85,8 @@ pub(super) fn degenerate_triangles(ctx: &Context<'_>) -> Outcome {
                 .copied()
                 .filter(|&triangle| {
                     review_model::measure::triangle_corners(ctx.model, triangle as usize)
+                        // One with a broken point is that check's to report.
+                        .filter(|corners| corners.iter().all(|corner| corner.is_finite()))
                         .is_some_and(|[a, b, c]| {
                             let longest = (b - a)
                                 .length_squared()
@@ -92,12 +110,20 @@ pub(super) fn degenerate_triangles(ctx: &Context<'_>) -> Outcome {
 }
 
 /// Per node, the edges used by more than two faces, as `wire` corner pairs.
+///
+/// A glTF file cannot say whether faces that meet at one place are joined there
+/// or only touch ([`review_model::topology::logical_ids`]), so an edge its faces
+/// could share out in pairs, one walking it each way, is given the benefit of the
+/// doubt: that is what two closed shells side by side look like, and both sides of
+/// a leaf. A fin leaves a face over.
 pub(super) fn non_manifold_edges(ctx: &Context<'_>) -> Outcome {
     let logical = ctx.logical();
+    let pairs_up =
+        |group: &[EdgeUse]| 2 * group.iter().filter(|edge| edge.forward).count() == group.len();
     let Some(per_node) = ctx.par_nodes(|node| {
         let mut edges = edge_uses_of_faces(ctx.model, logical, &ctx.node_faces()[node]);
         group_edge_uses(&mut edges)
-            .filter(|group| group.len() > 2)
+            .filter(|group| group.len() > 2 && !(ctx.model.gltf.is_some() && pairs_up(group)))
             .map(|group| [group[0].low, group[0].high])
             .collect::<Vec<_>>()
     }) else {
@@ -113,12 +139,16 @@ pub(super) fn non_manifold_edges(ctx: &Context<'_>) -> Outcome {
 }
 
 pub(super) fn isolated_vertices(ctx: &Context<'_>) -> Outcome {
-    let Some(extras) = ctx.extras else {
+    if let Some(gltf) = ctx.model.gltf.as_deref() {
+        return Outcome::judged(
+            unused_gltf_vertices(ctx, &gltf.vertices.positions),
+            Threshold::None,
+        );
+    }
+    let Some(meshes) = ctx.meshes() else {
         return Outcome::skip(Skip::SourcePropertiesUnavailable);
     };
-    let offenders = extras
-        .meshes
-        .iter()
+    let offenders = meshes
         .filter(|mesh| !mesh.unused_vertices.is_empty())
         .map(|mesh| {
             Offender::elements(
@@ -135,25 +165,54 @@ pub(super) fn isolated_vertices(ctx: &Context<'_>) -> Outcome {
     Outcome::judged(offenders, Threshold::None)
 }
 
-/// Distinct logical vertices of one object closer than the tolerance — points
-/// that should have been welded.
+/// The glTF vertices no triangle uses. `positions` are in their node's own space.
+fn unused_gltf_vertices(ctx: &Context<'_>, positions: &[Vec3]) -> Vec<Offender> {
+    let corners = ctx.source_corner();
+    let mut end = 0;
+    ctx.model
+        .nodes
+        .iter()
+        .enumerate()
+        .filter_map(|(index, node)| {
+            // Each node's vertices follow the last one's.
+            let first = end;
+            end += node.source_vertex_count;
+            let unused: Vec<([f32; 3], u32)> = (first..end)
+                .filter(|&vertex| corners.get(vertex) == Some(&u32::MAX))
+                .filter_map(|vertex| {
+                    let world = node.transform.transform_point3(*positions.get(vertex)?);
+                    Some((world.to_array(), vertex as u32))
+                })
+                .collect();
+            (!unused.is_empty())
+                .then(|| Offender::elements(Some(index), ElementSet::Points(unused)))
+        })
+        .collect()
+}
+
+/// Distinct vertices of one object closer than the tolerance — points that should
+/// have been welded.
 pub(super) fn duplicate_vertices(ctx: &Context<'_>, config: &RuleConfig) -> Outcome {
     let tolerance = config.number("tolerance").unwrap_or(0.0).max(0.0) as f32;
     let model = ctx.model;
-    let logical = ctx.logical();
-    let representative = ctx.logical_corner();
+    let source = ctx.source_vertex();
+    let representative = ctx.source_corner();
     let Some(per_node) = ctx.par_nodes(|node| {
-        // The logical vertices this object uses, one representative corner each.
+        // The file's vertices this object uses, one representative corner each.
         let mut seen = HashSet::new();
         let mut points: Vec<(u32, Vec3)> = Vec::new();
         for &triangle in &ctx.node_triangles()[node] {
             for &corner in &model.indices[triangle as usize * 3..triangle as usize * 3 + 3] {
-                let Some(&id) = logical.get(corner as usize) else {
+                let Some(&id) = source.get(corner as usize) else {
                     continue;
                 };
                 if id != u32::MAX && seen.insert(id) {
                     let corner = representative.get(id as usize).copied().unwrap_or(corner);
-                    if let Some(vertex) = model.vertices.get(corner as usize) {
+                    // A broken point is near nothing, and a mesh full of them would
+                    // put them all in one cell to be compared with each other.
+                    if let Some(vertex) = model.vertices.get(corner as usize)
+                        && vertex.position.is_finite()
+                    {
                         points.push((corner, vertex.position));
                     }
                 }
@@ -197,7 +256,7 @@ pub(super) fn duplicate_vertices(ctx: &Context<'_>, config: &RuleConfig) -> Outc
 
 /// Everything about a corner but its position, as bits: what two glTF vertices
 /// must share to be the same vertex.
-fn attribute_key(model: &review_model::ModelData, corner: usize) -> Vec<u32> {
+fn attribute_key(model: &ModelData, corner: usize) -> Vec<u32> {
     let mut key = Vec::new();
     if let Some(vertex) = model.vertices.get(corner) {
         key.extend(vertex.normal.to_array().map(f32::to_bits));
@@ -221,6 +280,8 @@ fn attribute_key(model: &review_model::ModelData, corner: usize) -> Vec<u32> {
 /// grid with cells one tolerance wide (exact matches when the tolerance is 0).
 fn flag_close_points(points: &[(u32, Vec3)], tolerance: f32) -> Vec<u32> {
     let cell = tolerance.max(1.0e-9);
+    // A cell too far out to number is the last one there is, whose points are still
+    // told apart by their distance below.
     let key = |p: Vec3| {
         let q = (p / cell).floor();
         (q.x as i64, q.y as i64, q.z as i64)
@@ -236,7 +297,12 @@ fn flag_close_points(points: &[(u32, Vec3)], tolerance: f32) -> Vec<u32> {
         'search: for dx in -1..=1 {
             for dy in -1..=1 {
                 for dz in -1..=1 {
-                    let Some(bucket) = grid.get(&(x + dx, y + dy, z + dz)) else {
+                    let near = (
+                        x.saturating_add(dx),
+                        y.saturating_add(dy),
+                        z.saturating_add(dz),
+                    );
+                    let Some(bucket) = grid.get(&near) else {
                         continue;
                     };
                     for &other in bucket {
@@ -287,28 +353,49 @@ pub(super) fn ngons(ctx: &Context<'_>) -> Outcome {
     Outcome::judged(offenders, Threshold::Max(Measured::Count(4)))
 }
 
-fn mesh_flag_rule(
-    ctx: &Context<'_>,
-    authored: impl Fn(&review_model::extras::MeshExtras) -> bool,
-) -> Outcome {
-    let Some(extras) = ctx.extras else {
+/// The parts whose file does not have what `has` asks for.
+fn parts_without(ctx: &Context<'_>, has: impl Fn(&Authored<'_>) -> bool) -> Outcome {
+    let Some(parts) = ctx.authored() else {
         return Outcome::skip(Skip::SourcePropertiesUnavailable);
     };
-    let offenders = extras
-        .meshes
+    let offenders = parts
         .iter()
-        .filter(|mesh| !authored(mesh))
-        .map(|mesh| Offender::node(mesh.node as usize, None))
+        .filter(|part| !has(part))
+        .map(|part| Offender::node(part.node, None))
         .collect();
     Outcome::judged(offenders, Threshold::None)
 }
 
 pub(super) fn missing_normals(ctx: &Context<'_>) -> Outcome {
-    mesh_flag_rule(ctx, |mesh| mesh.normals_authored)
+    parts_without(ctx, |part| part.normals)
 }
 
 pub(super) fn missing_tangents(ctx: &Context<'_>) -> Outcome {
-    mesh_flag_rule(ctx, |mesh| mesh.tangents_authored)
+    parts_without(ctx, |part| part.tangents)
+}
+
+/// The way polygon `corners` faces by its winding, by Newell's method, which holds
+/// for any near-planar polygon. `None` for one with no area or a broken point.
+fn facing(model: &ModelData, corners: &[u32]) -> Option<Vec3> {
+    let at = |corner: u32| Some(model.vertices.get(corner as usize)?.position);
+    // Measured from its own first corner: a long way from the scene's origin the
+    // products below would swamp the small differences between them.
+    let origin = at(*corners.first()?)?;
+    let mut winding = Vec3::ZERO;
+    for (index, &corner) in corners.iter().enumerate() {
+        let a = at(corner)? - origin;
+        let b = at(corners[(index + 1) % corners.len()])? - origin;
+        winding += Vec3::new(
+            (a.y - b.y) * (a.z + b.z),
+            (a.z - b.z) * (a.x + b.x),
+            (a.x - b.x) * (a.y + b.y),
+        );
+    }
+    if winding.length_squared() > 1.0e-20 {
+        winding.try_normalize()
+    } else {
+        None
+    }
 }
 
 /// Faces whose winding disagrees with their own normals. Both are in the world,
@@ -322,29 +409,9 @@ pub(super) fn inverted_normals(ctx: &Context<'_>) -> Outcome {
             .copied()
             .filter(|&face| {
                 let corners = face_corners(ctx, face);
-                if corners.len() < 3 {
+                let Some(facing) = facing(model, &corners) else {
                     return false;
-                }
-                // Newell's method: robust for any planar-ish polygon.
-                let mut winding = Vec3::ZERO;
-                for (index, &corner) in corners.iter().enumerate() {
-                    let next = corners[(index + 1) % corners.len()];
-                    let (Some(a), Some(b)) = (
-                        model.vertices.get(corner as usize),
-                        model.vertices.get(next as usize),
-                    ) else {
-                        return false;
-                    };
-                    winding += Vec3::new(
-                        (a.position.y - b.position.y) * (a.position.z + b.position.z),
-                        (a.position.z - b.position.z) * (a.position.x + b.position.x),
-                        (a.position.x - b.position.x) * (a.position.y + b.position.y),
-                    );
-                }
-                if winding.length_squared() <= 1.0e-20 {
-                    return false;
-                }
-                let facing = winding.normalize();
+                };
                 // Inverted means *every* corner normal points against the
                 // winding. A smooth surface's averaged normals routinely lean
                 // across a small face, so one disagreeing corner — or a mean
@@ -391,10 +458,18 @@ pub(super) fn hard_edges(ctx: &Context<'_>, config: &RuleConfig) -> Outcome {
             if group.len() != 2 {
                 continue;
             }
-            interior += 1;
             let (a, b) = (group[0], group[1]);
-            let split = normal(a.low).dot(normal(b.low)) < HARD_EDGE_COS
-                || normal(a.high).dot(normal(b.high)) < HARD_EDGE_COS;
+            let (low, high) = (
+                normal(a.low).dot(normal(b.low)),
+                normal(a.high).dot(normal(b.high)),
+            );
+            // Facing exactly opposite ways, these are the two sides of one sheet, a
+            // leaf or a flag, which meet at its border and nowhere else.
+            if low < -HARD_EDGE_COS && high < -HARD_EDGE_COS {
+                continue;
+            }
+            interior += 1;
+            let split = low < HARD_EDGE_COS || high < HARD_EDGE_COS;
             if split {
                 hard.push([a.low, a.high]);
             }
@@ -431,7 +506,16 @@ pub(super) fn triangle_budget(ctx: &Context<'_>, config: &RuleConfig) -> Outcome
             Offender::node(node, Some(Measured::Count(triangles.len() as u64)))
         })
         .collect();
-    let total = (ctx.model.indices.len() / 3) as u64;
+    // The file's figure is what is drawn at once: one level of each LOD chain, and
+    // no collision mesh.
+    let undrawn: usize = ctx
+        .node_triangles()
+        .iter()
+        .enumerate()
+        .filter(|&(node, _)| !ctx.at_full_detail(node))
+        .map(|(_, triangles)| triangles.len())
+        .sum();
+    let total = (ctx.model.indices.len() / 3 - undrawn) as u64;
     // The headline is a figure beside the bound it broke: the whole file
     // against the file's budget when that is what failed - it is the larger
     // figure, so beside the per-part bound it would read as one part that big -
@@ -466,6 +550,7 @@ pub(super) fn draw_call_budget(ctx: &Context<'_>, config: &RuleConfig) -> Outcom
         .iter()
         .zip(&triangles.material)
         .map(|(&node, &material)| (node, material))
+        .filter(|&(node, _)| ctx.at_full_detail(node as usize))
         .collect();
     let count = draws.len() as u64;
     let offenders = if count > max {

@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::ffi::CString;
 
 use glam::{Mat3, Mat4};
+use review_model::extras::MeshExtras;
 use review_model::{ModelData, SourceExtras};
 
 use crate::process::{LevelCarry, NodePolygons};
@@ -16,6 +17,46 @@ use crate::stack::HierarchyMode;
 use crate::submesh::NO_FACE;
 
 use super::*;
+
+/// One mesh's worth of a processed level: the triangles owned by a single source
+/// node, and the compacted vertex set they reference.
+pub(crate) struct NodeGroup {
+    /// Index into `ModelData::nodes`, or `None` when the model carries no node
+    /// tags (everything then becomes one mesh).
+    pub(crate) source_node: Option<usize>,
+    /// Triangle indices into the level's index buffer.
+    pub(crate) triangles: Vec<usize>,
+}
+
+/// Split a processed level into per-source-node groups, in first-seen order.
+pub(crate) fn group_by_node(model: &ModelData) -> Vec<NodeGroup> {
+    let triangle_count = model.indices.len() / 3;
+    if triangle_count == 0 {
+        return Vec::new();
+    }
+    if model.triangles.node.len() != triangle_count {
+        return vec![NodeGroup {
+            source_node: None,
+            triangles: (0..triangle_count).collect(),
+        }];
+    }
+
+    // In first-appearance order, found through a map: a linear search of the
+    // groups seen so far is triangles x nodes on a scene of many objects.
+    let mut slot_of: HashMap<u32, usize> = HashMap::new();
+    let mut groups: Vec<NodeGroup> = Vec::new();
+    for (triangle, &node) in model.triangles.node.iter().enumerate() {
+        let slot = *slot_of.entry(node).or_insert_with(|| {
+            groups.push(NodeGroup {
+                source_node: Some(node as usize),
+                triangles: Vec::new(),
+            });
+            groups.len() - 1
+        });
+        groups[slot].triangles.push(triangle);
+    }
+    groups
+}
 
 /// Build one mesh's arrays from `group`'s triangles: the vertices they reach,
 /// and the polygon-vertex stream cut into the source faces the level's carry
@@ -45,9 +86,20 @@ pub(crate) fn build_mesh(
         mirrored,
     } = local_frame(hierarchy, source_node, group, extras);
 
-    let channel_count = model.uv_channels.len();
-    let uv_plan = uv_plan(part, source, channel_count);
-    let write_tangents = part.is_some_and(|part| part.tangents_authored);
+    let vertices: Vec<u32> = group
+        .triangles
+        .iter()
+        .flat_map(|&triangle| &model.indices[triangle * 3..triangle * 3 + 3])
+        .copied()
+        .collect();
+    let authored = Authored::new(
+        source,
+        extras,
+        carry,
+        group.source_node,
+        vertices.iter().copied(),
+    );
+    let write_tangents = authored.tangents();
     // Import works in the baked world space and the file in the node's: a
     // mirroring node turns a basis's handedness over between the two, so the
     // world-space sign the viewer holds goes out flipped there.
@@ -89,7 +141,7 @@ pub(crate) fn build_mesh(
     let mut normals: Vec<f64> = Vec::new();
     let mut colors: Vec<f64> = Vec::new();
     let mut tangents: Vec<f64> = Vec::new();
-    let mut uv_sets: Vec<Vec<f64>> = vec![Vec::new(); uv_plan.len()];
+    let mut uv_sets: Vec<Vec<f64>> = vec![Vec::new(); authored.uv_sets(model, &vertices)];
     let mut color_values: Vec<Vec<f64>> = vec![Vec::new(); color_set_count];
     let mut vertex_crease: Vec<f64> = Vec::new();
 
@@ -180,20 +232,9 @@ pub(crate) fn build_mesh(
             ]);
         }
 
-        for (set, &(channel, _)) in uv_sets.iter_mut().zip(&uv_plan) {
-            // A single-set model keeps its one set on the vertex; a multi-set
-            // one in `uv_channels`, matched by position as import laid it out.
-            let uv = if channel_count == 0 {
-                vertex.uv
-            } else {
-                model
-                    .uv_channels
-                    .get(channel)
-                    .and_then(|uvs| uvs.get(global))
-                    .copied()
-                    .unwrap_or_default()
-            };
-            set.extend_from_slice(&[f64::from(uv.x), f64::from(uv.y)]);
+        for (set, values) in uv_sets.iter_mut().enumerate() {
+            let uv = model.uv_for_channel(global, set);
+            values.extend_from_slice(&[f64::from(uv.x), f64::from(uv.y)]);
         }
         slot
     };
@@ -359,28 +400,25 @@ pub(crate) fn build_mesh(
         (any_edge_smoothing, any_edge_crease, any_edge_visibility),
     );
 
-    // The geometry element keeps its own authored name when the capture has
-    // it; a node and its mesh are named separately in FBX.
+    // The geometry element keeps its own authored name when it had one: a node
+    // and its mesh are named separately, in FBX and in glTF.
     let name = part
-        .filter(|part| !part.name.is_empty())
         .map(|part| part.name.clone())
+        .or_else(|| gltf_node(source, group.source_node)?.mesh_name.clone())
+        .filter(|name| !name.is_empty())
         .or_else(|| source_node.map(|node| node.name.clone()))
         .unwrap_or_else(|| model.name.clone());
     let name = match suffix_level {
-        Some(level) => suffixed(&name, level),
+        Some(level) => level_name(&name, level, true),
         None => name,
     };
 
-    let uv_set_names: Vec<CString> = uv_plan
-        .iter()
-        .map(|(_, name)| c_string(name, "UVMap"))
-        .collect();
+    let uv_set_names = uv_set_names(model, part, uv_sets.len());
     // Colour set 0 is the vertex colours themselves. It goes out when the part
     // had a colour set, or when the level's colours are anything but the white
     // import fills a mesh without one with — a baked AO, say. Otherwise a mesh
     // with no colours would come back with an all-white layer it never had.
-    let colors_carried = part.is_some_and(|part| !part.color_sets.is_empty())
-        || colors.iter().any(|&component| component != 1.0);
+    let colors_carried = authored.colors() || colors.iter().any(|&component| component != 1.0);
     if !colors_carried {
         colors.clear();
     }
@@ -460,58 +498,19 @@ pub(crate) fn build_mesh(
     }
 }
 
-/// The UV sets one mesh writes: `(model channel, name)` for each, in order.
-///
-/// With the capture these are the sets *this part* carried — `MeshExtras::
-/// uv_sets` is the only record of that, since the geometry lays every part's
-/// sets out by position in one model-wide table as wide as the widest part.
-/// Writing that table for every mesh gave a part with one set the widest part's
-/// names (its `UVChannel_1` written as `map1`) plus a phantom set of zeros for
-/// each set it never had. A set the file declared but left empty is not written.
-///
-/// Without the capture the model-wide table is all there is: every channel, as
-/// the source's names have them — or none at all for a source with no UVs,
-/// rather than a set of zeros.
-fn uv_plan(
-    part: Option<&review_model::extras::MeshExtras>,
-    source: &ModelData,
-    channel_count: usize,
-) -> Vec<(usize, String)> {
-    let fallback = |channel: usize| format!("UVMap{channel}");
-    match part {
-        Some(part) => part
-            .uv_sets
-            .iter()
-            .enumerate()
-            .filter(|(_, set)| set.has_values)
-            .map(|(channel, set)| {
-                let name = if set.name.is_empty() {
-                    fallback(channel)
-                } else {
-                    set.name.clone()
-                };
-                (channel, name)
-            })
-            .collect(),
-        None => {
-            let count = if source.stats.uv_set_count == 0 {
-                0
-            } else {
-                channel_count.max(1)
-            };
-            (0..count)
-                .map(|channel| {
-                    let name = source
-                        .uv_set_names
-                        .get(channel)
-                        .filter(|name| !name.is_empty())
-                        .cloned()
-                        .unwrap_or_else(|| fallback(channel));
-                    (channel, name)
-                })
-                .collect()
-        }
+/// The names of the first `count` UV sets of a part: its own, or for one it did
+/// not have the level's name for that place.
+fn uv_set_names(level: &ModelData, part: Option<&MeshExtras>, count: usize) -> Vec<CString> {
+    let mut names: Vec<String> = Vec::with_capacity(count);
+    for set in 0..count {
+        let own = part.and_then(|part| Some(&part.uv_sets.get(set)?.name));
+        let shared = level.uv_set_names.get(set);
+        let shared = shared.filter(|&name| !names.contains(name));
+        let name = own.filter(|name| !name.is_empty()).or(shared);
+        let name = name.filter(|name| !name.is_empty()).cloned();
+        names.push(name.unwrap_or_else(|| format!("UVMap{set}")));
     }
+    names.iter().map(|name| c_string(name, "UVMap")).collect()
 }
 
 /// The maps that take world-baked geometry back into its node's local space.

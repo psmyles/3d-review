@@ -96,6 +96,7 @@ pub(crate) fn evaluate(
         return Outcome::skip(Skip::EmptyModel);
     }
     let outcome = match rule {
+        RuleId::InvalidPositions => geometry::invalid_positions(ctx),
         RuleId::DegenerateTriangles => geometry::degenerate_triangles(ctx),
         RuleId::NonManifoldEdges => geometry::non_manifold_edges(ctx),
         RuleId::IsolatedVertices => geometry::isolated_vertices(ctx),
@@ -178,6 +179,30 @@ pub(super) fn offenders_from_flags(ctx: &Context<'_>, flagged: &[bool]) -> Vec<O
             (!set.is_empty()).then(|| Offender::elements(Some(node), ElementSet::Triangles(set)))
         })
         .collect()
+}
+
+/// One offender per node from a test over the file's vertices, by the numbers
+/// [`Context::source_vertex`] gives them.
+pub(super) fn vertex_offenders(
+    ctx: &Context<'_>,
+    offends: impl Fn(usize) -> bool,
+) -> Vec<Offender> {
+    let corner_node = ctx.corner_node();
+    let mut items: Vec<(u32, u32)> = ctx
+        .source_corner()
+        .iter()
+        .enumerate()
+        .filter(|&(vertex, &corner)| corner != u32::MAX && offends(vertex))
+        .map(|(_, &corner)| {
+            let node = corner_node
+                .get(corner as usize)
+                .copied()
+                .unwrap_or(u32::MAX);
+            (node, corner)
+        })
+        .collect();
+    items.sort_unstable();
+    group_by_node(items, ElementSet::Vertices)
 }
 
 /// A count parameter as an integer.

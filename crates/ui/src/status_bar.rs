@@ -20,9 +20,9 @@ use crate::state::{
 use crate::theme::{color, font, size};
 use crate::transport;
 use crate::widgets::{
-    Tip, bar_group_rect, bar_group_rect_centered, bar_group_scope, compact_combo,
-    icon_toggle_button, option_toggle, segment_button, tip, tip_when_disabled, toolbar_group_shell,
-    view_toggle,
+    Tip, bar_group_rect, bar_group_rect_centered, bar_group_scope, compact_combo, focus_ring,
+    group_width, icon_group_width, icon_toggle_button, option_toggle, segment_button, tip,
+    tip_when_disabled, toolbar_group_shell, view_toggle,
 };
 use review_model::ModelData;
 use review_render::ViewportBackground;
@@ -39,8 +39,8 @@ fn status_bar_frame() -> egui::Frame {
 pub(crate) fn draw(root: &mut egui::Ui, state: &mut UiState, model: &ModelData) {
     let status_bar_height = size::STATUS_BAR_HEIGHT;
     let group_height = size::TOOLBAR_GROUP_HEIGHT;
-    let single_icon_group_width = size::TOOLBAR_SINGLE_ICON_GROUP_WIDTH;
-    let quint_icon_group_width = size::TOOLBAR_QUINT_ICON_GROUP_WIDTH;
+    let stats_group_width = icon_group_width(1);
+    let quality_group_width = icon_group_width(5);
 
     egui::Panel::bottom("status_bar")
         .exact_size(status_bar_height)
@@ -80,15 +80,10 @@ pub(crate) fn draw(root: &mut egui::Ui, state: &mut UiState, model: &ModelData) 
             let edge_inset = (status_bar_height - group_height) * 0.5;
 
             // Model Stats toggle — single-icon group inset equally on the left.
-            let left_rect = bar_group_rect(
-                bar_rect,
-                false,
-                edge_inset,
-                single_icon_group_width,
-                group_height,
-            );
+            let left_rect =
+                bar_group_rect(bar_rect, false, edge_inset, stats_group_width, group_height);
             bar_group_scope(ui, left_rect, group_height, |ui| {
-                toolbar_group_shell(ui, single_icon_group_width, |ui| {
+                toolbar_group_shell(ui, stats_group_width, |ui| {
                     if icon_toggle_button(
                         ui,
                         &ICON_INFO,
@@ -113,7 +108,7 @@ pub(crate) fn draw(root: &mut egui::Ui, state: &mut UiState, model: &ModelData) 
                 bar_rect,
                 true,
                 edge_inset,
-                quint_icon_group_width,
+                quality_group_width,
                 group_height,
             );
             // What the view on screen overrides — an overdraw count every one of
@@ -125,7 +120,7 @@ pub(crate) fn draw(root: &mut egui::Ui, state: &mut UiState, model: &ModelData) 
             let tonemap_overridden = state.override_reason(ViewControl::Tonemap);
             let aa_overridden = state.override_reason(ViewControl::AntiAliasing);
             bar_group_scope(ui, right_rect, group_height, |ui| {
-                toolbar_group_shell(ui, quint_icon_group_width, |ui| {
+                toolbar_group_shell(ui, quality_group_width, |ui| {
                     // Viewport background. Left-click cycles the presets (not a
                     // plain toggle, so it stays hand-wired), right-click opens the
                     // Background options panel; highlighted while a non-default
@@ -289,11 +284,7 @@ fn draw_opt_group(ui: &mut egui::Ui, state: &mut UiState, bar_rect: egui::Rect, 
     // The two comparison layouts and the UV view, then the split's camera sync
     // or the overlay's swap; the UV view has neither, and a UV set picker after
     // the group instead.
-    let icons_width = if uv_layout {
-        size::TOOLBAR_TRIPLE_ICON_GROUP_WIDTH
-    } else {
-        size::TOOLBAR_QUAD_ICON_GROUP_WIDTH
-    };
+    let icons_width = icon_group_width(if uv_layout { 3 } else { 4 });
     let uv_picker_width = size::TOOLBAR_OPT_UV_SET_DROPDOWN_WIDTH;
     let spacing = size::TOOLBAR_GROUP_SPACING;
 
@@ -519,8 +510,8 @@ fn background_group(
     group_height: f32,
     page: Page,
 ) {
-    let bg_group_width = size::TEXTURE_BG_GROUP_WIDTH;
     let segment_w = size::TEXTURE_BG_SEGMENT_WIDTH;
+    let bg_group_width = group_width(TextureBackground::ALL.len(), segment_w);
     let right_rect = bar_group_rect(bar_rect, true, edge_inset, bg_group_width, group_height);
     bar_group_scope(ui, right_rect, group_height, |ui| {
         toolbar_group_shell(ui, bg_group_width, |ui| {
@@ -560,6 +551,7 @@ fn zoom_reset_label(ui: &mut egui::Ui, zoom: f32) -> egui::Response {
         egui::FontId::monospace(font::STATUS_ZOOM),
         text_color,
     );
+    focus_ring(ui, &response, rect, size::TILE_CORNER_RADIUS);
     tip(
         response,
         Tip::new(keys::ui_status_bar::ZOOM)

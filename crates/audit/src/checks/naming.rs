@@ -11,6 +11,7 @@ use crate::context::Context;
 use crate::finding::{Measured, Offender, Skip, Threshold};
 use crate::glob::{Glob, GlobSet};
 use crate::profile::RuleConfig;
+use crate::roles::strip_index;
 
 /// The characters every engine and file system accepts in an object name.
 fn is_safe(c: char) -> bool {
@@ -81,8 +82,9 @@ pub(super) fn pattern(ctx: &Context<'_>, config: &RuleConfig) -> Outcome {
 /// A LOD chain: its base name, scoped to a parent when the base is empty.
 type ChainKey = (String, Option<usize>);
 
-/// `_LOD<n>` chains with a gap, no LOD0, two objects claiming one level, or the
-/// bare base name sitting beside its own suffixed levels.
+/// `_LOD<n>` chains with a gap, no LOD0, two objects claiming one level, or a
+/// mesh with the bare base name beside its own suffixed levels. The group a chain
+/// sits in is usually called just that, and is no level.
 pub(super) fn lod_suffix(ctx: &Context<'_>) -> Outcome {
     let model = ctx.model;
     // Chains are keyed by base name; a bare "LOD0" (an FBX LOD-group child) has
@@ -103,7 +105,15 @@ pub(super) fn lod_suffix(ctx: &Context<'_>) -> Outcome {
     }
     let mut offenders = Vec::new();
     for ((base, _), members) in &chains {
-        let mut levels: Vec<u32> = members.iter().map(|&(_, level)| level).collect();
+        // A group and the mesh in it may both be called `Wall_LOD1`: one level.
+        let mut levels: Vec<u32> = members
+            .iter()
+            .filter(|&&(index, level)| {
+                !ctx.ancestors(index)
+                    .any(|above| members.contains(&(above, level)))
+            })
+            .map(|&(_, level)| level)
+            .collect();
         levels.sort_unstable();
         let duplicate = levels.windows(2).any(|pair| pair[0] == pair[1]);
         levels.dedup();
@@ -113,8 +123,9 @@ pub(super) fn lod_suffix(ctx: &Context<'_>) -> Outcome {
             .all(|(i, &level)| level == i as u32);
         let bare = (!base.is_empty())
             .then(|| {
-                ctx.authored_nodes()
-                    .find(|&index| model.nodes[index].name == *base)
+                ctx.authored_nodes().find(|&index| {
+                    ctx.kind(index) == NodeKind::Mesh && model.nodes[index].name == *base
+                })
             })
             .flatten();
         if duplicate || !contiguous || bare.is_some() {
@@ -128,16 +139,6 @@ pub(super) fn lod_suffix(ctx: &Context<'_>) -> Outcome {
     }
     offenders.sort_by_key(|offender| offender.node);
     Outcome::judged(offenders, Threshold::None)
-}
-
-/// `name` with a trailing `_<digits>` index removed (`Crate_01` → `Crate`).
-fn strip_index(name: &str) -> &str {
-    match name.rfind('_') {
-        Some(at) if at + 1 < name.len() && name[at + 1..].bytes().all(|b| b.is_ascii_digit()) => {
-            &name[..at]
-        }
-        _ => name,
-    }
 }
 
 /// Collision meshes (`UCX_<Mesh>` and friends) that name no render mesh: an
@@ -196,7 +197,7 @@ pub(super) fn asset_prefix(ctx: &Context<'_>, config: &RuleConfig) -> Outcome {
     let mut has_mesh = vec![false; model.nodes.len()];
     let mut has_skin = vec![false; model.nodes.len()];
     for index in 0..model.nodes.len() {
-        if ctx.kind(index) != NodeKind::Mesh {
+        if ctx.kind(index) != NodeKind::Mesh || !ctx.in_scope(index) {
             continue;
         }
         let skinned = ctx.is_skinned(index);
@@ -212,7 +213,8 @@ pub(super) fn asset_prefix(ctx: &Context<'_>, config: &RuleConfig) -> Outcome {
             }
         }
     }
-    let offenders = review_model::hierarchy::authored_roots(model, ctx.extras)
+    let offenders = ctx
+        .roots()
         .into_iter()
         .filter(|&index| has_mesh[index])
         .filter(|&index| {
@@ -226,16 +228,4 @@ pub(super) fn asset_prefix(ctx: &Context<'_>, config: &RuleConfig) -> Outcome {
         .map(|index| Offender::node(index, Some(Measured::Text(model.nodes[index].name.clone()))))
         .collect();
     Outcome::judged(offenders, Threshold::None)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn indices() {
-        assert_eq!(strip_index("Crate_01"), "Crate");
-        assert_eq!(strip_index("Crate"), "Crate");
-        assert_eq!(strip_index("Crate_"), "Crate_");
-    }
 }

@@ -83,8 +83,11 @@ pub(super) fn duplicate_names(ctx: &Context<'_>) -> Outcome {
     Outcome::judged(offenders, Threshold::None)
 }
 
+/// How many objects the top level holds: the levels of a LOD chain are one, and
+/// a collision mesh is part of what it stands in for.
 pub(super) fn multiple_roots(ctx: &Context<'_>) -> Outcome {
-    let roots = review_model::hierarchy::authored_roots(ctx.model, ctx.extras);
+    let mut roots = ctx.roots();
+    roots.retain(|&index| ctx.at_full_detail(index));
     let count = roots.len() as u64;
     let offenders = if roots.len() > 1 {
         roots

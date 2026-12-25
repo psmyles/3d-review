@@ -24,6 +24,8 @@ mod accessor;
 mod buffers;
 mod document;
 
+pub use buffers::separate_files;
+
 use std::collections::BTreeSet;
 
 use glam::{Mat3, Mat4, Quat, Vec2, Vec3, Vec4};
@@ -286,6 +288,7 @@ impl<'a> Reader<'a> {
             let mut gltf_node = GltfNode {
                 extras: raw(node.extras()),
                 matrix,
+                skinned: node.skin().is_some(),
                 ..GltfNode::default()
             };
             if node.extension_value("EXT_mesh_gpu_instancing").is_some() {

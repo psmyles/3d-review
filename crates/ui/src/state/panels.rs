@@ -2,8 +2,7 @@
 //!
 //! Each of these pairs with a file in `panels/`, and carries the values that tool
 //! edits. The widgets write them in place — there is no separate commit step —
-//! and `sync_debug_state` copies them each frame into the `SceneDebugOptions` the
-//! renderer reads.
+//! and [`super::UiState::scene_look`] hands them to the renderer each frame.
 
 use review_render::{CheckerTexture, TrajectoryStyle, VertexColorMode};
 
@@ -36,8 +35,7 @@ pub struct NormalPanelState {
 #[derive(Debug, Clone)]
 pub struct UvSeamPanelState {
     pub color: egui::Color32,
-    /// 0-based index into [`UiState::uv_sets`]; clamped back to 0 when a reload
-    /// leaves it past the end.
+    /// 0-based index into [`super::UiState::uv_sets`]; back to 0 with every model.
     pub uv_channel: u32,
 }
 
@@ -51,7 +49,7 @@ impl Default for UvSeamPanelState {
 }
 
 /// Editable state backing the Skeleton options panel. The renderer bakes both
-/// values into the skeleton overlay's vertex buffers via [`SceneDebugOptions`].
+/// values into the skeleton overlay's vertex buffers.
 #[derive(Debug, Clone)]
 pub struct SkeletonPanelState {
     /// Multiplier on the computed bone thickness / joint-marker size.
@@ -135,8 +133,7 @@ impl CurvesPanelState {
 }
 
 /// Editable state backing the Wireframe options panel. The renderer applies the
-/// line colour and width as uniforms at draw time via [`SceneDebugOptions`], so
-/// neither rebuilds anything.
+/// line colour and width as uniforms at draw time, so neither rebuilds anything.
 #[derive(Debug, Clone)]
 pub struct WireframePanelState {
     pub color: egui::Color32,
@@ -226,7 +223,7 @@ impl BoundsScope {
 }
 
 /// Editable state backing the Bounding Box options panel. The renderer bakes the
-/// chosen color + scope into the bounding-box line buffer via [`SceneDebugOptions`].
+/// chosen color + scope into the bounding-box line buffer.
 #[derive(Debug, Clone)]
 pub struct BoundingBoxPanelState {
     pub color: egui::Color32,
@@ -243,9 +240,9 @@ impl Default for BoundingBoxPanelState {
     }
 }
 
-/// Editable state backing the UV Checker options panel. The renderer reads the
-/// committed values via [`SceneDebugOptions`]. `tiling` is edited directly on the
-/// standard slider's inline value field, so no separate text buffer is needed.
+/// Editable state backing the UV Checker options panel. `tiling` is edited directly
+/// on the standard slider's inline value field, so no separate text buffer is
+/// needed.
 #[derive(Debug, Clone)]
 pub struct UvCheckerPanelState {
     pub texture: CheckerTexture,
@@ -295,11 +292,10 @@ impl Default for UvCheckerPanelState {
     }
 }
 
-/// Editable state backing the Vertex Color options panel. The toggle itself
-/// lives in [`SceneDebugOptions::vertex_colors`] (like the UV checker); this
-/// holds the channel-display mode and, for the palette-index mode, which channel
-/// holds the index and the palette it indexes, synced via [`SceneDebugOptions`]
-/// (the palette rides the frame).
+/// Editable state backing the Vertex Color options panel. Whether the view is on is
+/// [`super::DebugToggles::active_material`] (like the UV checker); this holds the
+/// channel-display mode and, for the palette-index mode, which channel holds the
+/// index and the palette it indexes.
 #[derive(Debug, Clone, Default)]
 pub struct VertexColorPanelState {
     pub mode: VertexColorMode,

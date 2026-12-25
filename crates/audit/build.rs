@@ -3,10 +3,10 @@
 //!   profiles it writes;
 //! - the rules, from `rules-catalog.toml`: asset-rules checks the catalog (no rule may be newer
 //!   than this version) and generates `RuleId` and the rest of the shared rule code; this script
-//!   adds 3D Review's own facts about each rule (its audit category, what its offenders are, how
-//!   they are drawn, which views show them, and its parameters' widgets) from the catalog's rule
-//!   sets, `[rules.app]` and parameters. All of it goes to `$OUT_DIR/rules.rs`, which
-//!   `rule.rs` includes.
+//!   adds 3D Review's own facts about each rule (its audit category, which parts of a file it
+//!   looks at, what its offenders are, how they are drawn, which views show them, and its
+//!   parameters' widgets) from the catalog's rule sets, `[rules.app]` and parameters. All of it
+//!   goes to `$OUT_DIR/rules.rs`, which `rule.rs` includes.
 
 use std::fmt::Write as _;
 use std::path::PathBuf;
@@ -58,6 +58,7 @@ const CATEGORIES: &[&str] = &[
     "naming",
     "hierarchy",
 ];
+const PARTS: &[&str] = &["all", "rendered"];
 const ELEMENTS: &[&str] = &["triangle", "face", "edge", "vertex", "node", "scene"];
 const MARKERS: &[&str] = &["fill", "edge", "dot", "object", "none"];
 const VIEWS: &[&str] = &[
@@ -88,6 +89,7 @@ fn app_code(catalog: &Catalog) -> Result<String, String> {
             }
         };
         let category = one_of("rule_set", Some(&rule.rule_set), CATEGORIES)?;
+        let parts = one_of("[rule.app] parts", field("parts"), PARTS)?;
         let element = one_of("[rule.app] element", field("element"), ELEMENTS)?;
         let marker = one_of("[rule.app] marker", field("marker"), MARKERS)?;
         let view = one_of("[rule.app] view", field("view"), VIEWS)?;
@@ -113,6 +115,8 @@ fn app_code(catalog: &Catalog) -> Result<String, String> {
             .collect::<Result<_, String>>()?;
         arms.category
             .push(format!("RuleId::{name} => Category::{category},"));
+        arms.parts
+            .push(format!("RuleId::{name} => Parts::{parts},"));
         arms.element
             .push(format!("RuleId::{name} => ElementKind::{element},"));
         arms.marker
@@ -139,7 +143,7 @@ fn app_code(catalog: &Catalog) -> Result<String, String> {
     let _ = writeln!(o, "use crate::profile::{{ParamKind, ParamSpec}};");
     let _ = writeln!(
         o,
-        "use crate::rule::{{Category, DiagnosticView, ElementKind, Marker}};"
+        "use crate::rule::{{Category, DiagnosticView, ElementKind, Marker, Parts}};"
     );
     let _ = writeln!(o);
     let _ = writeln!(o, "impl RuleId {{");
@@ -148,6 +152,12 @@ fn app_code(catalog: &Catalog) -> Result<String, String> {
         "The group the rule is listed under.",
         "category(self) -> Category",
         &arms.category,
+    );
+    method(
+        o,
+        "Which of a file's parts the rule looks at.",
+        "parts(self) -> Parts",
+        &arms.parts,
     );
     method(
         o,
@@ -186,6 +196,7 @@ fn app_code(catalog: &Catalog) -> Result<String, String> {
 #[derive(Default)]
 struct Arms {
     category: Vec<String>,
+    parts: Vec<String>,
     element: Vec<String>,
     marker: Vec<String>,
     view: Vec<String>,

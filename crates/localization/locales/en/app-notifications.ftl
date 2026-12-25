@@ -135,11 +135,11 @@ app-notifications-update-check-failed = Couldn't check for updates: { $detail }
 
 ## The command-line tool (macOS)
 
-# At launch, while no review3d-cli is on the PATH. The menu path is the
+# Once, at the first launch without a review3d-cli on the PATH. The menu path is the
 # application menu's own item (menu-install-command-line-tool).
 app-notifications-cli-not-on-path =
-    The { $command } command is not on your PATH. Choose { $product } > Install
-    Command Line Tool... to add it.
+    To use { $product } from a terminal or a script, choose { $product } > Install
+    Command Line Tool... It adds the { $command } command.
 app-notifications-cli-installed =
     Installed the { $command } command at { $link }. Open a new terminal window to use it.
 app-notifications-cli-install-not-bundled =
@@ -160,6 +160,11 @@ app-notifications-tracy-off-next-launch = Tracy profiling will be off from the n
 
 app-notifications-gpu-scene-failed = Scene render failed: { $detail }
 app-notifications-gpu-ui-failed = UI render failed: { $detail }
+# The title of a card listing the textures the device had no room for, one per line.
+app-notifications-gpu-textures-refused = { $count ->
+        [one] One texture did not fit in graphics memory, so its material is shown without it
+       *[other] { $count } textures did not fit in graphics memory, so their materials are shown without them
+    }
 # `$detail` is the device's own reason code.
 app-notifications-gpu-device-lost = Graphics device lost ({ $detail }) - restart the viewer
 app-notifications-device-lost-startup = The GPU stopped responding while starting up ({ $reason }). The view may stay blank, so please restart the viewer.

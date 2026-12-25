@@ -1,11 +1,11 @@
 # review3d-cli
 
 `review3d-cli` runs the Opt and Aud workspaces' work without opening the viewer:
-optimizing models into LODs and FBX files, checking them against an engine's
-rules, and reading their stats. It is a console program shipped beside the viewer,
-built for scripts, build pipelines and Launcher tools. Everything it does is a
-library call the viewer also makes, so a run measures and writes exactly what the
-viewer would.
+optimizing models into LODs, checking them against an engine's rules, reading
+their stats and drawing pictures of them. It is a console program shipped beside
+the viewer, built for scripts, build pipelines and Launcher tools. Everything it
+does is a library call the viewer also makes, so a run measures and writes exactly
+what the viewer would.
 
 Up to 0.8.0 it was called `review-cli`, and 0.9.0's pre-release builds called it
 `3d-review-cli` - a name PowerShell cannot run as typed, since it reads `3d` as a
@@ -19,6 +19,7 @@ folder, and on macOS **Install Command Line Tool...** removes an old
 review3d-cli optimize <models or folders>... --out <folder> [options]
 review3d-cli check    <models or folders>... | --staged [options]
 review3d-cli info     <models or folders>... [options]
+review3d-cli render   <models>... [options]
 review3d-cli rules check <rules.json>
 review3d-cli rules explain <files>... --rules <rules.json>
 review3d-cli rules catalog
@@ -29,14 +30,15 @@ It is also the model half of **Asset Check**, which checks the art committed to 
 Unity project against a technical artist's rules: `check --rules`, `--results`,
 `--staged` and the `rules` commands (see [Asset Check](#asset-check) below). Up to
 0.10.0 `check` was called `audit`; every checker now has the same commands
-(Lookout's `docs/CHECKERS.md`).
+(Lookout's `docs/CHECKERS.md`). `audit` still runs it, with a line on standard error
+saying what it is called now.
 
 ## Where it is installed
 
 | | |
 |---|---|
 | Windows | `review3d-cli.exe` beside `3d-review.exe`, in the install folder the Uninstall key `{B6F4B0E9-2E1B-4C3A-9D2F-3D5E7A1C0F42}_is1` names as `InstallLocation` (`%LOCALAPPDATA%\Programs\3D Review` by default: the install is per-user only; an older all-users install was in `C:\Program Files\3D Review`). Setup's **Add 3D Review to my PATH** task, off by default, puts that folder on the user's PATH. |
-| macOS | `3D Review.app/Contents/MacOS/review3d-cli`. Find the app by its bundle id, `com.psmyles.3d-review` (`mdfind "kMDItemCFBundleIdentifier == 'com.psmyles.3d-review'"`). A `scripts/dev-app.sh` bundle has it too. The .dmg cannot install anything itself, so the app does it: **3D Review > Install Command Line Tool...** symlinks `/usr/local/bin/review3d-cli` to that binary, asking for an administrator password when the folder needs one, and a notice says so at launch while no `review3d-cli` is on the PATH. The link follows the app's updates, and breaks if the app is moved (the launch notice then comes back). |
+| macOS | `3D Review.app/Contents/MacOS/review3d-cli`. Find the app by its bundle id, `com.psmyles.3d-review` (`mdfind "kMDItemCFBundleIdentifier == 'com.psmyles.3d-review'"`). A `scripts/dev-app.sh` bundle has it too. The .dmg cannot install anything itself, so the app does it: **3D Review > Install Command Line Tool...** symlinks `/usr/local/bin/review3d-cli` to that binary, asking for an administrator password when the folder needs one. A notice says so once, at the first launch without a `review3d-cli` on the PATH. The link follows the app's updates, and breaks if the app is moved; installing again mends it. |
 | Linux | `review3d-cli` at the top of the folder `3d-review-<version>-linux-x86_64.tar.gz` unpacks to (`scripts/build-linux.sh` makes it). Unpack it anywhere, then put the folder on the PATH or have the tool that calls it name the binary's path. From a checkout, `cargo xtask register` installs that same folder for the current user in `~/.local/lib/3d-review` and links `~/.local/bin/review3d-cli` (and `3d-review`) to it; `cargo xtask unregister` takes it out. It needs glibc at least as new as the build machine's (the script prints the floor) and `libstdc++`. |
 
 ## The contract
@@ -56,14 +58,20 @@ These rules hold for every command, and they are what a tool calling it can rely
   preset or profile that could not be read, no models found, an audit finding at
   `--fail-on` or worse, or a report or results that could not be written.
 - **A batch never stops early.** Every model is tried, each failure is printed and
-  recorded, and the exit status gives the verdict at the end.
+  recorded, and the exit status gives the verdict at the end. A model that runs
+  into a bug in 3D Review itself is one more failure, and the rest still go on.
+- **Several models are worked on at once**, up to six on a machine with the cores
+  for it, and fewer when their files are big, so a folder of scans doesn't fill
+  the memory. Each model's lines come out together and in the models' order, so
+  the output, the report and the files are the same however the work fell.
 - **`--report <file.json>`** writes an account of the run (below). It is written
   whenever the command line was accepted, even when the run stopped before the
   first model, and a report left at that path by an earlier run is deleted first,
   on a refused command line too. So after any run, the file is this run's or is
   not there.
 - **Plain lines.** Results go to standard output, problems to standard error,
-  each a whole line in the reader's language. A line that reports a problem keeps
+  each a whole line in the reader's language. With `--report -` standard output
+  holds the report and nothing else, and all of it goes to standard error. A line that reports a problem keeps
   its wording from one release to the next, so a tool can match on it. Writes to a
   closed pipe are ignored, never fatal. Each model's first line (`[3/12]
   chair.fbx`) is yellow in a terminal known to show colour: on macOS and Linux,
@@ -102,7 +110,7 @@ fetches it.
 |---|---|
 | `--files-from <list>` | Also work on the models and folders listed in this file, one per line. |
 | `--recurse` | Also look in the folders inside each folder. |
-| `--report <file>` | Write the run's report to this JSON file. Its folder is created if needed. |
+| `--report <file>` | Write the run's report to this JSON file. Its folder is created if needed. `-` writes it to standard output, for a pipe (a file of that name is `./-`). |
 | `--progress-bar auto\|on\|off` | `auto` (the default) shows the terminal's progress bar where it is known to be shown. |
 
 `--files-from` exists because Windows limits a command line to about 32,000
@@ -139,7 +147,7 @@ as the Opt workspace's Export does.
 | `--max-distance <share>\|none` | The farthest any object's surface may move from the model as it came, as a share of the object's size (`0.01`, `1%`). The same way. |
 | `--packaging single-file\|file-per-lod` | `single-file` writes one FBX holding `Name_LOD0`...`Name_LODn`. `file-per-lod` writes `name_LOD0.fbx`, `name_LOD1.fbx`... A run with no chain writes `name.fbx` either way. |
 | `--hierarchy rebuild\|flat` | `rebuild` keeps the model's hierarchy; `flat` writes every mesh at the top level, in world space. |
-| `--format binary\|ascii\|glb` | What to write: binary FBX (the default), ASCII FBX, or glb (binary glTF). A glb keeps a glTF model's extras, materials and custom attributes; see [glb output](#glb-output). |
+| `--format binary\|ascii\|glb` | What to write: binary FBX, ASCII FBX, or glb (binary glTF). Without it a glTF model is written as glb, which keeps its extras, materials and custom attributes (see [glb output](#glb-output)), and any other model as the preset says, or as binary FBX. |
 | `--tangents source\|mikktspace\|none` | What a glb writes as `TANGENT`: the source's own where it had them (the default), MikkTSpace tangents worked out from the written positions, normals and first UV set on every primitive with UVs, or none. |
 | `--strip-custom-attributes` | Leave the custom vertex attributes (glTF names starting with `_`, such as `_CAD_FACE`) out of a glb, for the files a game loads. |
 | `--suffix <text>` | Added to each file name, before the extension and any `_LOD<n>`. |
@@ -218,7 +226,7 @@ an AO bake, exclude it in the preset.
 
 ### glb output
 
-`--format glb` writes binary glTF 2.0, from a glTF model or any other:
+A glTF model is written as binary glTF 2.0, and with `--format glb` any other is:
 
 - The scene graph as it was: every node, with its own translation, rotation and
   scale (or matrix) and its `extras`; each mesh's name and `extras`. A LOD chain
@@ -235,8 +243,14 @@ an AO bake, exclude it in the preset.
   so a glb run through a stack that changes nothing comes out byte for byte the
   same as it went in, once it has been through once.
 - A model from FBX is turned from its own axes into glTF's (+Y up), with its
-  material factors; its textures and user properties are not written, and the
-  notes say so. Skins, blend shapes and animation are not written yet.
+  material factors. Its textures, custom properties, pivots, smoothing and
+  creases are not written, and faces of more than three sides are split.
+- Skins, blend shapes and animation are not written yet.
+- A glb can hold 4 GB at most. A model that needs more fails, and none of its
+  files is written: use `--packaging file-per-lod`, or an FBX.
+
+Whatever a file leaves behind, glb or FBX, is printed once for the model and is
+in the report's `notices`; nothing is mentioned that the model did not have.
 
 The custom attributes are also what the simplifier keeps: a vertex whose
 `_CAD_FACE` differs from its neighbour's is never merged with it, so no triangle
@@ -267,11 +281,6 @@ Each model's lines are the Aud workspace's **Copy summary**: the counts, then
 one line per failing check, worst first. With `--rules`, the lines before them
 say the type the rules gave the model and why, or that it gets the Models
 defaults, its mode when it's Enforce, and the later types it also meets.
-
-Several models are checked at once, up to four on a machine with the cores for
-it: loading a model is one thread's work, so a batch finishes in a fraction of
-the time. Each model's lines are said in the models' order once it is done, so
-the output, the report and the results are the same however the work fell.
 
 ### A profile file
 
@@ -358,10 +367,15 @@ its Git LFS object; one that has not is read in place. Every other staged file i
 left out. A commit with no models in it is a run with nothing to do: exit status
 0, with no files in the results.
 
+A `.gltf` that keeps its geometry in a `.bin` is both files. A commit that touches
+only the `.bin`, or takes it away, checks the model, and the two are read as they
+are staged. A `.bin` that isn't in the commit is a problem, since the model would
+open for nobody else: the model is `unreadable` and the run fails.
+
 With `--rules`, each model's results are cached in `.git/asset-check/cache/`
 (the repository's common git folder, shared by its worktrees), keyed on the staged
-content, its path, the rules and this tool's version. A model
-already checked is not checked again: the Fork command's check fills the cache,
+content of every file it is made of, its path, the rules and this tool's version. A
+model already checked is not checked again: the Fork command's check fills the cache,
 and the hook's check of the same commit is then all but instant. A cached model's
 report entry says `"cached": true` and has no `audit` document; its lines say it
 is unchanged. Entries unused for 30 days are removed.
@@ -490,6 +504,10 @@ contact sheet per look, a row per model (labelled with its size in metres) and a
 column per view. It needs a GPU, or on Linux a software Vulkan driver such as
 Mesa's lavapipe; one call starts it once for every model given.
 
+Each model is drawn as the viewer opens it. A skinned one stands in the pose its
+file leaves it in, not the pose it was bound to its bones in, unless
+`--clip <n>[:<frame>]` poses it on a frame of one of its animations.
+
 The drawing is done by the render engine, `review3d-render`, installed beside
 `review3d-cli`; every other command works without it, and without a GPU. The
 arguments after `render` are the engine's (`review3d-cli render --help` lists
@@ -548,7 +566,7 @@ adds fields; a change to what one means is a new version.
 | `problem` | Why the run stopped before working on any model (an unreadable preset or profile, no models found), or `null`. |
 | `models` | How many models the run set out to work on, counting arguments that turned out not to be there. Always `done + skipped + failed`. |
 | `done`, `skipped`, `failed` | How many models came to each. |
-| `results` | One entry per model, in the order they were worked on: `file` (the path as reached), `status` (`done`, `skipped` or `failed`), `problem` (why, when it was not `done`), `notices` (warnings and notes that did not stop it, as printed). |
+| `results` | One entry per model, in the order they were worked on: `file` (the path as reached), `status` (`done`, `skipped` or `failed`), `problem` (why, when it was not `done`), `notices` (warnings and notes that did not stop it, as printed: the same one about many objects is one notice, with how many and the names of a few). |
 
 ### optimize
 

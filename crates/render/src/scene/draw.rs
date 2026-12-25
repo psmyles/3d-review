@@ -115,7 +115,7 @@ impl SceneGpu {
         scene: &SceneFrame<'_>,
     ) -> Option<(&IndexBuffer, &[MaterialDrawRange])> {
         let mesh = self.active.mesh.as_ref()?;
-        if matches!(scene.debug.shading_mode, ShadingMode::Wireframe) {
+        if matches!(scene.look.debug.shading_mode, ShadingMode::Wireframe) {
             return None;
         }
         let selection = scene.selection;
@@ -218,7 +218,7 @@ impl SceneGpu {
         else {
             return;
         };
-        let pipeline = if scene.debug.render_backfaces {
+        let pipeline = if scene.look.debug.render_backfaces {
             &self.lines.depth_prepass_double_sided
         } else {
             &self.lines.depth_prepass

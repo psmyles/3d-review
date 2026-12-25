@@ -297,6 +297,13 @@ impl Notifications {
         self.push(NoticeKind::Warning, message.into(), Vec::new(), None);
     }
 
+    /// Push a warning into a named slot, replacing whatever warning already
+    /// holds it. For one whose figure follows a slider, so a drag rewrites one
+    /// card rather than stacking one per step.
+    pub fn warning_keyed(&mut self, key: &'static str, message: impl Into<String>) {
+        self.push(NoticeKind::Warning, message.into(), Vec::new(), Some(key));
+    }
+
     /// Push an error notice. Stays until dismissed.
     pub fn error(&mut self, message: impl Into<String>) {
         self.push(NoticeKind::Error, message.into(), Vec::new(), None);
@@ -782,7 +789,7 @@ fn header(ui: &mut egui::Ui, kind: NoticeKind, action: HeaderAction) -> bool {
 /// line with no vertical padding — so it fits the header's one heading-tall row
 /// as the ✕ does, rather than deepening the header past an option window's.
 fn cancel_button(ui: &mut egui::Ui) -> egui::Response {
-    ui.add(egui::Button::new(crate::keys::ui_notices::CANCEL).small())
+    ui.add(egui::Button::new(crate::keys::common::CANCEL).small())
 }
 
 /// A mode notice: one padded line, the message and its ✕, with no header and no

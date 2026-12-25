@@ -18,8 +18,8 @@ use review_model::{NodeKind, SkinningMethod};
 use review_optimize::{
     AoQuality, AoTarget, BakeSource, ExistingSeams, ExportFileType, FbxFormat, Flattening,
     GlbTangents, HierarchyMode, LodPackaging, NormalMode, NormalWeighting, RemeshDensity,
-    RemeshTopology, SeamSource, Shortfall, ShrinkwrapMethod, SimplifyAlgorithm, TargetMode,
-    UvLayout, VoxelTarget,
+    RemeshTopology, SeamSource, ShellTarget, Shortfall, ShrinkwrapMethod, SimplifyAlgorithm,
+    TargetMode, UvLayout,
 };
 use review_render::{
     AlphaMode, BufferView, ChannelSelect, CheckerTexture, EnvironmentMap, GtaoQuality,
@@ -225,6 +225,33 @@ pub(crate) fn workspace(mode: WorkspaceMode) -> Key {
     }
 }
 
+/// A workspace's full name and what it is for, as its button's tooltip gives them:
+/// the button itself has room for [`workspace`]'s short one.
+pub(crate) fn workspace_tip(mode: WorkspaceMode) -> (Key, Key) {
+    match mode {
+        WorkspaceMode::ThreeD => (
+            keys::ui_toolbar::WORKSPACE_3D,
+            keys::ui_toolbar::WORKSPACE_3D_DESCRIPTION,
+        ),
+        WorkspaceMode::Uv => (
+            keys::ui_toolbar::WORKSPACE_UV,
+            keys::ui_toolbar::WORKSPACE_UV_DESCRIPTION,
+        ),
+        WorkspaceMode::Texture => (
+            keys::ui_toolbar::WORKSPACE_TEXTURE,
+            keys::ui_toolbar::WORKSPACE_TEXTURE_DESCRIPTION,
+        ),
+        WorkspaceMode::Opt => (
+            keys::ui_toolbar::WORKSPACE_OPT,
+            keys::ui_toolbar::WORKSPACE_OPT_DESCRIPTION,
+        ),
+        WorkspaceMode::Aud => (
+            keys::ui_toolbar::WORKSPACE_AUD,
+            keys::ui_toolbar::WORKSPACE_AUD_DESCRIPTION,
+        ),
+    }
+}
+
 pub(crate) fn normal_mode(mode: NormalMode) -> Key {
     match mode {
         NormalMode::Project => keys::ui_enums::NORMAL_MODE_PROJECT,
@@ -239,11 +266,11 @@ pub(crate) fn shrinkwrap_method(method: ShrinkwrapMethod) -> Key {
     }
 }
 
-pub(crate) fn voxel_target(target: VoxelTarget) -> Key {
+pub(crate) fn shell_target(target: ShellTarget) -> Key {
     match target {
-        VoxelTarget::Keep => keys::ui_enums::VOXEL_TARGET_KEEP,
-        VoxelTarget::Ratio => keys::ui_enums::VOXEL_TARGET_RATIO,
-        VoxelTarget::Triangles => keys::ui_enums::VOXEL_TARGET_TRIANGLES,
+        ShellTarget::Keep => keys::ui_enums::VOXEL_TARGET_KEEP,
+        ShellTarget::Ratio => keys::ui_enums::VOXEL_TARGET_RATIO,
+        ShellTarget::Triangles => keys::ui_enums::VOXEL_TARGET_TRIANGLES,
     }
 }
 
@@ -409,8 +436,8 @@ pub(crate) fn comparison_side(side: ComparisonSide) -> Key {
 /// `app` raises the notice (it owns the redraw loop and the notification queue),
 /// but the *names* belong to the chrome's catalog: the notice and the toolbar
 /// button have to agree, and only this crate holds the `ui-enums-` messages.
-/// Two functions rather than exposing the whole map, because these are the only
-/// two names anything outside this crate needs.
+/// Functions rather than exposing the whole map, because these are the only names
+/// anything outside this crate needs.
 pub fn material_mode_name(mode: MaterialMode) -> String {
     review_localization::tr(material_mode(mode)).into_owned()
 }
@@ -432,6 +459,12 @@ pub(crate) fn viewport_tool(tool: ViewportTool) -> Key {
 /// [`material_mode_name`].
 pub fn viewport_tool_name(tool: ViewportTool) -> String {
     review_localization::tr(viewport_tool(tool)).into_owned()
+}
+
+/// A workspace's full name, for the Mac menu bar's items. See
+/// [`material_mode_name`].
+pub fn workspace_name(mode: WorkspaceMode) -> String {
+    review_localization::tr(workspace_tip(mode).0).into_owned()
 }
 
 /// A log level's name on the Log window's filter switches.

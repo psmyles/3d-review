@@ -8,6 +8,8 @@ use std::ffi::CString;
 
 use review_model::extras::{ShaderType, TextureKind};
 use review_model::{ModelData, SourceExtras};
+use serde::Deserialize;
+use serde_json::value::RawValue;
 
 use super::*;
 
@@ -133,7 +135,8 @@ pub(crate) fn build_materials_from_extras(
     for (index, material) in source.materials.iter().enumerate() {
         let name = c_string(&material.name, &format!("Material{index}"));
         let Some(authored) = extras.materials.get(index) else {
-            scene.materials.push(viewer_material(name, material));
+            let props = PropRange::default();
+            scene.materials.push(viewer_material(name, material, props));
             continue;
         };
         let shader = match authored.shader_type {
@@ -170,8 +173,9 @@ pub(crate) fn build_materials_from_extras(
     }
 }
 
-/// Materials from what the viewer shows, for an export before the capture
-/// landed: a Phong carrying the PBR figures on its classic slots.
+/// Materials from what the viewer shows, for a glTF source and for an export
+/// before the capture landed: a Phong carrying the PBR figures on its classic
+/// slots, and the custom properties the glTF gave the material.
 ///
 /// Smoothness round-trips exactly (see [`viewer_material`]); metalness does
 /// not. Phong has no metalness, so it goes out on `ReflectionFactor` as the
@@ -179,15 +183,26 @@ pub(crate) fn build_materials_from_extras(
 /// Phong reflectivity in every file this tool did not write, and guessing
 /// otherwise made ordinary game assets import as metal.
 pub(crate) fn build_materials_from_viewer(scene: &mut SceneData, source: &ModelData) {
+    /// The one part of a glTF material read here.
+    #[derive(Deserialize)]
+    struct Material {
+        extras: Option<Box<RawValue>>,
+    }
+    let gltf = source.gltf.as_deref();
     for (index, material) in source.materials.iter().enumerate() {
         let name = c_string(&material.name, &format!("Material{index}"));
-        scene.materials.push(viewer_material(name, material));
+        let extras = gltf
+            .and_then(|gltf| serde_json::from_str::<Material>(gltf.materials.get(index)?).ok())
+            .and_then(|material| material.extras);
+        let props = scene.push_props(&user_props(extras.as_deref().map(RawValue::get)));
+        scene.materials.push(viewer_material(name, material, props));
     }
 }
 
-pub(crate) fn viewer_material(
+fn viewer_material(
     name: CString,
     material: &review_model::MaterialImportDefaults,
+    props: PropRange,
 ) -> MaterialData {
     // Import reads a Phong's shininess as `roughness = 1 − 0.1·√exponent`, so
     // the exponent that reads back as this smoothness is `(10·smoothness)²`.
@@ -196,7 +211,7 @@ pub(crate) fn viewer_material(
         name,
         shader: SHADER_PHONG,
         shading_model: CString::default(),
-        props: PropRange::default(),
+        props,
         authored: false,
         base_color: [
             f64::from(material.base_color.x),

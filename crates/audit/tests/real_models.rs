@@ -1,13 +1,13 @@
-//! The audit over the repository's real FBX fixtures: every rule runs on real
-//! data without panicking, the result does not depend on the thread count, and
-//! a re-run that reuses the previous report equals a cold one.
+//! The audit over the repository's real fixtures: every rule runs on real data
+//! without panicking, the result does not depend on the thread count, and a
+//! re-run that reuses the previous report equals a cold one.
 //!
 //! Each fixture is imported once per run and shared by every test, since the
 //! 614k-triangle Benk scan takes seconds to import in a debug build.
 //!
-//! Each test skips itself when its fixture is absent or the build carries no
-//! FBX importer — unless `REVIEW_REQUIRE_FIXTURES` is set, as `scripts/check`
-//! does, which turns a skip into a failure.
+//! Each test skips itself when its fixture is absent — unless
+//! `REVIEW_REQUIRE_FIXTURES` is set, as `scripts/check` does, which turns a skip
+//! into a failure.
 
 use std::path::PathBuf;
 use std::sync::OnceLock;
@@ -22,6 +22,7 @@ const FIXTURES: &[&str] = &[
     "SM_Wall_Break_4x3m.fbx",
     "Triceratops.fbx",
     "Johannes_Benk_C.fbx",
+    "hierarchy.glb",
 ];
 
 /// The 614k-triangle scan. An audit of it takes ~8 s in a debug build, so it runs
@@ -38,9 +39,12 @@ fn skipping(reason: impl std::fmt::Display) {
     eprintln!("skipping: {reason}");
 }
 
-/// A fixture with its capture, imported on first use and shared after it.
-fn fixture(name: &str) -> Option<&'static (ModelData, SourceExtras)> {
-    static LOADED: [OnceLock<Option<(ModelData, SourceExtras)>>; FIXTURES.len()] =
+/// A model and what its FBX file held beside it; glTF keeps that in the model.
+type Loaded = (ModelData, Option<SourceExtras>);
+
+/// A fixture, imported on first use and shared after it.
+fn fixture(name: &str) -> Option<&'static Loaded> {
+    static LOADED: [OnceLock<Option<Loaded>>; FIXTURES.len()] =
         [const { OnceLock::new() }; FIXTURES.len()];
     let slot = FIXTURES
         .iter()
@@ -49,7 +53,7 @@ fn fixture(name: &str) -> Option<&'static (ModelData, SourceExtras)> {
     LOADED[slot].get_or_init(|| load(name)).as_ref()
 }
 
-fn load(name: &str) -> Option<(ModelData, SourceExtras)> {
+fn load(name: &str) -> Option<Loaded> {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../assets/test_models")
         .join(name);
@@ -57,26 +61,22 @@ fn load(name: &str) -> Option<(ModelData, SourceExtras)> {
         skipping(format!("{name} is not present"));
         return None;
     }
-    match review_import::load_model_full(&path) {
-        Ok((model, Some(extras))) => Some((model, extras)),
-        Ok((_, None)) => {
-            skipping(format!("{name}: no capture in this build"));
-            None
-        }
-        Err(error) => panic!("{name} is present but failed to load: {error}"),
-    }
+    let loaded = review_import::load_model_full(&path)
+        .unwrap_or_else(|error| panic!("{name} is present but failed to load: {error}"));
+    assert_eq!(loaded.1.is_some(), name.ends_with(".fbx"), "{name}");
+    Some(loaded)
 }
 
 fn audit(
     model: &ModelData,
-    extras: &SourceExtras,
+    extras: &Option<SourceExtras>,
     profile: &AuditProfile,
     threads: usize,
 ) -> AuditReport {
     run(
         AuditInput {
             model,
-            extras: Some(extras),
+            extras: extras.as_ref(),
         },
         profile,
         None,
@@ -151,10 +151,10 @@ fn reusing_the_previous_report_equals_a_cold_run() {
     }
 }
 
-fn reuse_equals_cold(name: &str, model: &ModelData, extras: &SourceExtras) {
+fn reuse_equals_cold(name: &str, model: &ModelData, extras: &Option<SourceExtras>) {
     let input = AuditInput {
         model,
-        extras: Some(extras),
+        extras: extras.as_ref(),
     };
     let first = AuditProfile::builtin(Engine::Unity);
     let previous = run(input, &first, None, RunOptions::default()).unwrap();
@@ -224,6 +224,12 @@ fn the_findings_on_the_fixtures_are_pinned() {
             "geometry.inverted_normals(151) geometry.triangle_budget(1) \
              transform.unfrozen(1) uv.overlap(117) uv.flipped(583487) density.texel(1) \
              density.triangle_reduce(1)",
+        ),
+        // Both parts are the one sheet, on the same material and the same UVs.
+        (
+            "hierarchy.glb",
+            "transform.scale(1) transform.negative_scale(1) transform.unfrozen(2) \
+             transform.pivot_offset(1) uv.overlap(256)",
         ),
     ];
     for (name, expected) in PINNED {

@@ -9,19 +9,21 @@
 use std::path::Path;
 
 use review_import::{Import, ImportProgress, ImportStage, ImportWarning};
-use review_labels::import::{explain_import_error, explain_import_warning};
+use review_labels::import::explain_import_error;
 use review_model::{ModelData, SourceExtras};
 
-pub(crate) struct Loaded {
-    pub(crate) model: ModelData,
-    pub(crate) extras: Option<SourceExtras>,
+use crate::notices::import_warnings;
+
+pub struct Loaded {
+    pub model: ModelData,
+    pub extras: Option<SourceExtras>,
     /// Things worth saying that did not stop the load.
-    pub(crate) warnings: Vec<String>,
+    pub warnings: Vec<String>,
 }
 
 /// Load `path`, reporting how far through reading the file it is (`0.0..=1.0`),
 /// or say why it did not load.
-pub(crate) fn load(path: &Path, progress: &dyn Fn(f32)) -> Result<Loaded, String> {
+pub fn load(path: &Path, progress: &dyn Fn(f32)) -> Result<Loaded, String> {
     let report = |update: ImportProgress| {
         if matches!(update.stage, ImportStage::Reading)
             && let Some(fraction) = update.fraction()
@@ -32,18 +34,15 @@ pub(crate) fn load(path: &Path, progress: &dyn Fn(f32)) -> Result<Loaded, String
     let Import {
         model,
         extras,
-        warnings,
+        mut warnings,
     } = review_import::load_model_staged(path, &report)
         .map_err(|error| explain_import_error(&error))?
         .finish();
+    // Nothing here draws a texture, and an optimized glTF keeps them.
+    warnings.retain(|warning| !matches!(warning, ImportWarning::GltfTextures { .. }));
     Ok(Loaded {
         model,
         extras,
-        warnings: warnings
-            .iter()
-            // Nothing here draws a texture, and an optimized glTF keeps them.
-            .filter(|warning| !matches!(warning, ImportWarning::GltfTextures { .. }))
-            .map(explain_import_warning)
-            .collect(),
+        warnings: import_warnings(&warnings),
     })
 }
