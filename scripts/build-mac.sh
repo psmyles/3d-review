@@ -16,8 +16,8 @@
 # below. Neither is ever passed on a command line, and neither lives in the repo.
 #
 # It edits no tracked files: everything it writes goes to target/ and dist/. The
-# version comes from product.json, the only place it's set; the crates' build.rs files
-# read the same file.
+# version and the list of programs come from product.json, the only place either is set;
+# the crates' build.rs files read the same file.
 #
 # Options
 #   --sign-id <identity>       codesign identity; default is the "Developer ID
@@ -34,7 +34,7 @@
 #                              Privacy & Security → Open Anyway. Iterate with it; do not
 #                              ship it.
 #   --no-dmg                   stop after the .app.
-#   --no-build                 reuse target/release/3d-review as it stands.
+#   --no-build                 reuse the programs in target/release as they stand.
 #   --out <dir>                where the .dmg goes (default: dist/).
 #
 # What is deliberately not here:
@@ -57,7 +57,7 @@ do_dmg=1
 do_build=1
 out_dir="$repo/dist"
 
-usage() { sed -n '2,46p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+usage() { awk 'NR > 1 { if (!/^#/) exit; sub(/^# ?/, ""); print }' "${BASH_SOURCE[0]}"; }
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -80,13 +80,13 @@ die() { echo "error: $*" >&2; exit 1; }
 # reads, so the bundle cannot drift from the binary it wraps. plutil reads JSON, so
 # this needs nothing installed.
 meta() { plutil -extract "$1" raw -o - "$repo/product.json"; }
+# shipped_programs, build_programs, ship_presets and mac_*_types: what product.json lists
+# for a release.
+. "$repo/scripts/programs.sh"
 name="$(meta productName)"
 version="$(meta version)"
 copyright="$(meta copyright)"
 exe="$(meta exeName)"
-file_ext="$(meta fileAssociation.extension)"; file_ext="${file_ext#.}"
-file_type_name="$(meta fileAssociation.typeName)"
-content_type="$(meta fileAssociation.macContentType)"
 bundle_id="com.psmyles.3d-review"
 # The `xcrun notarytool store-credentials` profile to use when none is named.
 #
@@ -178,19 +178,15 @@ echo "  $(ls "$baked"/T_IBL_*.bin | wc -l | tr -d ' ') baked IBL maps, $thumbnai
 
 if [[ $do_build -eq 1 ]]; then
     say "cargo build --release"
-    cargo build --manifest-path "$repo/Cargo.toml" -p review-app --release
-    # The console tool (docs/cli.md), bundled beside the viewer.
-    cargo build --manifest-path "$repo/Cargo.toml" -p review-cli --release
+    build_programs macos --release
 fi
 
-bin="$repo/target/release/$exe"
-[[ -x "$bin" ]] || die "no release binary at $bin — drop --no-build?"
-cli="$repo/target/release/review3d-cli"
-[[ -x "$cli" ]] || die "no release review3d-cli at $cli — drop --no-build?"
-
-archs="$(lipo -archs "$bin")"
-[[ "$archs" == *arm64* ]] || die "the binary is '$archs', not arm64 (D11 is Apple Silicon only)"
-[[ "$(lipo -archs "$cli")" == *arm64* ]] || die "review3d-cli is not arm64"
+built="$repo/target/release"
+for program in $(shipped_programs macos); do
+    [[ -x "$built/$program" ]] || die "no release build of $program in $built — drop --no-build?"
+    archs="$(lipo -archs "$built/$program")"
+    [[ "$archs" == *arm64* ]] || die "$program is '$archs', not arm64 (D11 is Apple Silicon only)"
+done
 
 # ---------------------------------------------------------------------------------------------
 # 3. The icon
@@ -229,10 +225,19 @@ app="$repo/target/$name.app"
 say "bundle -> $app"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp "$bin" "$app/Contents/MacOS/$name"
-# The console tool lives beside the viewer's own binary, where a script or Launcher
-# finds it as "<app>/Contents/MacOS/review3d-cli" from the bundle id.
-cp "$cli" "$app/Contents/MacOS/review3d-cli"
+# The viewer's binary goes by the app's name. The other programs keep theirs beside it:
+# a script or Launcher finds the console tool as "<app>/Contents/MacOS/review3d-cli" from
+# the bundle id, and the console tool finds its render engine beside itself (D31).
+beside=()
+for program in $(shipped_programs macos); do
+    if [[ $program == "$exe" ]]; then
+        cp "$built/$program" "$app/Contents/MacOS/$name"
+    else
+        cp "$built/$program" "$app/Contents/MacOS/$program"
+        beside+=("$app/Contents/MacOS/$program")
+    fi
+done
+ship_presets "$app/Contents/Resources"
 cp "$icns" "$app/Contents/Resources/$name.icns"
 cp "$car" "$app/Contents/Resources/Assets.car"
 
@@ -258,18 +263,14 @@ cp "$repo"/licenses/*.txt "$app/Contents/Resources/licenses/"
 # The four-byte type/creator file. Vestigial, but its absence still confuses some tools.
 printf 'APPL????' > "$app/Contents/PkgInfo"
 
-# Finder's thumbnails and Quick Look preview of an .fbx (D23): the shared dylib in
+# Finder's thumbnails and Quick Look preview of a model (D23): the shared dylib in
 # Contents/Frameworks and the two extensions in Contents/PlugIns. Built unsigned here;
-# section 6 signs them with everything else, inside out.
+# section 5 signs them with everything else, inside out.
 ql_args=(--no-sign)
 [[ $do_build -eq 1 ]] || ql_args+=(--no-build)
 "$repo/scripts/build-quicklook.sh" "$app" "$bundle_id" "${ql_args[@]}"
 
-# `LSHandlerRank = Alternate` rather than Owner is deliberate (D12): 3D Review
-# volunteers for .fbx and appears in "Open With", but does not take the extension away
-# from whatever already claims it. The user chooses, in Get Info → Change All.
-#
-# The document type is what makes a *double-clicked* .fbx reach the app at all — and
+# A document type is what makes a *double-clicked* model reach the app at all — and
 # it arrives as an Apple event, not as argv, which is what `review-shell-macos`'s
 # openURLs: hook exists for (D14). Declaring one without the other would leave a
 # double-click opening an empty window.
@@ -298,45 +299,17 @@ cat > "$app/Contents/Info.plist" <<PLIST
     <key>NSHighResolutionCapable</key>    <true/>
     <key>CFBundleDocumentTypes</key>
     <array>
-        <dict>
-            <key>CFBundleTypeName</key>       <string>$file_type_name</string>
-            <key>CFBundleTypeRole</key>       <string>Viewer</string>
-            <key>LSHandlerRank</key>          <string>Alternate</string>
-            <key>CFBundleTypeIconFile</key>   <string>$name</string>
-            <key>LSItemContentTypes</key>
-            <array>
-                <string>$content_type</string>
-            </array>
-        </dict>
+$(mac_document_types "$name")
     </array>
-    <!-- The type .fbx is. Quick Look extensions register by type, not by extension, so
-         this is what the two in PlugIns/ name. Imported, not exported: the identifier
-         is Autodesk's, and current macOS already declares it in CoreTypes — this is
-         the declaration for a system that does not. -->
     <key>UTImportedTypeDeclarations</key>
     <array>
-        <dict>
-            <key>UTTypeIdentifier</key>       <string>$content_type</string>
-            <key>UTTypeDescription</key>      <string>$file_type_name</string>
-            <key>UTTypeConformsTo</key>
-            <array>
-                <string>public.data</string>
-                <string>public.3d-content</string>
-            </array>
-            <key>UTTypeTagSpecification</key>
-            <dict>
-                <key>public.filename-extension</key>
-                <array>
-                    <string>$file_ext</string>
-                </array>
-            </dict>
-        </dict>
+$(mac_imported_types)
     </array>
 </dict>
 </plist>
 PLIST
 plutil -lint "$app/Contents/Info.plist" >/dev/null || die "generated Info.plist is malformed"
-echo "  $app (.$file_ext as \"$file_type_name\")"
+echo "  $app (opens $(_file_types | cut -d ' ' -f 1 | paste -sd ' ' -))"
 
 # ---------------------------------------------------------------------------------------------
 # 5. Sign
@@ -361,8 +334,9 @@ if [[ $do_sign -eq 1 ]]; then
     # justify. The Quick Look extensions carry the sandbox, which Quick Look demands.
     # Nested code is signed first and on its own: notarization refuses an unsigned
     # executable inside the bundle, and `--deep` signing is what Apple says not to do.
-    codesign --force --options runtime --timestamp --sign "$sign_id" \
-        "$app/Contents/MacOS/review3d-cli"
+    for program in "${beside[@]}"; do
+        codesign --force --options runtime --timestamp --sign "$sign_id" "$program"
+    done
     # The Quick Look extensions: the dylib they share, then each extension with the
     # sandbox Quick Look requires of it. They are the bundle's only entitled code.
     codesign --force --options runtime --timestamp --sign "$sign_id" \

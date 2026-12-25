@@ -78,10 +78,11 @@ pub(super) fn textures_tab(ui: &mut egui::Ui, state: &mut UiState) {
         ui.painter().text(
             trailing.right_center(),
             egui::Align2::RIGHT_CENTER,
-            keys::ui_stats::tex_dimension_value(
-                f64::from(entry.image.width),
-                f64::from(entry.image.height),
-            ),
+            keys::ui_stats::TexDimensionValue {
+                width: f64::from(entry.image.width),
+                height: f64::from(entry.image.height),
+            }
+            .text(),
             egui::FontId::monospace(font::STATS),
             color::TEXT_MUTED,
         );

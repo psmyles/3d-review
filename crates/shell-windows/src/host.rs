@@ -8,6 +8,9 @@
 //! looking at — so a reaper thread drops the host once nothing has drawn for
 //! [`IDLE_RELEASE`] and no preview has a viewport open. The next request brings
 //! it back up, which costs a device creation.
+//!
+//! A host whose device is lost goes at once, whatever is open on it: a pane opens
+//! its viewport again on the next one.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -47,7 +50,9 @@ fn slot() -> MutexGuard<'static, Slot> {
 /// serializes them.
 ///
 /// A panic inside `body` drops the host — a frame abandoned mid-pass leaves
-/// nothing worth trusting on the device — and answers `E_UNEXPECTED`.
+/// nothing worth trusting on the device — and answers `E_UNEXPECTED`. A `body` that
+/// found the device lost ([`Host::is_lost`]) drops the host too, and still answers
+/// what it answered.
 pub(crate) fn with_host<T>(body: impl FnOnce(&mut Host) -> T) -> Result<T> {
     let mut slot = slot();
     if slot.host.is_none() {
@@ -66,7 +71,13 @@ pub(crate) fn with_host<T>(body: impl FnOnce(&mut Host) -> T) -> Result<T> {
         return Err(Error::from_hresult(E_UNEXPECTED));
     };
     match catch_unwind(AssertUnwindSafe(|| body(host))) {
-        Ok(value) => Ok(value),
+        Ok(value) => {
+            if host.is_lost() {
+                log::error!("shell extension: the GPU was lost; it is brought up again next time");
+                slot.host = None;
+            }
+            Ok(value)
+        }
         Err(_) => {
             log::error!("shell extension: a draw panicked; the GPU is brought up again next time");
             slot.host = None;

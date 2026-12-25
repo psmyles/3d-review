@@ -2,7 +2,7 @@
 
 use crate::assets::{self, AppIcon};
 use crate::theme::{self, color, font, size};
-use crate::widgets::{Tip, tip};
+use crate::widgets::{Tip, focus_ring, tip};
 
 /// A button that fills the width it is given, with its label centred.
 ///
@@ -35,8 +35,8 @@ impl ViewTile {
     }
 }
 
-/// [`icon_toggle_button`] — or, `has_options`, [`icon_toggle_button_with_options`]
-/// — for a view setting another view can override (`state::view_rules`).
+/// [`icon_toggle_button`] for a view setting another view can override
+/// (`state::view_rules`).
 ///
 /// Overridden (`overridden` carries the reason), the tile is drawn dimmed and
 /// unlit whatever `selected` says, so the bar never shows a setting as on that
@@ -48,7 +48,6 @@ pub(crate) fn view_toggle(
     icon: &AppIcon,
     selected: bool,
     tooltip: Tip,
-    has_options: bool,
     overridden: Option<String>,
 ) -> ViewTile {
     let is_overridden = overridden.is_some();
@@ -58,14 +57,7 @@ pub(crate) fn view_toggle(
             if is_overridden {
                 ui.multiply_opacity(color::OVERRIDDEN_TILE_OPACITY);
             }
-            icon_tile_button(
-                ui,
-                icon,
-                selected && !is_overridden,
-                tooltip,
-                egui::vec2(size::TOOLBAR_ICON_SIZE, size::TOOLBAR_ICON_SIZE),
-                has_options,
-            )
+            icon_toggle_button(ui, icon, selected && !is_overridden, tooltip)
         })
         .inner;
     ViewTile {
@@ -87,41 +79,45 @@ pub(crate) fn icon_toggle_button(
         selected,
         tooltip,
         egui::vec2(size::TOOLBAR_ICON_SIZE, size::TOOLBAR_ICON_SIZE),
-        false,
     )
 }
 
-/// A standard icon toggle for a button that also exposes a right-click options
-/// panel: identical to [`icon_toggle_button`] but while hovered it paints a thin
-/// green line along the tile's top edge — end to end, fading from transparent at
-/// both ends to opaque at the center — hinting that there are more options behind
-/// it.
-pub(crate) fn icon_toggle_button_with_options(
+/// The button a folded toolbar group shows: an [`icon_toggle_button`] with a small
+/// triangle in its corner, the sign art tools use for a button that holds more.
+pub(crate) fn folded_tile_button(
     ui: &mut egui::Ui,
     icon: &AppIcon,
     selected: bool,
     tooltip: Tip,
 ) -> egui::Response {
-    icon_tile_button(
-        ui,
-        icon,
-        selected,
-        tooltip,
-        egui::vec2(size::TOOLBAR_ICON_SIZE, size::TOOLBAR_ICON_SIZE),
-        true,
-    )
+    let response = icon_toggle_button(ui, icon, selected, tooltip);
+    let corner = response.rect.right_bottom() - egui::Vec2::splat(size::FOLDED_MARK_INSET);
+    ui.painter().add(egui::Shape::convex_polygon(
+        vec![
+            corner,
+            corner - egui::vec2(size::FOLDED_MARK, 0.0),
+            corner - egui::vec2(0.0, size::FOLDED_MARK),
+        ],
+        if selected {
+            color::TEXT_PRIMARY
+        } else {
+            color::ICON_IDLE
+        },
+        egui::Stroke::NONE,
+    ));
+    response
 }
 
 /// A custom-painted icon tile button: recessed when idle, accent-filled when
-/// selected, lifted on hover. The icon is tinted brighter when selected. When
-/// `has_options` is set, a hover paints the green options-hint underline.
+/// selected, lifted on hover. The icon is tinted brighter when selected. A tile
+/// with an options panel ([`Tip::with_options`]) has a thin green line along its top
+/// edge while hovered, hinting that there is more behind it.
 pub(crate) fn icon_tile_button(
     ui: &mut egui::Ui,
     icon: &AppIcon,
     selected: bool,
     tooltip: Tip,
     tile_size: egui::Vec2,
-    has_options: bool,
 ) -> egui::Response {
     let tint = if selected {
         color::TEXT_PRIMARY
@@ -154,12 +150,10 @@ pub(crate) fn icon_tile_button(
             .paint_at(ui, image_rect);
     }
 
-    // Hint that this button has a right-click options panel: a thin green line
-    // along the top edge, end to end, fading from transparent at both ends to
-    // opaque at the center. egui has no gradient-stroke primitive, so it's a
-    // 1px-tall two-quad mesh with per-vertex colors, painted last so it sits over
-    // the fill/icon.
-    if has_options && response.hovered() {
+    // The line runs end to end, fading from transparent at both ends to opaque at
+    // the center. egui has no gradient-stroke primitive, so it's a 1px-tall two-quad
+    // mesh with per-vertex colors, painted last so it sits over the fill/icon.
+    if tooltip.has_options() && response.hovered() {
         let edge = theme::with_opacity(color::OPTIONS_HINT, 0.0);
         let center = color::OPTIONS_HINT;
         let top = rect.top();
@@ -179,6 +173,7 @@ pub(crate) fn icon_tile_button(
         ui.painter().add(egui::Shape::mesh(mesh));
     }
 
+    focus_ring(ui, &response, rect, size::TILE_CORNER_RADIUS);
     tip(response, tooltip)
 }
 
@@ -222,6 +217,7 @@ pub(crate) fn segment_button(
         egui::FontId::proportional(font::MODE_SEGMENT),
         text_color,
     );
+    focus_ring(ui, &response, rect, size::TILE_CORNER_RADIUS);
     response
 }
 
@@ -424,6 +420,7 @@ pub(crate) fn tab_bar(
                 egui::Stroke::new(underline, color::ACCENT),
             );
         }
+        focus_ring(ui, &response, cell, size::TILE_CORNER_RADIUS);
     }
 
     if !layout.overflow.is_empty() {
@@ -446,6 +443,7 @@ pub(crate) fn tab_bar(
             font.clone(),
             color::TEXT_SEGMENT_IDLE,
         );
+        focus_ring(ui, &response, cell, size::TILE_CORNER_RADIUS);
         egui::Popup::menu(&response)
             .id(strip_id.with("overflow_menu"))
             .show(|ui| {

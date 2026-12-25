@@ -27,7 +27,7 @@ use windows::Win32::Foundation::{
 };
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, CreateSolidBrush, DEFAULT_GUI_FONT,
-    DIB_RGB_COLORS, DT_CENTER, DT_SINGLELINE, DT_VCENTER, DeleteObject, DrawTextW, EndPaint,
+    DIB_RGB_COLORS, DT_CALCRECT, DT_CENTER, DT_WORDBREAK, DeleteObject, DrawTextW, EndPaint,
     FillRect, GetStockObject, HBRUSH, HDC, InvalidateRect, PAINTSTRUCT, SelectObject, SetBkMode,
     SetDIBitsToDevice, SetTextColor, TRANSPARENT,
 };
@@ -526,14 +526,20 @@ fn fill(hdc: HDC, rect: &RECT, color: [u8; 3]) {
     }
 }
 
+/// `text` in the middle of `rect`, over as many lines as the pane's width makes it.
+/// `DT_VCENTER` is for a single one, so the height is measured first.
 fn write(hdc: HDC, rect: &mut RECT, text: &str, color: [u8; 3]) {
     let mut wide: Vec<u16> = text.encode_utf16().collect();
+    let mut lines = *rect;
     // SAFETY: GDI text calls on the paint DC; the stock font is not deleted.
     unsafe {
         SetBkMode(hdc, TRANSPARENT);
         SetTextColor(hdc, colorref(color));
         let previous = SelectObject(hdc, GetStockObject(DEFAULT_GUI_FONT));
-        DrawTextW(hdc, &mut wide, rect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        let layout = DT_CENTER | DT_WORDBREAK;
+        DrawTextW(hdc, &mut wide, &mut lines, layout | DT_CALCRECT);
+        rect.top += ((rect.bottom - rect.top - (lines.bottom - lines.top)) / 2).max(0);
+        DrawTextW(hdc, &mut wide, rect, layout);
         SelectObject(hdc, previous);
     }
 }

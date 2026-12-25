@@ -10,54 +10,22 @@
 //! vendored ufbx reader — and, where a re-import would normalize the question
 //! away, reads the written ASCII itself.
 
-#![cfg(all(has_meshopt, has_ufbxw))]
-
 use std::path::{Path, PathBuf};
 
-use glam::{Vec3, Vec4};
-use review_model::extras::TextureKind;
-use review_model::{ModelData, SourceExtras};
+use glam::{Mat4, Vec2, Vec3, Vec4};
+use review_model::extras::{ElementRef, Synthetic, TextureKind};
+use review_model::{Axis, ModelData, NodeKind, SourceExtras};
 use review_optimize::{
-    ExportOptions, FbxFormat, LodLevel, LodPackaging, LodParams, OpKind, OptStack,
-    SimplifyAlgorithm, SimplifySettings, export_fbx,
+    ExportFileType, ExportOptions, FbxFormat, GlbTangents, HierarchyMode, LodLevel, LodPackaging,
+    LodParams, OpKind, OptStack, SimplifyAlgorithm, SimplifySettings, UnwrapParams, export_fbx,
 };
 
 mod common;
 
-use common::{load_full, reload_full, run_with_extras, temp_dir};
+use common::ascii_fbx::{import, layer, links, model, quad, scaling, scene, uv_layer};
+use common::{load_full, reimport, run, run_with_extras, temp_dir};
 
 const S: f64 = std::f64::consts::FRAC_1_SQRT_2;
-
-/// A whole ASCII FBX file. `unit_scale_factor` is FBX's centimetres per unit.
-fn scene(unit_scale_factor: f64, objects: &str, connections: &str) -> String {
-    format!(
-        r#"; FBX 7.4.0 project file
-FBXHeaderExtension:  {{
-	FBXHeaderVersion: 1003
-	FBXVersion: 7400
-}}
-GlobalSettings:  {{
-	Version: 1000
-	Properties70:  {{
-		P: "UpAxis", "int", "Integer", "",1
-		P: "UpAxisSign", "int", "Integer", "",1
-		P: "FrontAxis", "int", "Integer", "",2
-		P: "FrontAxisSign", "int", "Integer", "",1
-		P: "CoordAxis", "int", "Integer", "",0
-		P: "CoordAxisSign", "int", "Integer", "",1
-		P: "UnitScaleFactor", "double", "Number", "",{unit_scale_factor}
-		P: "OriginalUnitScaleFactor", "double", "Number", "",{unit_scale_factor}
-	}}
-}}
-Objects:  {{
-{objects}
-}}
-Connections:  {{
-{connections}
-}}
-"#
-    )
-}
 
 /// Four values per polygon vertex of a quad, flattened.
 fn repeat4(values: &[f64]) -> String {
@@ -71,105 +39,6 @@ fn repeat4(values: &[f64]) -> String {
     )
     .collect::<Vec<_>>()
     .join(",")
-}
-
-/// One extra layer element of a quad: `kind` its FBX name (`LayerElementUV`),
-/// `values_name` its array (`UV`), `index` its layer index.
-fn layer(
-    kind: &str,
-    index: u32,
-    name: &str,
-    values_name: &str,
-    values: &str,
-    count: usize,
-) -> String {
-    format!(
-        r#"		{kind}: {index} {{
-			Version: 101
-			Name: "{name}"
-			MappingInformationType: "ByPolygonVertex"
-			ReferenceInformationType: "Direct"
-			{values_name}: *{count} {{
-				a: {values}
-			}}
-		}}
-"#
-    )
-}
-
-/// A unit quad in the XY plane with normals and its `layers`, plus a `Layer`
-/// block per entry of `bindings` (`(layer index, element kinds)`).
-fn quad(id: u64, layers: &str, bindings: &[(u32, &[&str])]) -> String {
-    let mut blocks = String::new();
-    for (index, kinds) in bindings {
-        blocks.push_str(&format!("\t\tLayer: {index} {{\n\t\t\tVersion: 100\n"));
-        for kind in *kinds {
-            blocks.push_str(&format!(
-                "\t\t\tLayerElement:  {{\n\t\t\t\tType: \"{kind}\"\n\t\t\t\tTypedIndex: {index}\n\t\t\t}}\n"
-            ));
-        }
-        blocks.push_str("\t\t}\n");
-    }
-    format!(
-        r#"	Geometry: {id}, "Geometry::Quad{id}", "Mesh" {{
-		Vertices: *12 {{
-			a: 0,0,0,1,0,0,1,1,0,0,1,0
-		}}
-		PolygonVertexIndex: *4 {{
-			a: 0,1,2,-4
-		}}
-		LayerElementNormal: 0 {{
-			Version: 101
-			Name: ""
-			MappingInformationType: "ByPolygonVertex"
-			ReferenceInformationType: "Direct"
-			Normals: *12 {{
-				a: 0,0,1,0,0,1,0,0,1,0,0,1
-			}}
-		}}
-{layers}{blocks}	}}
-"#
-    )
-}
-
-/// The first UV set of a quad, named `name`.
-fn uv_layer(index: u32, name: &str) -> String {
-    layer("LayerElementUV", index, name, "UV", "0,0,1,0,1,1,0,1", 8)
-}
-
-/// A mesh node with `properties` lines in its `Properties70`.
-fn model(id: u64, name: &str, properties: &str) -> String {
-    format!(
-        r#"	Model: {id}, "Model::{name}", "Mesh" {{
-		Version: 232
-		Properties70:  {{
-{properties}		}}
-	}}
-"#
-    )
-}
-
-fn scaling(scale: [f64; 3]) -> String {
-    format!(
-        "\t\t\tP: \"Lcl Scaling\", \"Lcl Scaling\", \"\", \"A\",{},{},{}\n",
-        scale[0], scale[1], scale[2]
-    )
-}
-
-/// `C: "OO"` lines for `(child, parent)` pairs.
-fn links(pairs: &[(u64, u64)]) -> String {
-    pairs
-        .iter()
-        .map(|(child, parent)| format!("\tC: \"OO\",{child},{parent}\n"))
-        .collect()
-}
-
-/// Write `text` to `dir` and import it with its capture, or `None` when this
-/// build cannot import (the common skip rule).
-fn import(dir: &Path, name: &str, text: &str) -> Option<(ModelData, SourceExtras)> {
-    let path = dir.join(format!("{name}.fbx"));
-    std::fs::write(&path, text).expect("write the scene");
-    load_full(&path)
 }
 
 fn passthrough() -> OptStack {
@@ -308,9 +177,7 @@ fn blend_shape_normal_deltas_keep_their_strength() {
         ("centimetres", 1.0, [1.0, 1.0, 1.0]),
         ("stretched", 100.0, [1.0, 2.0, 1.0]),
     ] {
-        let Some((source, extras)) = import(&dir, label, &blend_shape_scene(unit, scale)) else {
-            return;
-        };
+        let (source, extras) = import(&dir, label, &blend_shape_scene(unit, scale));
         let morph = source.morph.as_ref().expect("the shape imports");
         if label == "centimetres" {
             assert!(
@@ -328,7 +195,7 @@ fn blend_shape_normal_deltas_keep_their_strength() {
             close(&written, &[0.0, 0.5, 0.0], 1e-5),
             "{label}: the file gets back the delta it was given, got {written:?}"
         );
-        let (loaded, _) = reload_full(&path);
+        let (loaded, _) = load_full(&path);
         let back = loaded.morph.as_ref().expect("the shape is written");
         assert!(
             back.normal[0].abs_diff_eq(morph.normal[0], 1e-5),
@@ -388,9 +255,7 @@ fn an_authored_tangent_basis_survives_its_node() {
         ("stretched", [1.0, 2.0, 1.0]),
         ("mirrored", [-1.0, 1.0, 1.0]),
     ] {
-        let Some((source, extras)) = import(&dir, label, &tangent_scene(scale)) else {
-            return;
-        };
+        let (source, extras) = import(&dir, label, &tangent_scene(scale));
         let path = dir.join(format!("{label}_out.fbx"));
         export(&source, &extras, &reorder_only(), &path, &ascii());
         let text = std::fs::read_to_string(&path).expect("ASCII output");
@@ -409,7 +274,7 @@ fn an_authored_tangent_basis_survives_its_node() {
             );
         }
 
-        let (loaded, _) = reload_full(&path);
+        let (loaded, _) = load_full(&path);
         let before = corners_of(&source, "Panel");
         let after = corners_of(&loaded, "Panel");
         for vertex in after {
@@ -424,6 +289,146 @@ fn an_authored_tangent_basis_survives_its_node() {
                 "{label}: the re-imported basis {:?} is the imported one",
                 vertex.tangent
             );
+        }
+    }
+}
+
+/// Import works a tangent out for every vertex, and only the ones the FBX had
+/// itself are the source's.
+#[test]
+fn a_glb_has_tangents_where_the_fbx_had() {
+    let dir = temp_dir("fidelity_glb_tangents");
+    let bare = quad(1000, &uv_layer(0, "map1"), &[]) + &model(2000, "Panel", "");
+    let bare = scene(100.0, &bare, &links(&[(1000, 2000), (2000, 0)]));
+    for (name, text, had) in [
+        ("authored", tangent_scene([1.0; 3]), true),
+        ("none", bare, false),
+    ] {
+        let (source, extras) = import(&dir, name, &text);
+        let result = run_with_extras(&source, &extras, &reorder_only());
+        let path = dir.join("out.glb");
+        let options = ExportOptions {
+            file_type: ExportFileType::Glb,
+            ..ExportOptions::default()
+        };
+        review_optimize::export(&result.lods, &source, Some(&extras), &path, &options)
+            .expect("the export succeeds");
+        let written = reimport(&path).gltf.expect("a glTF source");
+        assert_eq!(written.tangents, had, "{name}");
+    }
+}
+
+/// Where each corner of the part named `name` is, and its coordinates in `set`.
+fn uvs_of(model: &ModelData, name: &str, set: usize) -> Vec<(Vec3, Vec2)> {
+    let node = model.nodes.iter().position(|node| node.name == name);
+    let node = node.unwrap_or_else(|| panic!("no node {name}"));
+    let triangles = model.indices.chunks(3).zip(&model.triangles.node);
+    triangles
+        .filter(|&(_, &owner)| owner as usize == node)
+        .flat_map(|(corners, _)| corners)
+        .map(|&corner| {
+            let position = model.vertices[corner as usize].position;
+            (position, model.uv_for_channel(corner as usize, set))
+        })
+        .collect()
+}
+
+/// Three parts with no UV set, one and two, which share a table as wide as the
+/// widest. Each goes out with the sets it had and no more, and with the one an
+/// Unwrap makes at the place that was asked for, whether it had that many or not.
+#[test]
+fn a_part_has_its_own_uv_sets_and_the_one_it_was_unwrapped_into() {
+    const OWN: [(&str, &[&str]); 3] = [
+        ("Bare", &[]),
+        ("One", &["paint"]),
+        ("Two", &["map1", "lightmap"]),
+    ];
+    let mut objects = String::new();
+    let mut connections = String::new();
+    for (id, (name, sets)) in (1000..).zip(OWN) {
+        let layers: String = (0..).zip(sets).map(|(at, set)| uv_layer(at, set)).collect();
+        let bindings: Vec<(u32, &[&str])> = (0..sets.len() as u32)
+            .map(|at| (at, &["LayerElementUV"][..]))
+            .collect();
+        objects += &(quad(id, &layers, &bindings) + &model(id + 1000, name, ""));
+        connections += &links(&[(id, id + 1000), (id + 1000, 0)]);
+    }
+    let dir = temp_dir("fidelity_unwrapped_sets");
+    let text = scene(100.0, &objects, &connections);
+    let (source, extras) = import(&dir, "parts", &text);
+
+    for target in [None, Some(0), Some(1), Some(2)] {
+        let mut stack = reorder_only();
+        if let Some(target_set) = target {
+            stack.push_op(OpKind::Unwrap(UnwrapParams {
+                target_set,
+                ..UnwrapParams::default()
+            }));
+        }
+        let result = run_with_extras(&source, &extras, &stack);
+        let write = |file_type: ExportFileType| {
+            let path = dir.join("out").with_extension(file_type.extension());
+            let options = ExportOptions {
+                file_type,
+                glb_tangents: GlbTangents::MikkTSpace,
+                ..ExportOptions::default()
+            };
+            review_optimize::export(&result.lods, &source, Some(&extras), &path, &options)
+                .expect("the export succeeds");
+            path
+        };
+        let (fbx, written) = load_full(&write(ExportFileType::Fbx));
+        let glb = reimport(&write(ExportFileType::Glb));
+        let gltf = &glb.gltf.as_deref().expect("a glTF source").vertices;
+
+        for (name, own) in OWN {
+            let label = format!("{name} unwrapped into {target:?}");
+            let count = own.len().max(target.map_or(0, |set| set as usize + 1));
+            let node = fbx.nodes.iter().position(|node| node.name == name);
+            let part = written.mesh_of_node(node.expect("the part") as u32);
+            let names: Vec<&str> = part
+                .expect("its mesh")
+                .uv_sets
+                .iter()
+                .map(|set| set.name.as_str())
+                .collect();
+            // A place the part had no set at is called what it is elsewhere.
+            let expected: Vec<&str> = (0..count)
+                .map(|set| {
+                    let shared = ["map1", "lightmap", "TEXCOORD_2"][set];
+                    own.get(set).copied().unwrap_or(shared)
+                })
+                .collect();
+            assert_eq!(names, expected, "{label}");
+
+            let corner = glb.nodes.iter().position(|node| node.name == name);
+            let corner = corner.and_then(|node| {
+                let mut nodes = glb.triangles.node.iter();
+                nodes.position(|&owner| owner as usize == node)
+            });
+            let corner = glb.indices[corner.expect("a triangle") * 3];
+            let vertex = glb.corner_to_logical[corner as usize] as usize;
+            let sets = gltf.uvs.iter().filter(|set| set[vertex].is_some()).count();
+            assert_eq!(sets, count, "{label}, in the glb");
+            // Only UVs can give a part a MikkTSpace tangent.
+            assert_eq!(gltf.tangents[vertex].is_some(), count > 0, "{label}");
+
+            let Some(set) = target.map(|set| set as usize) else {
+                continue;
+            };
+            let made = uvs_of(&result.lods[0].model, name, set);
+            for back in [&fbx, &glb] {
+                let back = uvs_of(back, name, set);
+                assert_eq!(back.len(), made.len(), "{label}");
+                for (position, uv) in back {
+                    let mut made = made.iter();
+                    assert!(
+                        made.any(|made| position.abs_diff_eq(made.0, 1e-5)
+                            && uv.abs_diff_eq(made.1, 1e-5)),
+                        "{label}: {uv} at {position}"
+                    );
+                }
+            }
         }
     }
 }
@@ -474,9 +479,7 @@ fn each_mesh_writes_the_sets_it_had() {
         &links(&[(1000, 2000), (2000, 0), (1001, 2001), (2001, 0)]),
     );
     let dir = temp_dir("fidelity_sets");
-    let Some((source, extras)) = import(&dir, "sets", &text) else {
-        return;
-    };
+    let (source, extras) = import(&dir, "sets", &text);
     let path = dir.join("sets_out.fbx");
     export(
         &source,
@@ -485,7 +488,7 @@ fn each_mesh_writes_the_sets_it_had() {
         &path,
         &ExportOptions::default(),
     );
-    let (loaded, written) = reload_full(&path);
+    let (loaded, written) = load_full(&path);
 
     let part = |model: &ModelData, extras: &SourceExtras, name: &str| {
         let node = model
@@ -563,9 +566,7 @@ fn a_material_without_properties_is_written_as_declared() {
         ]),
     );
     let dir = temp_dir("fidelity_bare_material");
-    let Some((source, extras)) = import(&dir, "bare", &text) else {
-        return;
-    };
+    let (source, extras) = import(&dir, "bare", &text);
     assert!(
         extras
             .materials
@@ -581,7 +582,7 @@ fn a_material_without_properties_is_written_as_declared() {
         &path,
         &ExportOptions::default(),
     );
-    let (loaded, written) = reload_full(&path);
+    let (loaded, written) = load_full(&path);
 
     for material in &source.materials {
         let back = loaded
@@ -627,9 +628,7 @@ fn a_material_without_authored_shininess_keeps_its_smoothness() {
     let probe = dir.join("probe.fbx");
     review_optimize::probe::write_patch_probe(&probe, false)
         .unwrap_or_else(|error| panic!("probe write failed: {error}"));
-    let Some((source, extras)) = load_full(&probe) else {
-        return;
-    };
+    let (source, extras) = load_full(&probe);
     let material = source
         .materials
         .iter()
@@ -653,7 +652,7 @@ fn a_material_without_authored_shininess_keeps_its_smoothness() {
         &path,
         &ExportOptions::default(),
     );
-    let (loaded, _) = reload_full(&path);
+    let (loaded, _) = load_full(&path);
     let back = loaded
         .materials
         .iter()
@@ -750,9 +749,7 @@ fn a_display_layer_holds_every_level_of_its_node() {
         &links(&[(1000, 2000), (2000, 0), (2000, 8000)]),
     );
     let dir = temp_dir("fidelity_layers");
-    let Some((source, extras)) = import(&dir, "layers", &text) else {
-        return;
-    };
+    let (source, extras) = import(&dir, "layers", &text);
     assert_eq!(extras.display_layers.len(), 1, "the layer imports");
 
     let mut stack = OptStack::default();
@@ -782,7 +779,7 @@ fn a_display_layer_holds_every_level_of_its_node() {
     )
     .expect("export succeeds");
 
-    let (loaded, written) = reload_full(&path);
+    let (loaded, written) = load_full(&path);
     let layer = written
         .display_layers
         .iter()
@@ -850,9 +847,7 @@ fn a_nested_layered_texture_is_written_in_either_order() {
     ]) + "\tC: \"OP\",6000,7000, \"DiffuseColor\"\n";
     let text = scene(100.0, &objects, &connections);
     let dir = temp_dir("fidelity_nested_layers");
-    let Some((source, extras)) = import(&dir, "nested", &text) else {
-        return;
-    };
+    let (source, extras) = import(&dir, "nested", &text);
     let layered = |extras: &SourceExtras| {
         extras
             .textures
@@ -891,7 +886,7 @@ fn a_nested_layered_texture_is_written_in_either_order() {
         "nothing was dropped: {:?}",
         report.notes
     );
-    let (_, written) = reload_full(&path);
+    let (_, written) = load_full(&path);
     assert_eq!(layered(&written), 2, "both layered textures are written");
     let outer = written
         .textures
@@ -935,9 +930,7 @@ fn embedded_content_round_trips_on_its_video() {
         + "\tC: \"OP\",6000,7000, \"DiffuseColor\"\n";
     let text = scene(100.0, &objects, &connections);
     let dir = temp_dir("fidelity_embedded");
-    let Some((source, extras)) = import(&dir, "embedded", &text) else {
-        return;
-    };
+    let (source, extras) = import(&dir, "embedded", &text);
     let path: PathBuf = dir.join("embedded_out.fbx");
     export(
         &source,
@@ -946,7 +939,7 @@ fn embedded_content_round_trips_on_its_video() {
         &path,
         &ExportOptions::default(),
     );
-    let (_, written) = reload_full(&path);
+    let (_, written) = load_full(&path);
     assert_eq!(written.videos.len(), 1);
     assert_eq!(written.videos[0].content, b"hello, texture");
     assert!(
@@ -956,4 +949,349 @@ fn embedded_content_round_trips_on_its_video() {
             .all(|texture| texture.content.is_empty()),
         "the texture's content is its video's"
     );
+}
+
+/// Two takes that share a layer both move the part. The layer's own weight is
+/// keyed too, and each copy of it keys its own.
+#[test]
+fn takes_that_share_a_layer_both_keep_it() {
+    let curve = |id: u64, to: f64| {
+        format!(
+            r#"	AnimationCurve: {id}, "AnimCurve::", "" {{
+		Default: 0
+		KeyVer: 4009
+		KeyTime: *2 {{
+			a: 0,46186158000
+		}}
+		KeyValueFloat: *2 {{
+			a: 0,{to}
+		}}
+		KeyAttrFlags: *1 {{
+			a: 24836
+		}}
+		KeyAttrDataFloat: *4 {{
+			a: 0,0,0,0
+		}}
+		KeyAttrRefCount: *1 {{
+			a: 2
+		}}
+	}}
+"#
+        )
+    };
+    let objects = quad(1000, "", &[])
+        + &model(2000, "Door", "")
+        + r#"	AnimationStack: 8000, "AnimStack::Open", "" {
+	}
+	AnimationStack: 8001, "AnimStack::Shut", "" {
+	}
+	AnimationLayer: 8100, "AnimLayer::Swing", "" {
+	}
+	AnimationCurveNode: 8200, "AnimCurveNode::T", "" {
+		Properties70:  {
+			P: "d|X", "Number", "", "A",0
+		}
+	}
+	AnimationCurveNode: 8201, "AnimCurveNode::Weight", "" {
+		Properties70:  {
+			P: "d|Weight", "Number", "", "A",100
+		}
+	}
+"# + &curve(8300, 2.0)
+        + &curve(8301, 50.0);
+    let connections = links(&[
+        (1000, 2000),
+        (2000, 0),
+        (8100, 8000),
+        (8100, 8001),
+        (8200, 8100),
+        (8201, 8100),
+    ]) + "\tC: \"OP\",8200,2000, \"Lcl Translation\"\n\
+          \tC: \"OP\",8300,8200, \"d|X\"\n\
+          \tC: \"OP\",8201,8100, \"Weight\"\n\
+          \tC: \"OP\",8301,8201, \"d|Weight\"\n";
+    let dir = temp_dir("fidelity_shared_layer");
+    let text = scene(100.0, &objects, &connections);
+    let (source, extras) = import(&dir, "doors", &text);
+    // For each take, what the curves of its layers move.
+    let moved = |extras: &SourceExtras| -> Vec<Vec<(String, bool)>> {
+        let takes = extras.animations.iter();
+        takes
+            .map(|take| {
+                let layers = take.layers.iter();
+                layers
+                    .flat_map(|&layer| {
+                        let anim = extras.anim_layers[layer as usize].anim.iter();
+                        anim.map(move |anim| {
+                            let own = anim.target == ElementRef::AnimLayer(layer);
+                            (anim.prop_name.clone(), own)
+                        })
+                    })
+                    .collect()
+            })
+            .collect()
+    };
+    let expected = [
+        ("Lcl Translation".to_owned(), false),
+        ("Weight".to_owned(), true),
+    ];
+    assert_eq!(moved(&extras), [expected.clone(), expected.clone()]);
+
+    let path = dir.join("doors_out.fbx");
+    let lods = run_with_extras(&source, &extras, &reorder_only()).lods;
+    let report = export_fbx(
+        &lods,
+        &source,
+        Some(&extras),
+        &path,
+        &ExportOptions::default(),
+    );
+    assert_eq!(report.expect("export succeeds").notes, []);
+    let (_, written) = load_full(&path);
+    assert_eq!(moved(&written), [expected.clone(), expected]);
+}
+
+/// Import turns nothing, so a file that has Z up goes out with Z up, and the
+/// file says so whether the source's properties were there to be read or not.
+#[test]
+fn a_file_with_z_up_stays_one() {
+    let objects = quad(1000, "", &[]) + &model(2000, "Panel", "");
+    let text = scene(100.0, &objects, &links(&[(1000, 2000), (2000, 0)]));
+    let z_up = text
+        .replace(
+            r#""UpAxis", "int", "Integer", "",1"#,
+            r#""UpAxis", "int", "Integer", "",2"#,
+        )
+        .replace(
+            r#""FrontAxis", "int", "Integer", "",2"#,
+            r#""FrontAxis", "int", "Integer", "",1"#,
+        )
+        .replace(
+            r#""FrontAxisSign", "int", "Integer", "",1"#,
+            r#""FrontAxisSign", "int", "Integer", "",-1"#,
+        );
+    let dir = temp_dir("fidelity_axes");
+    let (source, extras) = import(&dir, "z_up", &z_up);
+    let axes = source.stats.source_axes;
+    assert_eq!(axes.map(|axes| axes.up), Some(Axis::PositiveZ));
+    let path = dir.join("z_up_out.fbx");
+    let lods = run(&source, &reorder_only()).lods;
+    for extras in [Some(&extras), None] {
+        export_fbx(&lods, &source, extras, &path, &ExportOptions::default())
+            .expect("export succeeds");
+        assert_eq!(reimport(&path).stats.source_axes, axes);
+    }
+}
+
+/// A joint named `name` with its skeleton attribute (`id + 100`) and
+/// `properties` lines.
+fn joint(id: u64, name: &str, properties: &str) -> String {
+    format!(
+        r#"	NodeAttribute: {attribute}, "NodeAttribute::{name}", "LimbNode" {{
+		TypeFlags: "Skeleton"
+	}}
+	Model: {id}, "Model::{name}", "LimbNode" {{
+		Version: 232
+		Properties70:  {{
+{properties}		}}
+	}}
+"#,
+        attribute = id + 100,
+    )
+}
+
+/// `InheritType`: 1 passes a parent's scale on as usual, 0 and 2 do not (a
+/// Maya joint with segment scale compensation).
+fn inherit(kind: u32) -> String {
+    format!("\t\t\tP: \"InheritType\", \"enum\", \"\", \"\",{kind}\n")
+}
+
+/// A scaled part whose child ignores the scale, and a scaled joint that skins a
+/// mesh and has such a child. ufbx reads each as two nodes: the scale, and the
+/// mesh, the bone and the skin cluster with it, go to a helper below the node.
+/// The export left the helper out with everything on it: a file with the part
+/// failed ("a mesh references a node outside the scene"), and the joint lost
+/// its scale and stopped being a bone.
+#[test]
+fn a_scaled_node_whose_child_ignores_the_scale_comes_back_whole() {
+    let normals = &[(0, &["LayerElementNormal"][..])];
+    let diagonal = |scale: f64| format!("{scale},0,0,0,0,{scale},0,0,0,0,{scale},0,0,0,0,1");
+    let objects = quad(1000, "", normals)
+        + &quad(1001, "", normals)
+        + &quad(1002, "", normals)
+        + &model(2000, "Trunk", &(inherit(1) + &scaling([2.0, 1.0, 1.0])))
+        + &model(2001, "Branch", &inherit(0))
+        + &model(2002, "Sleeve", "")
+        + &joint(3000, "Upper", &(inherit(1) + &scaling([1.5, 1.5, 1.5])))
+        + &joint(3001, "Lower", &inherit(2))
+        + &format!(
+            r#"	Deformer: 5000, "Deformer::Skin", "Skin" {{
+		Version: 101
+	}}
+	Deformer: 5001, "SubDeformer::Upper", "Cluster" {{
+		Version: 100
+		Indexes: *4 {{
+			a: 0,1,2,3
+		}}
+		Weights: *4 {{
+			a: 1,1,1,1
+		}}
+		Transform: *16 {{
+			a: {}
+		}}
+		TransformLink: *16 {{
+			a: {}
+		}}
+	}}
+"#,
+            diagonal(1.0 / 1.5),
+            diagonal(1.5)
+        );
+    let text = scene(
+        100.0,
+        &objects,
+        &links(&[
+            (1000, 2000),
+            (2000, 0),
+            (1001, 2001),
+            (2001, 2000),
+            (1002, 2002),
+            (2002, 0),
+            (3000, 0),
+            (3100, 3000),
+            (3001, 3000),
+            (3101, 3001),
+            (5000, 1002),
+            (5001, 5000),
+            (3000, 5001),
+        ]),
+    );
+    let dir = temp_dir("fidelity_scale_helper");
+    let (source, extras) = import(&dir, "helper", &text);
+    let helped = |name: &str| {
+        source.nodes.iter().enumerate().any(|(index, node)| {
+            extras.nodes[index].synthetic == Synthetic::ScaleHelper
+                && node.parent.is_some_and(|up| source.nodes[up].name == name)
+        })
+    };
+    assert!(
+        helped("Trunk") && helped("Upper"),
+        "the scene needs helpers"
+    );
+
+    let path = dir.join("helper_out.fbx");
+    export(
+        &source,
+        &extras,
+        &passthrough(),
+        &path,
+        &ExportOptions::default(),
+    );
+    let (loaded, _) = load_full(&path);
+    assert_eq!(loaded.nodes.len(), source.nodes.len());
+    for (before, after) in source.nodes.iter().zip(&loaded.nodes) {
+        assert_eq!(after.name, before.name);
+        assert_eq!(after.parent, before.parent, "{}", before.name);
+        assert_eq!(after.kind, before.kind, "{}", before.name);
+        assert!(
+            after.transform.abs_diff_eq(before.transform, 1e-5),
+            "{}: {:?}, was {:?}",
+            before.name,
+            after.transform,
+            before.transform
+        );
+    }
+    let bones = |model: &ModelData| -> Vec<u32> {
+        let skin = model.skin.as_ref().expect("the sleeve is skinned");
+        skin.clusters.iter().map(|cluster| cluster.bone).collect()
+    };
+    assert_eq!(bones(&loaded), bones(&source));
+    let (before, after) = (source.bounds.unwrap(), loaded.bounds.unwrap());
+    assert!(
+        after.min.abs_diff_eq(before.min, 1e-5) && after.max.abs_diff_eq(before.max, 1e-5),
+        "{after:?}, was {before:?}"
+    );
+}
+
+/// A light keeps being a light, with the settings the file gave it.
+#[test]
+fn a_light_comes_back_with_its_settings() {
+    let objects = quad(1000, "", &[(0, &["LayerElementNormal"])])
+        + &model(2000, "Panel", "")
+        + r#"	NodeAttribute: 2100, "NodeAttribute::Key", "Light" {
+		Properties70:  {
+			P: "Color", "Color", "", "A",1,0.5,0.25
+			P: "Intensity", "Number", "", "A",250
+		}
+		TypeFlags: "Light"
+	}
+	Model: 2001, "Model::Key", "Light" {
+		Version: 232
+	}
+"#;
+    let text = scene(
+        100.0,
+        &objects,
+        &links(&[(1000, 2000), (2000, 0), (2001, 0), (2100, 2001)]),
+    );
+    let dir = temp_dir("fidelity_light");
+    let (source, extras) = import(&dir, "light", &text);
+    let path = dir.join("light_out.fbx");
+    export(
+        &source,
+        &extras,
+        &passthrough(),
+        &path,
+        &ExportOptions::default(),
+    );
+    let (loaded, written) = load_full(&path);
+    let light = |model: &ModelData, extras: &SourceExtras| {
+        let node = model
+            .nodes
+            .iter()
+            .position(|node| node.name == "Key")
+            .expect("the light's node");
+        assert_eq!(model.nodes[node].kind, NodeKind::Light);
+        let attribute = extras.nodes[node].attribute.clone();
+        attribute.expect("its attribute").props
+    };
+    let before = light(&source, &extras);
+    assert_eq!(
+        before.len(),
+        2,
+        "the scene gives it a colour and a strength"
+    );
+    common::extras::assert_props_survive(&before, &light(&loaded, &written), "Key");
+}
+
+/// A flat export puts a mesh in world space, where its node's transform and the
+/// rest of what FBX says of a node no longer apply. What the artist said of it
+/// does.
+#[test]
+fn a_flat_export_keeps_the_artists_properties() {
+    let properties = scaling([2.0, 1.0, 1.0])
+        + "\t\t\tP: \"Visibility\", \"Visibility\", \"\", \"A\",0\n"
+        + "\t\t\tP: \"part\", \"KString\", \"\", \"U\", \"weapon\"\n";
+    let text = scene(
+        100.0,
+        &(quad(1000, "", &[(0, &["LayerElementNormal"])]) + &model(2000, "Panel", &properties)),
+        &links(&[(1000, 2000), (2000, 0)]),
+    );
+    let dir = temp_dir("fidelity_flat_properties");
+    let (source, extras) = import(&dir, "flat", &text);
+    let path = dir.join("flat_out.fbx");
+    let options = ExportOptions {
+        hierarchy: HierarchyMode::FlatBaked,
+        ..ExportOptions::default()
+    };
+    export(&source, &extras, &passthrough(), &path, &options);
+    let (loaded, written) = load_full(&path);
+    let panel = loaded.nodes.iter().position(|node| node.name == "Panel");
+    let panel = panel.expect("the mesh was written");
+    assert_eq!(loaded.nodes[panel].transform, Mat4::IDENTITY);
+    let theirs: Vec<_> = (written.nodes[panel].props.iter())
+        .filter(|prop| prop.user_defined())
+        .map(|prop| (prop.name.as_str(), prop.value_str.as_str()))
+        .collect();
+    assert_eq!(theirs, [("part", "weapon")]);
 }

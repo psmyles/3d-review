@@ -30,11 +30,13 @@ pub(crate) struct Tip {
     title: egui::WidgetText,
     description: Option<egui::WidgetText>,
     /// Notes about how the control is *operated* rather than what it does — that
-    /// right-clicking opens options, or that clicking again cycles. They used to
-    /// be spelled out inside each tooltip string ("(right-click for options)",
-    /// ten times over), which meant translating the same parenthesis ten times
-    /// and no way to keep them consistent.
-    notes: Vec<Key>,
+    /// right-clicking opens options, that clicking again cycles, or which key does
+    /// the same. They used to be spelled out inside each tooltip string
+    /// ("(right-click for options)", ten times over), which meant translating the
+    /// same parenthesis ten times and no way to keep them consistent.
+    notes: Vec<egui::WidgetText>,
+    /// Whether right-clicking the control opens an options panel.
+    has_options: bool,
     page: Option<Page>,
     /// Why the control has no effect right now, when another view on screen
     /// overrides it; the tooltip leads with it.
@@ -50,6 +52,7 @@ impl Tip {
             title: title.into(),
             description: None,
             notes: Vec::new(),
+            has_options: false,
             page: None,
             overridden: None,
         }
@@ -81,16 +84,49 @@ impl Tip {
         self
     }
 
-    /// Note that right-clicking this control opens its options panel.
+    /// Note that right-clicking this control opens its options panel. A tile draws
+    /// its green edge by this too, so the two hints come together.
     pub(crate) fn with_options(mut self) -> Self {
-        self.notes.push(keys::ui_toolbar::HAS_OPTIONS);
+        self.has_options = true;
+        self.note(keys::ui_toolbar::HAS_OPTIONS)
+    }
+
+    /// Whether [`Self::with_options`] was called.
+    pub(crate) fn has_options(&self) -> bool {
+        self.has_options
+    }
+
+    /// One more line on how the control, or what it is about, is operated.
+    pub(crate) fn note(mut self, note: impl Into<egui::WidgetText>) -> Self {
+        self.notes.push(note.into());
         self
     }
 
     /// Note that clicking this control again cycles to the next value.
-    pub(crate) fn cycles(mut self) -> Self {
-        self.notes.push(keys::ui_toolbar::CYCLES);
-        self
+    pub(crate) fn cycles(self) -> Self {
+        self.note(keys::ui_toolbar::CYCLES)
+    }
+
+    /// Note that this button holds a group of tools the window has no room for.
+    pub(crate) fn folded(self) -> Self {
+        self.note(keys::ui_toolbar::FOLDED)
+    }
+
+    /// Name the key, one of [`crate::shortcut`]'s, that does the same as clicking
+    /// this control.
+    pub(crate) fn shortcut(self, key: &str) -> Self {
+        self.note(keys::ui_toolbar::shortcut(key_name(key)))
+    }
+
+    /// Name the key that does the same as clicking this control, held together with
+    /// the platform's primary modifier.
+    pub(crate) fn primary_shortcut(self, key: String) -> Self {
+        let keys = keys::ui_toolbar::Chord {
+            modifier: crate::primary_modifier().into_owned(),
+            key,
+        }
+        .text();
+        self.note(keys::ui_toolbar::shortcut(keys))
     }
 
     /// The tooltip's title, for a caller that also paints it — a form row's label
@@ -134,7 +170,7 @@ impl Tip {
         }
         for note in self.notes {
             ui.add_space(size::TOOLTIP_TITLE_GAP);
-            ui.label(egui::RichText::from(note).color(color::TEXT_MUTED));
+            ui.label(note.color(color::TEXT_MUTED));
         }
         if let Some(page) = self.page {
             ui.add_space(size::TOOLTIP_TITLE_GAP);
@@ -142,6 +178,17 @@ impl Tip {
                 help::request_page(ui.ctx(), page);
             }
         }
+    }
+}
+
+/// `key` as it is written on the keyboard, and named where the mark alone is easy to
+/// miss.
+pub(crate) fn key_name(key: &str) -> String {
+    match key {
+        crate::shortcut::WIREFRAME_OVERLAY => {
+            review_localization::tr(keys::ui_toolbar::KEY_BACKTICK).into_owned()
+        }
+        key => key.to_uppercase(),
     }
 }
 

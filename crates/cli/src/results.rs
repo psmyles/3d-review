@@ -24,9 +24,11 @@ use review_labels::audit::{finding_what, rule_fix, rule_name, rule_why};
 use review_model::ModelData;
 use serde_json::{Map, Value, json};
 
+use review_batch::console;
+use review_batch::report::discard_stale;
+
 use crate::args::PROGRAM;
 use crate::keys::cli as k;
-use crate::report::discard_stale;
 
 /// The category a model has in results written without `--rules`, where no
 /// rules say one: the one review3d-cli provides.
@@ -228,10 +230,13 @@ impl ResultsOut {
         match results.write(&path) {
             Ok(()) => true,
             Err(error) => {
-                crate::console::warn(&k::results_failed(
-                    path.display().to_string(),
-                    error.to_string(),
-                ));
+                console::warn(
+                    &k::ResultsFailed {
+                        file: path.display().to_string(),
+                        reason: error.to_string(),
+                    }
+                    .text(),
+                );
                 false
             }
         }

@@ -7,6 +7,7 @@ use review_render::ViewportBackground;
 
 use crate::theme::{color, size};
 
+use super::focus::focus_ring;
 use super::form::{grid_control, grid_label_tip};
 use super::tooltip::Tip;
 
@@ -53,7 +54,9 @@ pub(crate) fn color_swatch_row(
                         color::SELECTION_STROKE,
                     ));
                 }
-                if ui.add(button).clicked() {
+                let response = ui.add(button);
+                swatch_focus_ring(ui, &response);
+                if response.clicked() {
                     *selected = swatch;
                 }
             }
@@ -80,6 +83,7 @@ pub(crate) fn background_swatch_row(
                 let (rect, response) =
                     ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::click());
                 paint_background_swatch(ui, rect, preset, *selected == preset);
+                swatch_focus_ring(ui, &response);
                 if response
                     .on_hover_text(crate::labels::viewport_background(preset))
                     .clicked()
@@ -90,6 +94,13 @@ pub(crate) fn background_swatch_row(
         });
     });
     ui.end_row();
+}
+
+/// A swatch's [`focus_ring`], drawn just outside it: a swatch can be any color,
+/// the ring's own included.
+fn swatch_focus_ring(ui: &egui::Ui, response: &egui::Response) {
+    let ring = response.rect.expand(size::FOCUS_RING_GAP);
+    focus_ring(ui, response, ring, size::SWATCH_CORNER_RADIUS);
 }
 
 /// Lay `count` square swatches out as one left-to-right run, flush with the right

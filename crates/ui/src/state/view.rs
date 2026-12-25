@@ -18,6 +18,32 @@ pub enum WorkspaceMode {
 }
 
 impl WorkspaceMode {
+    /// Every workspace, in the order of the toolbar's buttons.
+    pub const ALL: [WorkspaceMode; 5] = [
+        WorkspaceMode::ThreeD,
+        WorkspaceMode::Uv,
+        WorkspaceMode::Texture,
+        WorkspaceMode::Opt,
+        WorkspaceMode::Aud,
+    ];
+
+    /// The number key that switches to this workspace while the platform's primary
+    /// modifier is held: its button's place on the toolbar, from 1.
+    pub fn number(self) -> usize {
+        match self {
+            WorkspaceMode::ThreeD => 1,
+            WorkspaceMode::Uv => 2,
+            WorkspaceMode::Texture => 3,
+            WorkspaceMode::Opt => 4,
+            WorkspaceMode::Aud => 5,
+        }
+    }
+
+    /// The workspace a number key switches to ([`Self::number`]).
+    pub fn numbered(number: usize) -> Option<WorkspaceMode> {
+        Self::ALL.into_iter().find(|mode| mode.number() == number)
+    }
+
     /// True for the workspaces that draw the 3D scene and therefore share its
     /// chrome — option windows, the axis gizmo, the stats overlay, and every
     /// shading / diagnostic control. Opt is a 3D workspace with extra tooling,
@@ -124,4 +150,19 @@ pub enum AxisGizmoAction {
     Snap(ViewAxis),
     /// Return the camera to its starting "home" view (the gizmo's reset button).
     ResetView,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_workspace_answers_to_the_number_of_its_buttons_place() {
+        for (index, mode) in WorkspaceMode::ALL.into_iter().enumerate() {
+            assert_eq!(mode.number(), index + 1);
+            assert_eq!(WorkspaceMode::numbered(index + 1), Some(mode));
+        }
+        assert_eq!(WorkspaceMode::numbered(0), None);
+        assert_eq!(WorkspaceMode::numbered(WorkspaceMode::ALL.len() + 1), None);
+    }
 }

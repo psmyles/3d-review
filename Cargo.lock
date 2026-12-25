@@ -3325,11 +3325,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "review-batch"
+version = "0.1.0"
+dependencies = [
+ "review-audit",
+ "review-import",
+ "review-labels",
+ "review-localization",
+ "review-localization-build",
+ "review-model",
+ "review-optimize",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "review-cli"
 version = "0.1.0"
 dependencies = [
  "asset-rules",
  "review-audit",
+ "review-batch",
  "review-import",
  "review-labels",
  "review-localization",
@@ -3361,6 +3377,7 @@ name = "review-labels"
 version = "0.1.0"
 dependencies = [
  "review-audit",
+ "review-import",
  "review-localization",
  "review-localization-build",
  "review-optimize",
@@ -3512,16 +3529,18 @@ name = "review-snapshot"
 version = "0.1.0"
 dependencies = [
  "ab_glyph",
- "anyhow",
  "glam",
  "image",
  "log",
- "review-audit",
- "review-import",
+ "review-batch",
+ "review-labels",
+ "review-localization",
+ "review-localization-build",
  "review-model",
  "review-optimize",
  "review-render",
  "serde_json",
+ "sys-locale",
 ]
 
 [[package]]
@@ -5041,6 +5060,7 @@ version = "0.0.0"
 dependencies = [
  "image",
  "serde_json",
+ "syn",
 ]
 
 [[package]]

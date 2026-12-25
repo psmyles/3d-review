@@ -8,10 +8,14 @@
 //! undo snapshot compares. Only the actions `app` must *perform* — the file
 //! dialogs behind export and presets — travel as [`OptIntent`]s.
 
+use std::mem::discriminant;
+use std::path::Path;
 use std::sync::Arc;
 
 use review_model::ModelStats;
 use review_optimize::{AnalysisMetrics, MeshCounts, OptStack};
+
+use crate::state::SavedFile;
 
 /// How the Opt viewport compares the two meshes.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -134,6 +138,8 @@ pub struct OptUiState {
     /// Bumped on every mutation of `stack`. `app` watches this to schedule a
     /// reprocess, and the undo snapshot compares it instead of the stack itself.
     pub stack_revision: u64,
+    /// The preset the stack was last saved to or loaded from.
+    pub saved: Option<SavedFile<OptStack>>,
     /// The stack row whose parameters the Inspector shows.
     pub selected: Option<StackItem>,
     /// Which LOD level the viewport shows. Clamped by `app` against the actual
@@ -167,6 +173,7 @@ impl Default for OptUiState {
         Self {
             stack: Arc::new(OptStack::default()),
             stack_revision: 0,
+            saved: None,
             selected: None,
             active_lod: 0,
             lod_pinned: false,
@@ -250,12 +257,20 @@ impl OptUiState {
     }
 
     /// Replace the stack wholesale (a loaded preset, or an undo/redo restore).
+    /// The selected row stays selected where the replacement has it too, so
+    /// undoing a setting does not close the operation it is a setting of.
     pub fn set_stack(&mut self, stack: Arc<OptStack>) {
-        self.stack = stack;
+        let replaced = std::mem::replace(&mut self.stack, stack);
         self.stack_revision = self.stack_revision.saturating_add(1);
-        // The replacement stack's operation ids are not the old ones, so a
-        // selection into it would address nothing (or, worse, the wrong row).
-        self.selected = None;
+        // A preset's ids start over, so its operation under this one is often
+        // another kind of operation altogether.
+        if let Some(StackItem::Op(id)) = self.selected {
+            let kind = |stack: &OptStack| stack.op(id).map(|op| discriminant(&op.kind));
+            if kind(&replaced) != kind(&self.stack) {
+                self.selected = None;
+            }
+        }
+        self.drop_stale_selection();
     }
 
     /// The measured figures for the level the viewport is showing.
@@ -263,6 +278,11 @@ impl OptUiState {
         self.result
             .as_ref()
             .and_then(|result| result.levels.get(self.active_lod))
+    }
+
+    /// The preset file that holds the stack as it stands.
+    pub fn preset_file(&self) -> Option<&Path> {
+        self.saved.as_ref()?.holding(&self.stack)
     }
 
     /// How many levels the last run produced. `0` before the first result.
@@ -289,6 +309,9 @@ pub enum OptIntent {
     SavePreset,
     /// Load a stack from a JSON preset, replacing the current one.
     LoadPreset,
+    /// Put the `review3d-cli` command that runs this stack on this model on the
+    /// clipboard, saving the stack first if no file holds it as it stands.
+    CopyCommand,
 }
 
 #[cfg(test)]
@@ -330,6 +353,30 @@ mod tests {
         opt.edit_stack(|stack| stack.remove_op(first));
         assert_eq!(opt.selected, Some(StackItem::Op(second)));
         opt.edit_stack(|stack| stack.remove_op(second));
+        assert_eq!(opt.selected, None);
+    }
+
+    /// Undo puts an earlier stack back while the artist is still on the operation.
+    #[test]
+    fn a_stack_put_back_leaves_the_operation_open() {
+        let mut opt = OptUiState::default();
+        let id = push(&mut opt);
+        let earlier = Arc::clone(&opt.stack);
+        opt.edit_stack(|stack| {
+            stack.push_op(OpKind::Overdraw { threshold: 1.05 });
+        });
+        for row in [StackItem::Op(id), StackItem::ExportSettings] {
+            opt.selected = Some(row);
+            opt.set_stack(Arc::clone(&earlier));
+            assert_eq!(opt.selected, Some(row));
+        }
+
+        // A preset numbers its own operations from the start again.
+        let mut preset = OptStack::default();
+        let same = preset.push_op(OpKind::Overdraw { threshold: 1.05 });
+        assert_eq!(same, id, "or this proves nothing");
+        opt.selected = Some(StackItem::Op(id));
+        opt.set_stack(Arc::new(preset));
         assert_eq!(opt.selected, None);
     }
 

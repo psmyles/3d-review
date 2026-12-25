@@ -1,9 +1,10 @@
 ; Inno Setup script for 3D Review.
 ;
 ; Do not run this directly — invoke packaging\build-windows-installer.ps1, which builds
-; the release exe, reads product.json (the canonical source of product identity)
-; and passes the values below as /D defines. Defaults are provided so the script
-; can also be opened standalone in the Inno Setup IDE for editing.
+; the programs product.json lists into target\package-windows, with the starter presets,
+; and passes the rest of that file (the canonical source of product identity) as the /D
+; defines below. Defaults are provided so the script can also be opened standalone in
+; the Inno Setup IDE for editing.
 ;
 ; Requires Inno Setup 6 (ISCC.exe). https://jrsoftware.org/isdl.php
 
@@ -23,12 +24,6 @@
 ; every release carries, which installed copies update themselves from.
 #ifndef MyOutputBase
   #define MyOutputBase "3d-review-setup-windows-x64"
-#endif
-#ifndef MyAppProgId
-  #define MyAppProgId "3DReview.fbx"
-#endif
-#ifndef MyAppTypeName
-  #define MyAppTypeName "FBX 3D Model"
 #endif
 #ifndef MyAppUrl
   #define MyAppUrl "https://github.com/psmyles/3d-review"
@@ -85,8 +80,8 @@ ArchitecturesInstallIn64BitMode=x64compatible
 ; reload it, rather than leave the change unseen until the next sign-in.
 ChangesEnvironment=yes
 ; The "shellext" task registers a thumbnail provider and a preview handler for
-; .fbx: this has Explorer re-read the associations, so a folder already open picks
-; them up without a sign-out.
+; each file type: this has Explorer re-read the associations, so a folder already
+; open picks them up without a sign-out.
 ChangesAssociations=yes
 
 [Languages]
@@ -94,9 +89,9 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "associate"; GroupDescription: "File associations:"; \
-  Description: "Associate .fbx files with {#MyAppName}"
+  Description: "Associate .fbx, .glb and .gltf files with {#MyAppName}"
 Name: "shellext"; GroupDescription: "File associations:"; \
-  Description: "Show .fbx thumbnails and previews in File Explorer"
+  Description: "Show thumbnails and previews of these files in File Explorer"
 Name: "addtopath"; GroupDescription: "Command line:"; \
   Description: "Add {#MyAppName} to my PATH, so ""review3d-cli"" runs from any terminal"; \
   Flags: unchecked
@@ -104,20 +99,22 @@ Name: "desktopicon"; GroupDescription: "Additional icons:"; \
   Description: "Create a desktop shortcut"; Flags: unchecked
 
 [Files]
-; The exe carries almost everything: toolbar/window icons, the baked lighting
-; maps, the message catalogs and every manual page's *text* are all
-; include_bytes!-embedded.
-Source: "..\target\release\{#MyAppExe}"; DestDir: "{app}"; Flags: ignoreversion
-; The console tool (docs\cli.md): the Opt and Aud workspaces for scripts,
-; pipelines and Launcher. Beside the viewer, so anything that finds the install
-; through its Uninstall key's InstallLocation finds this too.
-Source: "..\target\release\review3d-cli.exe"; DestDir: "{app}"; Flags: ignoreversion
-; `review3d-cli render`'s engine, which review3d-cli looks for beside itself.
-Source: "..\target\release\review-snapshot.exe"; DestDir: "{app}"; DestName: "review3d-render.exe"; Flags: ignoreversion
-; The updater (crates\update, on app-update): the viewer starts it at launch, and
-; it installs newer GitHub releases in the background by running this Setup
-; silently, after renaming every installed file to .old so none is in use.
-Source: "..\target\release\review3d-update.exe"; DestDir: "{app}"; Flags: ignoreversion
+; Every program product.json lists for Windows, as build-windows-installer.ps1
+; gathered them:
+;   - the viewer. It carries almost everything: toolbar/window icons, the baked
+;     lighting maps, the message catalogs and every manual page's *text* are all
+;     include_bytes!-embedded;
+;   - review3d-cli.exe, the console tool (docs\cli.md): the Opt and Aud workspaces
+;     for scripts, pipelines and Launcher. Beside the viewer, so anything that finds
+;     the install through its Uninstall key's InstallLocation finds this too;
+;   - review3d-render.exe, the engine behind `review3d-cli render`, which looks for
+;     it beside itself;
+;   - review3d-update.exe, the updater (crates\update, on app-update). The viewer
+;     starts it at launch, and it installs newer GitHub releases in the background by
+;     running this Setup silently, after renaming every installed file to .old so
+;     none is in use.
+Source: "..\target\package-windows\*.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\target\package-windows\presets\*.json"; DestDir: "{app}\presets"; Flags: ignoreversion
 ; The manual's images are the one exception (invariant 12): embedding
 ; screenshots would put megabytes in a binary whose startup time is a feature.
 ; An install without them still shows every page — each image renders as its
@@ -171,16 +168,36 @@ Name: "{group}\Uninstall {#MyAppName}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExe}"; Tasks: desktopicon
 
 [Registry]
-; Register a ProgID and add it to the .fbx Open-With list instead of hijacking
-; the user's existing default handler. HKA resolves to HKCU, the install being
-; per-user. uninsdeletekey removes these on uninstall.
-Root: HKA; Subkey: "Software\Classes\{#MyAppProgId}"; ValueType: string; ValueName: ""; \
-  ValueData: "{#MyAppTypeName}"; Flags: uninsdeletekey; Tasks: associate
-Root: HKA; Subkey: "Software\Classes\{#MyAppProgId}\DefaultIcon"; ValueType: string; ValueName: ""; \
+; Register a ProgID for each file type and add it to the extension's Open-With list
+; instead of hijacking the user's existing default handler. HKA resolves to HKCU, the
+; install being per-user. uninsdeletekey removes these on uninstall.
+;
+; The types are product.json's fileTypes, written out: a type added there needs its
+; entries here, below under the shell extension, and in RemoveShellExtensionSlots.
+; xtask\tests\file_types.rs fails until it has them.
+Root: HKA; Subkey: "Software\Classes\3DReview.fbx"; ValueType: string; ValueName: ""; \
+  ValueData: "FBX 3D Model"; Flags: uninsdeletekey; Tasks: associate
+Root: HKA; Subkey: "Software\Classes\3DReview.fbx\DefaultIcon"; ValueType: string; ValueName: ""; \
   ValueData: "{app}\{#MyAppExe},0"; Tasks: associate
-Root: HKA; Subkey: "Software\Classes\{#MyAppProgId}\shell\open\command"; ValueType: string; ValueName: ""; \
+Root: HKA; Subkey: "Software\Classes\3DReview.fbx\shell\open\command"; ValueType: string; ValueName: ""; \
   ValueData: """{app}\{#MyAppExe}"" ""%1"""; Tasks: associate
-Root: HKA; Subkey: "Software\Classes\.fbx\OpenWithProgIds"; ValueType: string; ValueName: "{#MyAppProgId}"; \
+Root: HKA; Subkey: "Software\Classes\.fbx\OpenWithProgIds"; ValueType: string; ValueName: "3DReview.fbx"; \
+  ValueData: ""; Flags: uninsdeletevalue; Tasks: associate
+Root: HKA; Subkey: "Software\Classes\3DReview.glb"; ValueType: string; ValueName: ""; \
+  ValueData: "GLB 3D Model"; Flags: uninsdeletekey; Tasks: associate
+Root: HKA; Subkey: "Software\Classes\3DReview.glb\DefaultIcon"; ValueType: string; ValueName: ""; \
+  ValueData: "{app}\{#MyAppExe},0"; Tasks: associate
+Root: HKA; Subkey: "Software\Classes\3DReview.glb\shell\open\command"; ValueType: string; ValueName: ""; \
+  ValueData: """{app}\{#MyAppExe}"" ""%1"""; Tasks: associate
+Root: HKA; Subkey: "Software\Classes\.glb\OpenWithProgIds"; ValueType: string; ValueName: "3DReview.glb"; \
+  ValueData: ""; Flags: uninsdeletevalue; Tasks: associate
+Root: HKA; Subkey: "Software\Classes\3DReview.gltf"; ValueType: string; ValueName: ""; \
+  ValueData: "glTF 3D Model"; Flags: uninsdeletekey; Tasks: associate
+Root: HKA; Subkey: "Software\Classes\3DReview.gltf\DefaultIcon"; ValueType: string; ValueName: ""; \
+  ValueData: "{app}\{#MyAppExe},0"; Tasks: associate
+Root: HKA; Subkey: "Software\Classes\3DReview.gltf\shell\open\command"; ValueType: string; ValueName: ""; \
+  ValueData: """{app}\{#MyAppExe}"" ""%1"""; Tasks: associate
+Root: HKA; Subkey: "Software\Classes\.gltf\OpenWithProgIds"; ValueType: string; ValueName: "3DReview.gltf"; \
   ValueData: ""; Flags: uninsdeletevalue; Tasks: associate
 
 ; The shell extension (crates\shell-windows). scripts\register-shell.ps1 writes
@@ -209,17 +226,33 @@ Root: HKA; Subkey: "Software\Classes\AppID\{{{#MyPreviewAppGuid}}"; ValueType: e
   ValueData: "%SystemRoot%\system32\prevhost.exe"; Flags: uninsdeletekey; Tasks: shellext
 Root: HKA; Subkey: "Software\Microsoft\Windows\CurrentVersion\PreviewHandlers"; ValueType: string; \
   ValueName: "{{{#MyPreviewGuid}}"; ValueData: "{#MyAppName} Preview Handler"; Flags: uninsdeletevalue; Tasks: shellext
-; Both handlers under the extension (whoever the default app is) and under our
-; ProgID (which Explorer looks under first when 3D Review is the default app).
+; Both handlers under each extension (whoever the default app is) and under our
+; ProgID for it (which Explorer looks under first when 3D Review is the default app).
 ; Not uninsdeletekey: another program may have owned the extension's slot before
 ; us, and the [Code] below removes each only while it still names our class.
 Root: HKA; Subkey: "Software\Classes\.fbx\ShellEx\{{{#ThumbnailSlot}}"; ValueType: string; ValueName: ""; \
   ValueData: "{{{#MyThumbnailGuid}}"; Tasks: shellext
 Root: HKA; Subkey: "Software\Classes\.fbx\ShellEx\{{{#PreviewSlot}}"; ValueType: string; ValueName: ""; \
   ValueData: "{{{#MyPreviewGuid}}"; Tasks: shellext
-Root: HKA; Subkey: "Software\Classes\{#MyAppProgId}\ShellEx\{{{#ThumbnailSlot}}"; ValueType: string; ValueName: ""; \
+Root: HKA; Subkey: "Software\Classes\3DReview.fbx\ShellEx\{{{#ThumbnailSlot}}"; ValueType: string; ValueName: ""; \
   ValueData: "{{{#MyThumbnailGuid}}"; Tasks: shellext
-Root: HKA; Subkey: "Software\Classes\{#MyAppProgId}\ShellEx\{{{#PreviewSlot}}"; ValueType: string; ValueName: ""; \
+Root: HKA; Subkey: "Software\Classes\3DReview.fbx\ShellEx\{{{#PreviewSlot}}"; ValueType: string; ValueName: ""; \
+  ValueData: "{{{#MyPreviewGuid}}"; Tasks: shellext
+Root: HKA; Subkey: "Software\Classes\.glb\ShellEx\{{{#ThumbnailSlot}}"; ValueType: string; ValueName: ""; \
+  ValueData: "{{{#MyThumbnailGuid}}"; Tasks: shellext
+Root: HKA; Subkey: "Software\Classes\.glb\ShellEx\{{{#PreviewSlot}}"; ValueType: string; ValueName: ""; \
+  ValueData: "{{{#MyPreviewGuid}}"; Tasks: shellext
+Root: HKA; Subkey: "Software\Classes\3DReview.glb\ShellEx\{{{#ThumbnailSlot}}"; ValueType: string; ValueName: ""; \
+  ValueData: "{{{#MyThumbnailGuid}}"; Tasks: shellext
+Root: HKA; Subkey: "Software\Classes\3DReview.glb\ShellEx\{{{#PreviewSlot}}"; ValueType: string; ValueName: ""; \
+  ValueData: "{{{#MyPreviewGuid}}"; Tasks: shellext
+Root: HKA; Subkey: "Software\Classes\.gltf\ShellEx\{{{#ThumbnailSlot}}"; ValueType: string; ValueName: ""; \
+  ValueData: "{{{#MyThumbnailGuid}}"; Tasks: shellext
+Root: HKA; Subkey: "Software\Classes\.gltf\ShellEx\{{{#PreviewSlot}}"; ValueType: string; ValueName: ""; \
+  ValueData: "{{{#MyPreviewGuid}}"; Tasks: shellext
+Root: HKA; Subkey: "Software\Classes\3DReview.gltf\ShellEx\{{{#ThumbnailSlot}}"; ValueType: string; ValueName: ""; \
+  ValueData: "{{{#MyThumbnailGuid}}"; Tasks: shellext
+Root: HKA; Subkey: "Software\Classes\3DReview.gltf\ShellEx\{{{#PreviewSlot}}"; ValueType: string; ValueName: ""; \
   ValueData: "{{{#MyPreviewGuid}}"; Tasks: shellext
 
 [Run]
@@ -369,14 +402,18 @@ end;
 
 procedure RemoveShellExtensionSlots;
 var
-  Owners: array[0..1] of string;
+  Owners: array[0..5] of string;
   I: Integer;
 begin
   Owners[0] := '.fbx';
-  Owners[1] := '{#MyAppProgId}';
+  Owners[1] := '3DReview.fbx';
+  Owners[2] := '.glb';
+  Owners[3] := '3DReview.glb';
+  Owners[4] := '.gltf';
+  Owners[5] := '3DReview.gltf';
   // Braces by concatenation: "{{" is the escape in the setup sections only, and
   // a Pascal string keeps both.
-  for I := 0 to 1 do
+  for I := 0 to 5 do
   begin
     RemoveOwnSlot(Owners[I], '{' + '{#ThumbnailSlot}' + '}', '{' + '{#MyThumbnailGuid}' + '}');
     RemoveOwnSlot(Owners[I], '{' + '{#PreviewSlot}' + '}', '{' + '{#MyPreviewGuid}' + '}');

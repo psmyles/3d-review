@@ -38,30 +38,34 @@ pub enum OptionPanel {
     Tonemap,
 }
 
-impl OptionPanel {
-    /// Every panel, in toolbar order. Iterated each frame to draw the open ones
-    /// (and to give each a stable cascade slot), so the order is deterministic.
-    pub(crate) const ALL: [OptionPanel; 18] = [
-        OptionPanel::Wireframe,
-        OptionPanel::MaterialMode,
-        OptionPanel::BufferView,
-        OptionPanel::BoundingBox,
-        OptionPanel::UvChecker,
-        OptionPanel::FaceNormals,
-        OptionPanel::VertexNormals,
-        OptionPanel::UvSeams,
-        OptionPanel::Skeleton,
-        OptionPanel::Colliders,
-        OptionPanel::AnimationCurves,
-        OptionPanel::VertexColors,
-        OptionPanel::Camera,
-        OptionPanel::AntiAliasing,
-        OptionPanel::Background,
-        OptionPanel::Environment,
-        OptionPanel::Gtao,
-        OptionPanel::Tonemap,
-    ];
+/// [`OptionPanel::ALL`], from the names of the panels. The match has an arm for
+/// each and no other, so a panel left out is a compile error: it would otherwise
+/// be one whose window never opens.
+macro_rules! every_panel {
+    ($($panel:ident)+) => {
+        impl OptionPanel {
+            /// Every panel, in toolbar order. Iterated each frame to draw the open
+            /// ones (and to give each a stable cascade slot), so the order is
+            /// deterministic.
+            pub(crate) const ALL: [OptionPanel; [$(stringify!($panel)),+].len()] = {
+                const fn listed(panel: OptionPanel) -> OptionPanel {
+                    match panel {
+                        $(OptionPanel::$panel => panel,)+
+                    }
+                }
+                [$(listed(OptionPanel::$panel)),+]
+            };
+        }
+    };
+}
 
+every_panel! {
+    Wireframe MaterialMode BufferView BoundingBox UvChecker FaceNormals VertexNormals UvSeams
+    Skeleton Colliders AnimationCurves VertexColors Camera AntiAliasing Background Environment Gtao
+    Tonemap
+}
+
+impl OptionPanel {
     /// Title shown in the panel's native window title bar, and beside the tool's
     /// button in the toolbar and status bar.
     pub(crate) fn title(self) -> Key {
@@ -111,12 +115,13 @@ impl OptionPanel {
             OptionPanel::Background => Page::PanelsBackground,
             OptionPanel::Environment => Page::PanelsEnvironment,
             OptionPanel::Gtao => Page::PanelsAmbientOcclusion,
-            OptionPanel::Tonemap => Page::PanelsTonemapper,
+            OptionPanel::Tonemap => Page::PanelsToneMapping,
         }
     }
 
     /// Stable, unique id string for the panel's window, so egui keeps each
-    /// window's position/size independent in its memory across frames.
+    /// window's position/size independent in its memory across frames. A panel
+    /// left open is remembered by it too, so a new id forgets those.
     pub(crate) fn window_id(self) -> &'static str {
         match self {
             OptionPanel::Wireframe => "panel_wireframe",
@@ -145,7 +150,7 @@ impl OptionPanel {
 /// `egui::Window` (egui owns its position/size/collapsed state in memory), so
 /// any number can be open simultaneously — a button right-click toggles its
 /// panel's membership here.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PanelsOpen {
     pub(crate) open: HashSet<OptionPanel>,
 }
@@ -168,6 +173,28 @@ impl PanelsOpen {
             self.open.insert(panel);
         } else {
             self.open.remove(&panel);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::UiState;
+
+    /// egui keeps a window's place by its id, and the settings file keeps it open by
+    /// the same one: two panels sharing an id would open on top of each other, and
+    /// both come back when one was left open.
+    #[test]
+    fn each_panel_left_open_comes_back_alone() {
+        for panel in OptionPanel::ALL {
+            let mut left = UiState::default();
+            left.panels_open.set(panel, true);
+            let mut next = UiState::default();
+            for (key, value) in left.remembered_options() {
+                next.restore_remembered_option(key, &value);
+            }
+            assert_eq!(next.panels_open.open, HashSet::from([panel]));
         }
     }
 }

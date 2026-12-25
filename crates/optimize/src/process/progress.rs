@@ -1,7 +1,7 @@
 //! Where a run has got to, reported as it goes.
 //!
-//! A stack run is one call that can take a minute — Remesh and Shrinkwrap
-//! rebuild a whole surface per object, seconds apiece on a dense one — and
+//! A stack run is one call that can take a minute — Remesh rebuilds a
+//! whole surface per object, seconds apiece on a dense one — and
 //! until this existed the only thing on screen for all of it was
 //! "Optimizing mesh...". That says nothing about whether the run is close, and
 //! nothing about whether it is moving at all, which is the question a user
@@ -33,7 +33,7 @@ pub enum OptStage {
     Measuring,
     /// One of the user's operations, named by [`OptProgress::op`]. Carries a
     /// `done`/`total` over objects for the operations that work one object at a
-    /// time (Remesh, Shrinkwrap); the rest are a single step.
+    /// time (Remesh); the rest are a single step.
     Operation,
     /// Rebuilding one level's `ModelData` and measuring it; `done`/`total`
     /// count levels.
@@ -62,11 +62,10 @@ pub struct OptProgress<'a> {
     pub stage: OptStage,
     /// The operation being applied, for [`OptStage::Operation`].
     pub op: Option<&'a OpKind>,
-    /// The object it is on right now, for an operation that rebuilds one
-    /// surface at a time. A node name, so it is the user's own word for the
-    /// thing they are waiting on.
+    /// The object it has just finished, for an operation that rebuilds one
+    /// surface at a time. A node name, so it is the user's own word for it.
     pub object: Option<&'a str>,
-    /// How far through this stage, in whatever this stage counts. `total` is 0
+    /// How many are finished, in whatever this stage counts. `total` is 0
     /// when the stage has no denominator, in which case only the stage and its
     /// operation are meaningful.
     pub done: u32,
@@ -88,22 +87,17 @@ impl<'a> OptProgress<'a> {
     /// An operation starting, with no per-object detail.
     pub fn operation(op: &'a OpKind) -> Self {
         Self {
-            stage: OptStage::Operation,
             op: Some(op),
-            object: None,
-            done: 0,
-            total: 0,
+            ..Self::stage(OptStage::Operation)
         }
     }
 
-    /// An operation part way through its objects.
+    /// An operation that has just finished `object`, one of the `done` it is through
+    /// with.
     pub fn object(op: &'a OpKind, object: &'a str, done: u32, total: u32) -> Self {
         Self {
-            stage: OptStage::Operation,
-            op: Some(op),
             object: Some(object),
-            done,
-            total,
+            ..Self::operation_step(op, done, total)
         }
     }
 
@@ -111,22 +105,18 @@ impl<'a> OptProgress<'a> {
     /// the LOD fan-out's levels.
     pub fn operation_step(op: &'a OpKind, done: u32, total: u32) -> Self {
         Self {
-            stage: OptStage::Operation,
-            op: Some(op),
-            object: None,
             done,
             total,
+            ..Self::operation(op)
         }
     }
 
     /// A counted stage with no operation behind it.
     pub fn counted(stage: OptStage, done: u32, total: u32) -> Self {
         Self {
-            stage,
-            op: None,
-            object: None,
             done,
             total,
+            ..Self::stage(stage)
         }
     }
 

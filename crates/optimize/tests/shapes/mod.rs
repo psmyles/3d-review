@@ -8,12 +8,12 @@
 //! fixtures that remain - a cube, Suzanne and a wall - have none of those, so
 //! the suites build them here instead, analytically and deterministically.
 //!
-//! Every shape is an ellipsoid with exact single-vertex poles: a pole ring of
-//! coincident vertices would be a fan of zero-area slivers, which is a fault in
-//! the input rather than anything the rebuild should be judged on. Vertices are
-//! shared within an object and normals are the ellipsoid's own, so the import's
-//! corner split is not reproduced - `process` indexes either layout to the same
-//! mesh.
+//! Every shape but the [`pipe`] is an ellipsoid with exact single-vertex poles: a
+//! pole ring of coincident vertices would be a fan of zero-area slivers, which is
+//! a fault in the input rather than anything the rebuild should be judged on.
+//! Vertices are shared within an object and normals are the surface's own, so the
+//! import's corner split is not reproduced - `process` indexes either layout to
+//! the same mesh.
 
 #![allow(dead_code)]
 
@@ -41,22 +41,7 @@ pub struct Object {
 
 /// Assemble objects into one model, one node per object.
 pub fn model(name: &str, objects: &[Object], material_count: usize) -> ModelData {
-    let mut model = ModelData {
-        name: name.to_owned(),
-        uv_set_names: vec!["UVMap".to_owned()],
-        materials: (0..material_count)
-            .map(|at| MaterialImportDefaults {
-                name: format!("Material{at}"),
-                base_color: Vec3::ONE,
-                smoothness: 0.5,
-                metallic: 0.0,
-                emissive: Vec3::ZERO,
-                emission_factor: 1.0,
-                maps: [None; review_model::MaterialMap::COUNT],
-            })
-            .collect(),
-        ..Default::default()
-    };
+    let mut model = empty(name, material_count);
     for (node, object) in objects.iter().enumerate() {
         let first = model.vertices.len() as u32;
         let rotate = Mat3::from_quat(object.rotation);
@@ -120,18 +105,50 @@ pub fn model(name: &str, objects: &[Object], material_count: usize) -> ModelData
                 false,
             );
         }
-        model.nodes.push(SceneNode {
-            name: object.name.to_owned(),
-            parent: None,
-            mesh_part: Some(node),
-            source_vertex_count: model.vertices.len() - first as usize,
-            transform: Mat4::IDENTITY,
-            rest_local: LocalTransform::IDENTITY,
-            kind: NodeKind::Mesh,
-            bone: None,
-        });
+        let vertices = model.vertices.len() - first as usize;
+        model.nodes.push(mesh_node(object.name, node, vertices));
     }
+    finish(model)
+}
+
+/// A model of `material_count` plain materials with nothing in it yet.
+fn empty(name: &str, material_count: usize) -> ModelData {
+    ModelData {
+        name: name.to_owned(),
+        uv_set_names: vec!["UVMap".to_owned()],
+        materials: (0..material_count)
+            .map(|at| MaterialImportDefaults {
+                name: format!("Material{at}"),
+                base_color: Vec3::ONE,
+                smoothness: 0.5,
+                metallic: 0.0,
+                emissive: Vec3::ZERO,
+                emission_factor: 1.0,
+                maps: [None; review_model::MaterialMap::COUNT],
+            })
+            .collect(),
+        ..Default::default()
+    }
+}
+
+/// The node of the object that is mesh part `part`.
+fn mesh_node(name: &str, part: usize, vertices: usize) -> SceneNode {
+    SceneNode {
+        name: name.to_owned(),
+        parent: None,
+        mesh_part: Some(part),
+        source_vertex_count: vertices,
+        transform: Mat4::IDENTITY,
+        rest_local: LocalTransform::IDENTITY,
+        kind: NodeKind::Mesh,
+        bone: None,
+    }
+}
+
+/// `model` with the figures of what was put in it.
+fn finish(mut model: ModelData) -> ModelData {
     let triangles = model.indices.len() / 3;
+    let material_count = model.materials.len();
     model.triangles = TriangleData {
         to_face: Vec::new(),
         ..std::mem::take(&mut model.triangles)
@@ -151,6 +168,62 @@ pub fn model(name: &str, objects: &[Object], material_count: usize) -> ModelData
     };
     model.recompute_bounds();
     model
+}
+
+/// A pipe standing on end, 2 m across and 1 m tall, with a wall `thickness`
+/// thick: material 0 on the outside and the two rims, material 1 on the inside.
+///
+/// A thin wall that curves is what a coarser surface is hardest to match back to:
+/// its faces are chords, so their middles and its vertices lie off the side they
+/// stand for, and the other side can be the nearer one.
+pub fn pipe(thickness: f32) -> ModelData {
+    const AROUND: u32 = 96;
+    const UP: u32 = 32;
+    let (outside, inside) = (1.0, 1.0 - thickness);
+    let mut model = empty("pipe", 2);
+    // The wall's outline as (radius, height), in the direction that has the wall
+    // on its left: each side then faces the right-hand side of its own direction.
+    let outline = [
+        Vec2::new(inside, 0.0),
+        Vec2::new(outside, 0.0),
+        Vec2::new(outside, 1.0),
+        Vec2::new(inside, 1.0),
+    ];
+    for (side, (steps, material)) in [(1, 0), (UP, 0), (1, 0), (UP, 1)].into_iter().enumerate() {
+        let (from, to) = (outline[side], outline[(side + 1) % outline.len()]);
+        let facing = Vec2::new(to.y - from.y, from.x - to.x).normalize();
+        let first = model.vertices.len() as u32;
+        for around in 0..AROUND {
+            let turn = around as f32 / AROUND as f32;
+            let (sin, cos) = (turn * std::f32::consts::TAU).sin_cos();
+            let sweep = |point: Vec2| Vec3::new(point.x * sin, point.y, point.x * cos);
+            for step in 0..=steps {
+                let along = step as f32 / steps as f32;
+                model.vertices.push(Vertex {
+                    position: sweep(from.lerp(to, along)),
+                    normal: sweep(facing),
+                    uv: Vec2::new(turn, along),
+                    tangent: Vec4::new(1.0, 0.0, 0.0, 1.0),
+                    vertex_color: Vec4::ONE,
+                });
+            }
+        }
+        let at = |around: u32, step: u32| first + around % AROUND * (steps + 1) + step;
+        for around in 0..AROUND {
+            for step in 0..steps {
+                let (a, b) = (at(around, step), at(around + 1, step));
+                let (c, d) = (at(around + 1, step + 1), at(around, step + 1));
+                model.indices.extend_from_slice(&[a, b, c, a, c, d]);
+                for _ in 0..2 {
+                    model.triangles.material.push(material);
+                    model.triangles.node.push(0);
+                }
+            }
+        }
+    }
+    let vertices = model.vertices.len();
+    model.nodes.push(mesh_node("Pipe", 0, vertices));
+    finish(model)
 }
 
 /// A plant's worth of leaves: six thin closed shells, each its own object, set

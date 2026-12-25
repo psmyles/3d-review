@@ -31,7 +31,7 @@ use crate::state::{
 use crate::theme;
 use crate::theme::size;
 use crate::widgets::{
-    Tip, labeled_color_button, labeled_combo, labeled_slider_with_value, panel_grid, tip,
+    Tip, labeled_choice, labeled_color_button, labeled_slider_with_value, panel_grid, tip,
 };
 
 /// What the Inspector emitted this frame, forwarded by the overlay into the
@@ -158,52 +158,42 @@ fn material_section(
         // Workflow: how roughness is authored. Roughness is the native
         // metallic-roughness convention; Smoothness flips the slider + relabels the
         // map row and inverts a bound map in the shader (Unity-style).
-        labeled_combo(
+        let mut workflow = state.workflow;
+        labeled_choice(
             ui,
             Tip::new(keys::ui_inspector::WORKFLOW)
                 .describe(keys::ui_inspector::WORKFLOW_DESCRIPTION)
                 .page(Page::Materials),
             "inspector_workflow",
-            labels::workflow(state.workflow),
-            |ui| {
-                for workflow in RoughnessWorkflow::ALL {
-                    if ui
-                        .selectable_label(workflow == state.workflow, labels::workflow(workflow))
-                        .clicked()
-                        && workflow != state.workflow
-                    {
-                        out.material_edit = Some(MaterialEdit {
-                            index,
-                            change: MaterialChange::Workflow(workflow),
-                        });
-                    }
-                }
-            },
+            &mut workflow,
+            RoughnessWorkflow::ALL,
+            labels::workflow,
         );
+        if workflow != state.workflow {
+            out.material_edit = Some(MaterialEdit {
+                index,
+                change: MaterialChange::Workflow(workflow),
+            });
+        }
 
         // Transparency mode = the material's alpha-compositing mode.
-        labeled_combo(
+        let mut alpha_mode = state.alpha_mode;
+        labeled_choice(
             ui,
             Tip::new(keys::ui_inspector::TRANSPARENCY)
                 .describe(keys::ui_inspector::TRANSPARENCY_DESCRIPTION)
                 .page(Page::Materials),
             "inspector_alpha_mode",
-            labels::alpha_mode(state.alpha_mode),
-            |ui| {
-                for mode in AlphaMode::ALL {
-                    if ui
-                        .selectable_label(mode == state.alpha_mode, labels::alpha_mode(mode))
-                        .clicked()
-                        && mode != state.alpha_mode
-                    {
-                        out.material_edit = Some(MaterialEdit {
-                            index,
-                            change: MaterialChange::AlphaMode(mode),
-                        });
-                    }
-                }
-            },
+            &mut alpha_mode,
+            AlphaMode::ALL,
+            labels::alpha_mode,
         );
+        if alpha_mode != state.alpha_mode {
+            out.material_edit = Some(MaterialEdit {
+                index,
+                change: MaterialChange::AlphaMode(alpha_mode),
+            });
+        }
         if state.alpha_mode == AlphaMode::Clip
             && labeled_slider_with_value(
                 ui,
@@ -604,11 +594,12 @@ fn node_inspector(ui: &mut egui::Ui, state: &mut UiState, model: &ModelData, ind
         crate::widgets::value_row(
             ui,
             Tip::new(keys::ui_inspector::POSITION).page(Page::OutlinerInspector),
-            keys::ui_inspector::position_value(
-                format!("{:.3}", position.x),
-                format!("{:.3}", position.y),
-                format!("{:.3}", position.z),
-            ),
+            keys::ui_inspector::PositionValue {
+                x: format!("{:.3}", position.x),
+                y: format!("{:.3}", position.y),
+                z: format!("{:.3}", position.z),
+            }
+            .text(),
         );
 
         // Skinned-mesh rows: the skinning method the file declared (the viewer

@@ -81,7 +81,7 @@ pub(crate) fn transport_row(ui: &mut egui::Ui, state: &mut UiState, clip: &Anima
     // button from `PANEL_ROW_H`, so every control in the row reads as one band.
     let tile = egui::Vec2::splat(size::PANEL_ROW_H);
     let button = |ui: &mut egui::Ui, icon: &AppIcon, selected: bool, tooltip: Tip| {
-        widgets::icon_tile_button(ui, icon, selected, tooltip, tile, false).clicked()
+        widgets::icon_tile_button(ui, icon, selected, tooltip, tile).clicked()
     };
 
     ui.horizontal(|ui| {
@@ -92,18 +92,20 @@ pub(crate) fn transport_row(ui: &mut egui::Ui, state: &mut UiState, clip: &Anima
         // the seconds to two places - and handed to the message as values, so the
         // words and their order around them are the catalog's.
         let digits = last_frame.to_string().len();
-        let readout = keys::ui_transport::readout(
-            format!("{:>digits$}", clip.frame_at(anim.time)),
-            last_frame as f64,
-            format!("{:.2}", (anim.time - clip.time_begin).max(0.0)),
-        );
+        let readout = keys::ui_transport::Readout {
+            frame: format!("{:>digits$}", clip.frame_at(anim.time)),
+            last: last_frame as f64,
+            seconds: format!("{:.2}", (anim.time - clip.time_begin).max(0.0)),
+        }
+        .text();
         // The frame field is space-padded to a constant width already; the elapsed
         // seconds are not, so the block is measured at the clip's full duration.
-        let widest = keys::ui_transport::readout(
-            last_frame.to_string(),
-            last_frame as f64,
-            format!("{:.2}", clip.duration()),
-        );
+        let widest = keys::ui_transport::Readout {
+            frame: last_frame.to_string(),
+            last: last_frame as f64,
+            seconds: format!("{:.2}", clip.duration()),
+        }
+        .text();
         let readout_width = mono_width(ui, &widest) + size::ANIM_TRANSPORT_GROUP_GAP;
 
         // Six tiles (four transport, loop, curves) and the combo, whose `width` is
@@ -230,7 +232,6 @@ pub(crate) fn transport_row(ui: &mut egui::Ui, state: &mut UiState, clip: &Anima
                 .with_options()
                 .page(Page::PanelsAnimationCurves),
             tile,
-            true,
         );
         if curves.clicked() {
             anim.show_curves = !anim.show_curves;

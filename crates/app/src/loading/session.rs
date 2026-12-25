@@ -10,9 +10,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use review_import::StagedImport;
+use review_import::{ImportWarning, StagedImport};
+use review_labels::import::explain_import_warning;
 use review_model::{AttachedAnimation, Binding, ModelData};
-use review_ui::{ActivityId, NoticeKind};
+use review_ui::NoticeKind;
 
 use super::classify::{FileShape, LeftOut, Matcher, Plan, Rig, Session, classify};
 use super::measure::MeasureJob;
@@ -65,7 +66,6 @@ impl App {
         intent: OpenIntent,
         parsed: Vec<(PathBuf, StagedImport)>,
         started: Instant,
-        activity: ActivityId,
     ) -> Option<MeasureJob> {
         if parsed.is_empty() {
             return None;
@@ -78,9 +78,9 @@ impl App {
                 has_clips: !staged.model.animations.is_empty(),
             })
             .collect();
-        let session = if self.scene_model.is_empty() {
+        let session = if self.scene.model.is_empty() {
             Session::Empty
-        } else if self.scene_model.has_geometry() {
+        } else if self.scene.model.has_geometry() {
             Session::Rig
         } else {
             Session::StandIn
@@ -88,7 +88,7 @@ impl App {
         let plan = {
             let models: Vec<&ModelData> = parsed.iter().map(|(_, staged)| &staged.model).collect();
             let matcher = ModelMatcher {
-                current: &self.scene_model,
+                current: &self.scene.model,
                 files: &models,
             };
             classify(intent, session, &shapes, &matcher)
@@ -107,7 +107,7 @@ impl App {
                 // if it fails it stays so, with its attached files still indexed
                 // by these paths.
                 let mut paths: Vec<PathBuf> = take(rig).map(|(path, _)| path).into_iter().collect();
-                paths.extend(self.scene_files.iter().cloned());
+                paths.extend(self.scene.files.iter().cloned());
                 paths.extend(
                     (0..shapes.len()).filter_map(|index| take(index).map(|(path, _)| path)),
                 );
@@ -115,9 +115,8 @@ impl App {
                     "{} takes over from the skeleton standing in",
                     paths[0].display()
                 );
-                // Supersedes parses only: the stand-in goes on being measured,
-                // since it is what stays on screen should the re-parse fail.
-                self.supersede_loads();
+                // The stand-in goes on being measured, since it is what stays on
+                // screen should the re-parse fail.
                 self.start_request_now(LoadRequest {
                     paths,
                     intent: OpenIntent::NewSession,
@@ -130,18 +129,13 @@ impl App {
                 left_out,
             } => {
                 let (rig_path, StagedImport { model, extras }) = take(rig)?;
-                let repairs = extras.warnings().to_vec();
+                let warnings = extras.warnings().to_vec();
+                let reload = intent == OpenIntent::Reload;
                 let model = Arc::new(model);
-                // Replacing the model is what supersedes the old one's measuring,
-                // here rather than when the request was made.
-                let generation = self.apply_new_model(
-                    &rig_path,
-                    Arc::clone(&model),
-                    started.elapsed(),
-                    intent == OpenIntent::Reload,
-                );
-                self.report_repairs(&rig_path, &repairs);
-                let attached = self.attach_parsed(&model, attach.into_iter().filter_map(&mut take));
+                self.apply_new_model(&rig_path, Arc::clone(&model), started.elapsed(), reload);
+                self.report_import_warnings(&rig_path, &warnings, intent);
+                let attached =
+                    self.attach_parsed(&model, attach.into_iter().filter_map(&mut take), intent);
                 // After its animation files, so the model is the newest entry in
                 // Open Recent: reopening it from a fresh start opens the model, not
                 // one of its animations on its own.
@@ -152,8 +146,7 @@ impl App {
                     .collect();
                 self.report_left_out(left_out);
                 Some(MeasureJob {
-                    generation,
-                    activity,
+                    wanted: self.loads.model_token(),
                     model,
                     new_model: Some(extras),
                     attached,
@@ -161,16 +154,16 @@ impl App {
                 })
             }
             Plan::Attach { attach, left_out } => {
-                let model = Arc::clone(&self.scene_model);
-                let attached = self.attach_parsed(&model, attach.into_iter().filter_map(&mut take));
+                let model = Arc::clone(&self.scene.model);
+                let attached =
+                    self.attach_parsed(&model, attach.into_iter().filter_map(&mut take), intent);
                 let left_out = left_out
                     .into_iter()
                     .filter_map(|(index, why)| take(index).map(|(path, _)| (path, why)))
                     .collect();
                 self.report_left_out(left_out);
                 (!attached.is_empty()).then(|| MeasureJob {
-                    generation: self.measure_generation(),
-                    activity,
+                    wanted: self.loads.model_token(),
                     model,
                     new_model: None,
                     attached,
@@ -181,21 +174,21 @@ impl App {
     }
 
     /// Show `model` as the session's model, and re-point every piece of
-    /// dependent state (framing, stats, materials, undo) at it. Returns the
-    /// generation it is measured under. A `reload` of the file on screen keeps
-    /// the view where it was rather than framing the model again.
+    /// dependent state (framing, stats, materials, undo) at it. A `reload` of the
+    /// file on screen keeps the view where it was rather than framing the model
+    /// again, and everything the user did to it.
     fn apply_new_model(
         &mut self,
         path: &Path,
         model: Arc<ModelData>,
         elapsed: Duration,
         reload: bool,
-    ) -> u64 {
+    ) {
         // Loading into the empty viewport (first load, or after Ctrl+N) shows
         // the model already framed — a fly-in from the home view would only
         // delay it. Replacing an already-loaded model keeps the animated
         // re-frame so the view change reads as a transition.
-        let animate_framing = !self.scene_model.is_empty();
+        let animate_framing = !self.scene.model.is_empty();
         let stats = model.stats;
         log::info!(
             "loaded {} in {:.2} s: {} polygons, {} triangles, {} vertices, \
@@ -214,35 +207,32 @@ impl App {
             stats.clip_count,
             stats.source_unit_meters,
         );
-        let (materials_snapshot, material_revision) = if let Some(renderer) = self.renderer.as_mut()
-        {
-            if !reload {
-                frame_camera_to_model(renderer, &model, animate_framing);
-                renderer.reset_uv_camera();
-            }
-            // Seed the editable material table from the import defaults.
-            renderer.set_model_materials(&model.materials);
-            (renderer.material_snapshot(), renderer.material_revision())
-        } else {
-            (Vec::new(), 0)
-        };
-        self.ui.materials_snapshot = materials_snapshot;
-        self.ui.material_revision = material_revision;
-        let generation = self.replace_scene_model(model, vec![path.to_path_buf()]);
+        if !reload && let Some(renderer) = self.renderer.as_mut() {
+            frame_camera_to_model(renderer, &model, animate_framing);
+            renderer.reset_uv_camera();
+        }
+        self.replace_scene_model(model, vec![path.to_path_buf()], reload);
         let label = file_label(path);
         self.set_window_title(Some(&label));
         let seconds = format_load_time(elapsed);
         self.notifications.success(if reload {
-            keys::app_notifications::reloaded(label, seconds)
+            keys::app_notifications::Reloaded {
+                file: label,
+                seconds,
+            }
+            .text()
         } else {
-            keys::app_notifications::loaded(label, seconds)
+            keys::app_notifications::Loaded {
+                file: label,
+                seconds,
+            }
+            .text()
         });
         // Its folder joins the watch, for Reload Changed Files.
         self.watch_file(path);
         // A gate run starts measuring from here — the first present with the
         // model actually on screen (`gate.rs`); no-op otherwise.
         self.gate_model_ready(path);
-        generation
     }
 
     /// Attach each of `files` to `model`, the session's model, and say so.
@@ -251,10 +241,11 @@ impl App {
         &mut self,
         model: &ModelData,
         files: impl Iterator<Item = (PathBuf, StagedImport)>,
+        intent: OpenIntent,
     ) -> Vec<(usize, Arc<AttachedAnimation>)> {
         let mut attached = Vec::new();
         // What the notice names when one file was attached. Kept from the loop
-        // rather than looked up again by file index, which assumes `scene_files`
+        // rather than looked up again by file index, which assumes `Scene::files`
         // lines up with the attached list one for one.
         let mut last_label = String::new();
         for (path, staged) in files {
@@ -265,7 +256,7 @@ impl App {
                 model: source,
                 extras,
             } = staged;
-            self.report_repairs(&path, extras.warnings());
+            self.report_import_warnings(&path, extras.warnings(), intent);
             drop(extras);
             let animation = Arc::new(AttachedAnimation::new(model, source, file_stem(&path)));
             let matched = animation.node_map.iter().flatten().count();
@@ -286,7 +277,7 @@ impl App {
             );
             self.warn_mismatch(model, &path, &animation);
             self.ui.attach_animation(Arc::clone(&animation));
-            self.scene_files.push(path.clone());
+            self.scene.files.push(path.clone());
             self.remember_recent_file(&path);
             last_label = file_label(&path);
             attached.push((self.ui.attached_animations.len(), animation));
@@ -298,15 +289,21 @@ impl App {
         match attached.as_slice() {
             [] => {}
             [_] => {
-                self.notifications
-                    .success(keys::app_notifications::attached(clips as f64, last_label));
+                self.notifications.success(
+                    keys::app_notifications::Attached {
+                        clips: clips as f64,
+                        file: last_label,
+                    }
+                    .text(),
+                );
             }
-            several => self
-                .notifications
-                .success(keys::app_notifications::attached_files(
-                    clips as f64,
-                    several.len() as f64,
-                )),
+            several => self.notifications.success(
+                keys::app_notifications::AttachedFiles {
+                    clips: clips as f64,
+                    count: several.len() as f64,
+                }
+                .text(),
+            ),
         }
         attached
     }
@@ -323,38 +320,51 @@ impl App {
             log::warn!("{}: {line}", path.display());
         }
         let model_label = self
-            .scene_files
+            .scene
+            .files
             .first()
             .map(|path| file_label(path))
             .unwrap_or_default();
         self.notifications.report(
             NoticeKind::Warning,
-            keys::app_notifications::attached_mismatch(file_label(path), model_label),
+            keys::app_notifications::AttachedMismatch {
+                file: file_label(path),
+                model: model_label,
+            }
+            .text(),
             lines,
         );
     }
 
-    /// One card saying what the import had to leave out of `path` to load it at
-    /// all: a malformed animation key, blend shape or skin binding is dropped on
-    /// its own rather than failing the file (`review_import`'s funnel repair). The
-    /// lines are the import's own diagnostics, passed through as a message variable
-    /// like any other error detail.
-    fn report_repairs(&mut self, path: &Path, repairs: &[String]) {
-        if repairs.is_empty() {
-            return;
+    /// Say what `path` loaded without.
+    ///
+    /// What is wrong with the file goes on one card that waits to be read: a
+    /// malformed key, shape, binding or primitive is dropped on its own rather than
+    /// failing the file. What the reader has no place for yet is not the file's
+    /// fault, so it is a passing notice, and not repeated each time the file is
+    /// saved and reloaded.
+    fn report_import_warnings(
+        &mut self,
+        path: &Path,
+        warnings: &[ImportWarning],
+        intent: OpenIntent,
+    ) {
+        let mut lines = Vec::new();
+        for warning in warnings {
+            log::warn!("{}: loaded without: {warning:?}", path.display());
+            if !warning.is_unsupported() {
+                lines.push(explain_import_warning(warning));
+            } else if intent != OpenIntent::Reload {
+                self.notifications.info(explain_import_warning(warning));
+            }
         }
-        for line in repairs {
-            log::warn!("{}: {line}", path.display());
+        if !lines.is_empty() {
+            self.notifications.report(
+                NoticeKind::Warning,
+                keys::app_notifications::loaded_with_repairs(file_label(path)),
+                lines,
+            );
         }
-        let lines = repairs
-            .iter()
-            .map(|line| keys::app_notifications::import_repair_line(line.clone()))
-            .collect();
-        self.notifications.report(
-            NoticeKind::Warning,
-            keys::app_notifications::loaded_with_repairs(file_label(path)),
-            lines,
-        );
     }
 
     /// One card listing every file of a request that was not loaded, and why.
@@ -363,7 +373,8 @@ impl App {
             return;
         }
         let model = self
-            .scene_files
+            .scene
+            .files
             .first()
             .map(|path| file_label(path))
             .unwrap_or_default();
@@ -375,10 +386,11 @@ impl App {
                     LeftOut::SecondModel => {
                         keys::app_notifications::not_loaded_second_model(file_label(path))
                     }
-                    LeftOut::NoMatch => keys::app_notifications::not_loaded_no_match(
-                        file_label(path),
-                        model.clone(),
-                    ),
+                    LeftOut::NoMatch => keys::app_notifications::NotLoadedNoMatch {
+                        file: file_label(path),
+                        model: model.clone(),
+                    }
+                    .text(),
                 }
             })
             .collect();

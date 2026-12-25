@@ -27,12 +27,25 @@ under.
 
 ## Testing and CI
 
-**There is no CI; the gate is `scripts/check.ps1` (or `.sh`).** It runs fmt,
-clippy (the workspace, and `review-render` with its `bake` feature, which nothing
-else compiles), the tests with `REVIEW_REQUIRE_FIXTURES=1` — so a suite that
-cannot find its fixture or vendored tree *fails* rather than printing "skipping"
-— and the shader bytecode check. **A real GPU is required for render checks**,
-which stay manual.
+**The gate is `scripts/check.ps1` (or `.sh`); run it before calling a change
+done.** It runs fmt, clippy (the workspace, and `review-render` with its `bake`
+feature, which nothing else compiles), the tests with `REVIEW_REQUIRE_FIXTURES=1`
+— so a suite that cannot find its fixture *fails* rather than printing
+"skipping" — and the shader bytecode check. Every build is `--locked`.
+
+**GitHub runs the same scripts on Windows, macOS and Linux**, for every push to
+`main` and every pull request (`.github/workflows/check.yml`), because no one
+machine can: clippy on a Mac never compiles `d3d11.rs`, `vulkan.rs` or the Explorer
+extension. A new check therefore goes in the scripts, never in the workflow alone.
+`rust-toolchain.toml` tracks stable, so a new Rust release can fail the gate on a
+lint that did not exist the day before.
+
+**The tests that draw need a graphics device.** The gate fails without one
+(`REVIEW_GPU_TESTS=require`), `-NoGpu` / `--no-gpu` leaves them out (`skip`), and a
+plain `cargo test` runs them where there is a device and skips them where there is
+none. On GitHub they run on Windows' WARP and on Linux's lavapipe; not on its Macs,
+which are virtual machines whose graphics device loses texture writes. Whether a
+picture *looks* right is still checked by eye.
 
 **`crates/optimize` carries two integration suites over the real fixtures** in
 `assets/test_models`, both of which have already caught bugs the synthetic demo
@@ -40,7 +53,7 @@ cube could not: `tests/real_models.rs` (welds, LOD targets, per-triangle tag
 survival, exclusions) and `tests/export_round_trip.rs`, which checks every written
 FBX by **reading it back** through the vendored ufbx reader — the writer's own
 return value only proves it did not error. Each test skips itself when its fixture
-or a vendored tree is absent. `tests/remesh.rs` and `tests/remesh_fidelity.rs`
+is absent. `tests/remesh.rs` and `tests/remesh_fidelity.rs`
 are the Remesh pair — see [Remesh](#remesh) for why validity alone is not enough.
 
 **A fixture that leaves the repo takes its tests' meaning with it.** The
@@ -64,8 +77,8 @@ can change without a change here. Asked for without the variable, they fail
 rather than skip. Everything else uses the committed fixtures.
 
 **The output's bytes are pinned across OSes** (D27). `review-cli`'s
-`tests/determinism.rs` runs `optimize` through four stacks over the committed
-fixtures, and compares every file's SHA-256 with `tests/determinism.sha256`.
+`tests/determinism.rs` runs `optimize` over the committed fixtures, through stacks
+that between them hold every operation, and compares every file's SHA-256 with `tests/determinism.sha256`.
 The hashes were recorded on one OS and are checked on the others, so a failure
 on one machine only is two toolchains rounding differently: find the operation
 the named files share and make it agree, rather than re-recording. Both
@@ -97,8 +110,8 @@ different path — turns that off for the vertices it touched. Check with
 printed through `f64` (`-0.3799999952316284`); the writer prints the shortest
 `f32` (`-0.38`). They are the same number: compare glTF JSON in `f32`.
 
-**Render checks can be scripted, headlessly.** `review-snapshot` (see
-[ARCHITECTURE](ARCHITECTURE.md#snapshot--review-snapshot)) draws through the
+**Render checks can be scripted, headlessly.** `review3d-cli render` (its engine
+is [`snapshot`](ARCHITECTURE.md#snapshot--review-snapshot)) draws through the
 real renderer on a windowless GPU and writes PNGs; `--compare` turns "the
 shading looks different" into a number — the per-pixel angle between two
 meshes' shading normals from the same cameras — and `--inspect` says what a
@@ -106,9 +119,9 @@ simplifier did to the vertices. It still needs a real GPU, so it is a tool to
 run by hand, not a test.
 
 On Linux it needs no GPU at all: Mesa's lavapipe is a Vulkan device too, and
-`VK_LOADER_DRIVERS_SELECT='*lvp*' review-snapshot ...` renders on the CPU. A debug
+`VK_LOADER_DRIVERS_SELECT='*lvp*' review3d-cli render ...` renders on the CPU. A debug
 build there loads the Khronos validation layer when `vulkan-validation-layers` is
-installed, and the snapshot tool prints its warnings and sokol's to stderr; a clean
+installed, and the engine prints its warnings and sokol's to stderr; a clean
 run says nothing (`VK_LOADER_DEBUG=layer` shows the layer was loaded).
 
 **The shaders are validated by the build, not by a test.** `fxc /WX` (or `xcrun
@@ -129,6 +142,12 @@ bake, `recompute_bounds` — therefore sees the bind pose. `model.bounds` is mea
 through `review_model::anim` at import, and the Opt workspace (which shows the bind
 pose on purpose) passes no pose.
 
+Passing no pose draws the buffers, so a program that forgets one shows every skinned
+model as it was bound: a character lying flat, limbs splayed, where the viewer has it
+standing. With no clip on, hand over `anim::rest_deform`, which is `None` only for a
+model that needs none. The viewer evaluates the same pose on buffers it keeps for
+playback, and a test in `frame.rs` holds the two equal.
+
 Every *box* is measured in the pose on screen, never from the buffer: for a model
 that deforms, `ModelData::visible_bounds` (Visible Only) goes through
 `anim::visible_rest_bounds` and `selection_bounds` (Only Selection, and `F` on a
@@ -146,7 +165,7 @@ their builders take the slot's lanes (`geometry::deform::corner_deform`). A
 builder that pushes `NO_DEFORM` for mesh geometry silently draws the bind pose
 over the skinned mesh.
 
-Static geometry (grid, bounding box, pivot, UV) is `NO_DEFORM`; the skeleton
+Static geometry (UV grid, bounding box, pivot, UV) is `NO_DEFORM`; the skeleton
 overlay uses `node_deform`.
 
 ### A clip's bounds cost the *animated* part of the scene, not the mesh
@@ -227,13 +246,15 @@ rig is saved at 24 fps and its animations at 30 — so a caller-supplied rate wa
 standing invitation to number one file's clip by the other's. `ModelData::
 frame_rate` is still there, but only as the scene setting a re-export declares.
 
-### A drop of several files is several events
+### Several files opened at once are several events
 
 winit delivers a multi-file drop as one `DroppedFile` per file, back to back.
 Opening each as it arrived made every file supersede the one before it, so a
 rig and its animations dropped together loaded only the last of them. The paths
-are gathered in `LoadQueue::dropped` and opened as one request from
-`about_to_wait`, by which point the whole drop has been delivered.
+are gathered by `Loads::gather` and opened as one request from
+`about_to_wait`, by which point the whole drop has been delivered. Files opened
+together from Finder (`UserEvent::OpenPath`, D14) arrive the same way and are
+gathered the same way.
 
 ### Name matching takes exact names first, across the whole file
 
@@ -338,6 +359,34 @@ slot empty fails validation, a bound slot the shader does not declare is ignored
 and applying a uniform block it does not declare fails. That is why the clip
 passes can bind the whole material set where the program reads only its opacity.
 
+### Lines draw after the MSAA pass, and their depth is a redraw
+
+At 2x and up every line view goes in `record_line_pass`, a single-sample pass over
+the *resolved* colour and ambient, opened after the mesh, the hover and selection
+fills and the x-ray ghost. At 1x there is no such pass, so the same lines are drawn
+**last** in the scene pass; drawn between the fills there, the two would layer
+differently and the picture would change with the anti-aliasing level. What has to
+lie *under* a later draw cannot be in the line pass: the UV view's 0..1 grid, under
+the texture and the island fill, is drawn in the MSAA pass through
+`ScenePipelineSet::underlay_line`, and it is the only one.
+
+sokol resolves no depth, and a multisampled depth buffer cannot be sampled
+portably, so `draw_depth_prepass` draws the mesh again, depth only, with the draw
+list, the culling, the alpha cut-out and the depth bias of the shaded mesh. Give one
+of the two something the other does not have and lines show through a surface or
+vanish into it. It draws into `TargetSet::scratch_depth`, which the GTAO G-buffer
+pass clears and uses as well: the line pass closes before that one opens.
+
+### The floor grid takes no derivatives and clamps its own depth
+
+`fs_grid` meets each pixel's ray with the plane y = 0. Its line widths and spacing come
+from the pixel's footprint worked out in closed form, never from `dFdx` / `fwidth`: at
+the horizon neighbouring pixels hit the floor kilometres apart, or not at all, and a
+derivative across them draws a band of noise. It writes the floor's depth clamped to
+0..1, because an orthographic view's depth range is fit to the model and the floor goes
+on past both ends of it. The axes are found as lines in space rather than on the plane,
+or they would vanish when the floor is seen edge-on (`the_floor_grid_has_no_end`).
+
 ### A GTAO depth chain cannot live in one image's mips
 
 sokol refuses to bind an image as a texture in the same pass that attaches it
@@ -395,13 +444,19 @@ after a slider tick, say — would never schedule the follow-up that converges i
 It sets `redraw.requested` after `render_scene` instead, which is the same
 coalescing path input events take and is paced identically.
 
-What is in the reset key matters as much as what is not. The selection highlight
+The reset key (`AoKey`) has to hold everything the passes read, or a settled picture
+keeps the shadows of a surface that is gone: a leaf card whose opacity map arrives
+late, the shadow of the whole card. `AoKey::new` therefore answers for every field of
+the frame, the look and the debug options by name, and a new one does not compile
+until it is decided there. What is not in it matters as much. The selection highlight
 colour never touches the G-buffer, so including it would restart the average for
 nothing; the MSAA level does not either, since the
 GTAO targets are single-sample by design and an AA change does not recreate them.
-The hidden-mesh set reaches the key as `ModelSlot::visibility_generation` — a
-counter bumped when the visibility list is rebuilt — because the key is compared
-every frame and must not walk a `Vec`.
+The hidden meshes and the materials reach the key as counters, because it is compared
+every frame and must not walk a `Vec`: `ModelSlot::visibility_generation`, bumped when
+the visibility list is rebuilt, and `MaterialTable::cutout_revision`, bumped when an
+alpha-clipped material cuts something else away and not when it is only shaded
+differently.
 
 **A view that runs no AO must say so.** Every render entry point
 (`SceneGpu::render`, `render_opt`, `render_uv`, `render_aud_split`,
@@ -436,7 +491,7 @@ resize. It relies on targets being made between passes, never inside one.
 
 ### Derived views: follow the ensure/free pattern
 
-CPU-side vertex generation (grid, wireframe, face and vertex normal lines) lives
+CPU-side vertex generation (wireframe, face and vertex normal lines) lives
 in `crates/render/src/geometry/`, one file per category; `scene/slot.rs`
 (`ModelSlot` / `DerivedViews`) owns the per-model GPU state and its bake keys.
 
@@ -446,10 +501,16 @@ buffer exists only while its toggle is on, and is rebuilt live when its baked
 length or colour drifts. Add new debug views by following that pattern, and give
 every one a free arm on *each* path that leaves its view — including a switch to
 another workspace, which runs a different `render_*` entry point that never
-calls the view's `sync_*` at all. `SceneGpu::release_opt_views` and
-`release_uv_views` are those arms for the Opt-only and UV-only resources. The Aud
-split draws through the second target set itself, so it calls only the
-mesh-derived half, `release_opt_derived`.
+calls the view's `sync_*` at all. A new field of `DerivedViews` gets the last of
+those for nothing: `ModelSlot::release_scene_views`, which the UV and Tex viewports
+call, names what it *keeps*. `SceneGpu::release_opt_views` and `release_uv_views` are
+the arms for the Opt-only and UV-only resources. The Aud split draws through the
+second target set itself, so it calls only the mesh-derived half,
+`release_opt_derived`.
+
+`what_the_scene_derives_is_freed_where_it_is_not_drawn` in `render/tests/gpu.rs`
+counts the device's buffers and images across every switch. Switch a new view on in
+its `everything_derived`.
 
 A `sync_*` must compare against the **borrowed** frame inputs and only `to_vec()`
 its bake key on the rebuild path, so a steady-state frame allocates nothing.
@@ -500,7 +561,7 @@ towards the pivot and, on anything deeper than the view is tall, into the model 
 it used to cut a facade open when the user zoomed in on a window. The orthographic
 picture does not depend on where its eye sits along the axis, so it is drawn from
 its own eye (`OrbitCamera::eye_for`), backed off until the framed content's sphere
-(`scene_center`, `scene_radius` widened to the grid) starts past the near plane,
+(`scene_center`, `scene_radius` or at least 2 m) starts past the near plane,
 with the far plane stretched to its back (`near_far_for`): no zoom, pan, orbit or
 flight clips it (`an_orthographic_view_never_clips_the_model`). **Anything that
 works in orthographic view space** — the scene uniforms' eye and view matrix, the
@@ -518,8 +579,26 @@ The decoders accept 30000 px, but D3D11 and Metal stop at 16384. A refused
 upload used to fail every frame's material sync — the 3D view stopped drawing —
 and rebuild the whole CPU mip chain on each redraw. `Texture::rgba8_mipped_or_white`
 drops the levels above `max_image_size_2d` from the image's chain and makes the
-first that fits the base, and a refused upload still caches its fallback against
-the decoded image so it is not retried every frame.
+first that fits the base. An upload that is refused all the same, for want of
+memory, costs that texture alone: the slot draws its fallback, the refusal is
+remembered for as long as the decoded image is, so nothing retries it, and
+`Renderer::take_refused_textures` names the file once for the viewer's notice. The
+UV and Tex viewports treat the picture they were asked to show the same way.
+
+### What the device refuses is on record as built
+
+The mesh and every view derived from it are built when their bake key moves. A key
+recorded only after a successful upload never moves for a refused one: the whole
+buffer was built again for every frame, and every frame failed. So the key is
+recorded either way (`line_views::rebuild`, and `sync_mesh`), the frame is drawn
+without the buffer, and the first refusal is what `Renderer::render_*` hands back at
+the end of it, once. Switching the view off and on, or changing what it is made
+from, asks again. Two views cannot simply be left out: a heat map draws no surface,
+since the mesh's own vertex colors would be read as its values, and a refused list of
+visible parts draws the whole mesh rather than nothing. The old buffer always goes
+before the new one is made, as the render targets do, since a full device has room
+for one and not for two. The render targets themselves are the exception: with none
+there is nothing to draw into, so they fail the frame and are asked for again.
 
 ---
 
@@ -540,15 +619,29 @@ coordinates, or the reverse, and the geometry reads back off by their ratio,
 which no error reports.
 
 The matching coordinate scale is applied **once, at the top of the hierarchy**:
-`place_node` builds the chain against a root frame of `1/per_meter` instead of
-the identity. Applying it per *local* value double-counts, because import parks
-the unit normalization in the node transforms themselves — so the node inverse
-`build_mesh` runs the geometry through already returns the source's unit. That
-double-count cancelled in the positions (a 100× subtree under a 100× too-small
-node scale) and passed every bounds round trip, but it left the reimported
-`geometry_to_world` at 1e-4 and the cofactor matrix ufbx derives normals from at
-1e-8 — under the reader's epsilon, so every normal fell back to a constant
-`(0, 1, 0)` and the exported mesh came back lit but featureless.
+`export/nodes.rs` works a top node out against a root frame of `1/per_meter`
+instead of the identity. Applying it per *local* value double-counts, because
+import parks the unit normalization in the node transforms themselves — so the
+node inverse `build_mesh` runs the geometry through already returns the source's
+unit. That double-count cancelled in the positions (a 100× subtree under a 100×
+too-small node scale) and passed every bounds round trip, but it left the
+reimported `geometry_to_world` at 1e-4 and the cofactor matrix ufbx derives
+normals from at 1e-8 — under the reader's epsilon, so every normal fell back to a
+constant `(0, 1, 0)` and the exported mesh came back lit but featureless.
+
+### A scaled node whose child ignores the scale is read as two
+
+A child with `InheritType` 0 (`RrSs`) or 2 (`Rrs`, Maya's segment scale
+compensation) does not get its parent's scale, so ufbx gives the parent an
+unnamed *scale helper* below it and moves onto that the node's `Lcl Scaling` with
+its curves, its `Geometric*` properties and its attribute: the mesh, the bone, and
+the skin clusters that name it. The node itself is left with the defaults.
+
+The helper is not written, since a reader makes its own from the `InheritType` it
+finds. So `authored_node` puts what the helper holds back on the node, and
+whatever names the helper finds the node it was added to (`NodeTree::placed`).
+Leaving it out with everything on it lost the scale of every such joint, and a
+scaled part with a mesh of its own could not be exported at all.
 
 ### A normal transposes the forward matrix, not the inverse
 
@@ -596,9 +689,9 @@ silently re-skins vertices to a neighbour's bones.
 its corners; an operation that keeps triangles whole (filter, prune, the
 cache/overdraw reorders) reconciles it by canonical triangle content, dropping
 faces that lost a triangle; a simplify clears it, and the export writes that
-level as triangles — with a note naming the operation only when the source part
-actually had quads or n-gons, since most game assets are triangles already and
-lose nothing. The processed `ModelData`
+level as triangles, without a note: that is what a simplify does. A glb holds
+only triangles, so there a level that still has quads does get one. The processed
+`ModelData`
 still carries no `faces` / `to_face` — the renderer assumes the corner-split
 layout — so the polygons live in `ProcessedLod::carry`, which only the exporter
 reads. `face_group` there is the group *id* (`face_groups[i].id`), not ufbx's
@@ -625,6 +718,23 @@ transforms, every blend shape of a Maya-default rig moved its vertices but never
 changed its shading. The export inverts it with `Lᵀ / |det L|^(1/3)` and must not
 normalize the result — a delta is a difference of normals, and its length is the
 shape's.
+
+### Faces are wound in the world, whatever their node does
+
+`ModelData`'s vertices are in world space, so its winding is too: every triangle
+and every polygon's run of corners goes counter-clockwise about its outside
+*there*. A node whose transform mirrors (`review_model::mirrors`, a negative
+determinant) turns its geometry inside out on the way, so both importers turn each
+of its faces back, and a writer putting geometry into that node's own space turns
+them again. In the FBX bridge the turn is one function, `review_import_turned`,
+because the source capture numbers corners by the order the geometry pass filled
+them: its edges and its colour sets are wrong the moment the two disagree.
+
+The FBX path used to keep the file's order and leave the correction to whoever
+read it. The inside-out check made it; the viewport and the exporter did not, so
+a mirrored part passed its audit, was drawn with only its insides showing, and
+left as glTF the wrong way out. Don't add a mirror sign to a new reader of the
+winding - if one seems to need it, the importer is what is wrong.
 
 ### Tangents ride the positions' map, and a mirroring node flips their handedness
 
@@ -724,9 +834,27 @@ array* — so vertex-mapped values become `ByVertice` + `IndexToDirect` with a
 per-control-point index. That is legal FBX that no reader assuming an indexed
 UV or colour layer is per polygon vertex can load: Unity rejects the mesh with
 "has invalid UV coordinates" / "invalid vertex Colors" and blames the exporting
-tool. `export_bridge.c` therefore uses the `*_indexed` setters with the mesh's own
-index buffer. Normals are unaffected — their layer forbids indices, so they stay
-vertex-mapped and `Direct`.
+tool. `export_bridge.c` therefore uses the `*_indexed` setters with an index per
+corner. The normal, tangent and binormal layers forbid indices, so those are
+`Direct`: one per control point where no point has several, else one per corner.
+
+### An FBX has one control point per point of the surface
+
+A processed level has a vertex per combination of position, normal, UV and colour,
+24 for a cube, and written one control point each, every hard edge and UV seam
+opens in Maya or Blender as a tear: the edge is two borders, a smooth or a bevel
+stops there, a skin has the point's weights twice. `export/points.rs` says which
+vertices are one point, and three things about it are not obvious:
+
+- **The file's own points win over places.** `LevelCarry::source_corner` leads back
+  to the FBX control point, and two points at one place stay two: artists leave
+  seams open on purpose. A glTF's vertices, and those of a rebuilt surface, have
+  nothing but their places, and are joined over the edges two faces share.
+- **Never weld by place alone.** It puts a two-sided card's back on the points of
+  its front, and Blender's importer throws one of two faces on the same points away.
+- **A UV entry belongs to one point.** Maya and 3ds Max join UVs by the *entry* the
+  corners name, not by its value: an entry per vertex cuts the UVs at every hard
+  edge, and an entry per distinct value sews overlapping islands together.
 
 ### Recovering from a malformed index drops the whole triangle, never one corner
 
@@ -740,16 +868,36 @@ and skip the triangle as a unit. `export` additionally consults the same check
 from its per-face material loop, since skipping in one loop and not the other
 mis-assigns every subsequent material.
 
+### In glTF a vertex is not a point
+
+`corner_to_logical` is the file's own numbering, and the two formats number
+different things. An FBX control point is a place on the surface, with normals and
+UVs kept apart from it. A glTF vertex is a place *and* what is on it, so the same
+place is there again for every normal, UV or colour the faces around it disagree
+on. Two faces that meet at a hard edge or a UV seam share a control point in FBX
+and nothing at all in glTF. Asked of the file's numbers, a glTF cube is six
+sheets: no hard edges, no seams, only open borders.
+
+So whatever asks where faces *meet* goes through `topology::logical_ids`, which
+welds a glTF model's corners by exact position per object, and whatever asks about
+the file's own vertices (the skin, an export, the numbers in a report) uses
+`corner_to_logical`. The weld has one blind spot the FBX numbering does not: two
+closed shells that touch along an edge look joined there, and so do the two sides
+of a leaf. The non-manifold check lets an edge through in glTF when its faces pair
+up, one walking it each way, because nothing in the file can tell the two apart.
+
 ### One bad key, shape or binding must not cost the artist the model
 
 The bridge copies animation keys, blend-shape values, bind matrices and stack
-ranges as the file has them, and `validate_deform` — the funnel's last guard —
-rejects any non-finite value or reversed range. Left at that, one NaN key failed
+ranges as the file has them, and the funnel's last guard (`ModelData::validate`)
+rejects any non-finite value or reversed range in the deform data. Left at that, one NaN key failed
 the whole load. `import::repair` runs just before the guard and drops only the bad
 piece (a key, a channel, a shape's offsets, a cluster) or plays an unusable clip
 range over its keys, renumbering nothing, and says what it did:
 `PendingExtras::warnings`, which the viewer shows as one card per file and the
-CLI as warnings. An optional capture layer that cannot be read (a second colour
+CLI as warnings. A vertex whose *position* is not a number is another matter: it
+stays, since a mesh minus some of its vertices is a different mesh, and it is
+counted, warned about, kept out of the bounds and reported by the audit. An optional capture layer that cannot be read (a second colour
 set, a vertex crease) is skipped the same way rather than dropping the whole
 capture, and each embedded image is stored once however many textures share it.
 
@@ -820,7 +968,7 @@ its vertices off the source positions, and re-derives the normals even where it
 keeps a position.
 
 `WithAttributes` now does both through `meshopt_simplifyWithUpdate`, and it is
-the default. Measured with `review-snapshot --compare` over ten assets, eight
+the default. Measured with `review3d-cli render --compare` over ten assets, eight
 views, three levels each, at equal triangle counts: survivors kept as they were,
 11.5 degrees; attributes weighed but nothing moved, 6.0; weighed and refit, 4.7,
 with the silhouette tighter too. **Refitting is most of it** — refit alone, with
@@ -894,12 +1042,9 @@ Nothing defines `NDEBUG` for the vendored tree, so upstream's C `assert`s are
 compiled into release builds too, and a failed one aborts — it is not a Rust
 panic and nothing catches it. Every wrapper in `crates/optimize/src/meshopt/`
 therefore rejects in Rust whatever upstream asserts on before the call: whole
-triangles and in-range indices, exact stream lengths, a voxel resolution in
-`4..=256`, a crease angle in `[0, π]`, non-negative smoothing, and only the
-documented option bits (`meshopt_remesh` keeps a private debug bit at `1 << 30`).
-Each `// SAFETY:` comment names the asserts it satisfies. Do the same for any new
-binding, and extend `MESHOPT_BOUND` in `build.rs`, which is what turns a changed
-upstream signature into a build error rather than an ABI mismatch.
+triangles and in-range indices, exact stream lengths, a crease angle in `[0, π]`,
+non-negative smoothing, and only the documented option bits. Each `// SAFETY:`
+comment names the asserts it satisfies. Do the same for any new binding.
 
 ### Normals and tangents are per corner; the split happens on the pieces
 
@@ -962,29 +1107,20 @@ last, which coloured a shared vertex by an arbitrary neighbour.
 ### The UV-seam view finds a shared edge two ways, and both are exact
 
 A seam is an edge whose faces disagree about the UVs, so the question is which
-render corners are the same point. An imported mesh answers from
-`corner_to_logical` — free, and the only workable answer, since import
-corner-splits every face corner and comparing vertex indices would find no shared
-edges at all. An Opt-processed level carries no such map, so
-`review_model::topology::welded_logical_ids` welds by **(owning node, exact position
-bits)** instead. Exact is correct, not a shortcut: outside Remesh and Shrinkwrap,
-which rebuild whole objects, the only operation that synthesizes a position is
-the attribute-aware simplify, and it moves a vertex together with every vertex
-at the same position, writing the same bits to each — every other operation
-drops vertices or copies whole ones — so the copies of a processed point still
-share their position bit for bit. The node is in the key because reassembly
+render corners are the same point. An FBX answers from `corner_to_logical` — free,
+and it has to come from there, since import corner-splits every face corner and
+comparing vertex indices would find no shared edges at all. A glTF's map does not
+say it (see "In glTF a vertex is not a point") and an Opt-processed level carries
+none, so for both `review_model::topology::welded_logical_ids` welds by **(owning
+node, exact position bits)** instead. Exact is correct, not a shortcut. The copies
+a glTF holds of one point are moved alike by import. In a processed level, outside
+Remesh and Convex Hull, which rebuild whole objects, the only operation that
+synthesizes a position is the attribute-aware simplify, and it moves a vertex
+together with every vertex at the same position, writing the same bits to each —
+every other operation drops vertices or copies whole ones — so the copies of a
+processed point still share their position bit for bit. The node is in the key because reassembly
 concatenates per-object buffers, and a bare position weld would fuse two objects
 that merely touch and hide the border each really has.
-
-### A voxel shell is closed, but not always manifold
-
-Shrinkwrap's Voxel method (`meshopt_remesh`) keeps a thin sheet as two
-coincident, opposite-facing surfaces over the same welded vertices, so one edge
-can be used twice in each direction. Its closedness is *balanced* directed edges
-(each matched by as many reversed ones), not one edge one twin — the distance
-field's test would reject a correct result. The same sheets z-fight when
-back-face rendering is on, and are why the method defaults to generated normals:
-projection would read one side's shading onto both.
 
 ### No unwrap seam may run inside a source polygon
 
@@ -1105,7 +1241,7 @@ region is decided upstream.
 ### A tiled chart turns to its reference only where the reference is one piece
 
 `layout::tiled` fits each chart to its reference UVs by Procrustes and, with
-**Keep existing where better**, swaps in the reference where it stretches less.
+**Keep where better**, swaps in the reference where it stretches less.
 Both assumed the reference covers the chart in one piece, which is true when the
 reference's seams cut (every shipped recipe) and false for a chart cut along an
 attribute coarser than them — a `_CAD_REGION` of several CAD faces, each with
@@ -1292,22 +1428,23 @@ the loop. `Collapsed::border` travels with the survivor instead.
 ### A rebuilt face is projected however far it is from the source
 
 The projection that reads attributes back from the source used to stop at a
-quarter of the object's radius, and a Shrinkwrap offset (±0.5 m whatever the
-object's size) put a small prop's whole shell past it: every face came back with
-nothing to read, and the object was replaced by an empty piece without a word.
+quarter of the object's radius, and a new surface further off than that came back
+with nothing to read: the object was replaced by an empty piece without a word.
 `ProjectionSource` now searches unbounded, and a face that still cannot be placed
 leaves the object as it was, with a warning.
 
-### A distance-field wrap closes an opening because every block has a value
+### The nearest source triangle can be a thin wall's other side
 
-Blocks used to be allocated only near triangles, so the winding-number surface
-spanning a wide opening — mid-air, by definition — fell in cells with
-unallocated corners, which the extraction skips: an open bin came back with a
-ragged ring instead of a cap. The sampler now reads the inside test at block
-corners, allocates every block whose corners disagree, and stores every other
-block as one value (the band, signed by that test). Every cell then has eight
-values and the shell is closed by construction; a closed object allocates
-exactly what it did before.
+A new face is a chord of the surface it was made from, so in a thin wall its middle
+is often nearer to the other side: two thirds of the outside of a 1 cm pipe came
+back from a Remesh with the inside's material. `ProjectionSource::nearest` passes
+over a triangle that faces away from the new surface for the nearest that does not,
+no further off than the longest new edge there. The distance is what keeps a
+one-sided sheet's back reading the sheet rather than whatever lies behind it, and
+the longest edge *around* a face is needed, not its own: a sliver has none long
+enough. A hull faces out whatever the source does, so it turns the source's
+inside-out parts around first (`outward.rs`), or every face of one would read its
+far side.
 
 ### Tangential relaxation is only as good as the vertex normal
 
@@ -1388,14 +1525,14 @@ object reads as several open ones. Weld by position first — `welded_edge_uses`
 
 ## The Aud workspace
 
-- **Inverted normals are judged against the mirror-corrected winding.** Import
-  copies a face's winding as authored but sign-corrects the normals on a mirrored
-  node, so `geometry.inverted_normals` multiplies the winding by
-  `sign(det(node × geometry_to_node))`; without it every mirrored half of a model
-  reads as inside out. And a face is inverted only when *every* corner normal
-  opposes the winding by more than `INVERTED_COS` — averaged normals on a smooth
-  surface routinely lean across a small face, and one disagreeing corner is
-  shading, not a flipped face. Both were false positives on real fixtures.
+- **A face is inverted only when *every* corner normal opposes its winding**, by
+  more than `INVERTED_COS`: averaged normals on a smooth surface routinely lean
+  across a small face, and one disagreeing corner is shading, not a flipped face.
+  The two are compared as they stand, with no correction for a mirrored node -
+  the model's winding is already
+  [the world's](#faces-are-wound-in-the-world-whatever-their-node-does).
+  `uv.flipped` is the opposite case: it is about the unwrap, so it undoes that
+  turn and judges each triangle as its own mesh was unwrapped.
 - **`SceneFrame::with_model` resets `audit` to `None`.** The highlight's lists
   index the *source* model's triangles and corners. The Opt workspace hands the
   renderer its processed mesh through `with_model`, and an inherited overlay
@@ -1439,13 +1576,19 @@ measured rect as the panel's size for the next pass. A body that does not fill
 the width shrinks the panel, and one that overflows it grows it — so the
 Inspector came out 262pt in 3D (a one-line "nothing selected"), 196pt in Tex,
 300pt in Opt and Aud (whose bodies are `auto_shrink(false)` scroll areas) and
-329pt on Opt's export settings, all from the one stored width. `overlay.rs`'s
-`pinned_to_panel_width` claims the whole rect up front and lays the body out in
-a child `Ui` whose size is never reported back, so the panel is only ever the
-width the user dragged it to; `the_inspector_is_one_width_in_every_workspace`
+329pt on Opt's export settings, all from the one stored width.
+`pinned_to_panel_width` (`overlay/side_panels.rs`) claims the whole rect up front
+and lays the body out in a child `Ui` whose size is never reported back, so the
+panel is only ever the width the user dragged it to; `the_inspector_is_one_width_in_every_workspace`
 pins it. Long text that would overflow should still be made to fit —
 `labeled_combo` truncates its selected text, which was the export settings'
 29pt — because what overflows the pinned body is cut off at the panel's edge.
+
+### A floating card goes at the top of the viewport
+
+The bottom centre is where notifications come up, so a legend or a key anchored
+there is covered by the next one. The Opt overlay's legend and the Aud views' keys
+are `StatsCardSide::TopCenter` for that reason.
 
 ### A view setting the view on screen ignores must never be shown lit
 
@@ -1512,25 +1655,103 @@ neither maximized nor not - winit's flag reads false - so the saved placement
 keeps the maximized state last sampled outside a minimize, or a maximized window
 closed from the taskbar reopens normal.
 
+### A pixel scroll delta is not proof of a trackpad
+
+winit's `MouseScrollDelta::PixelDelta` reads as "a trackpad", and on macOS a mouse
+with a smooth-scrolling wheel sends it too. Panning on every pixel delta would take
+the zoom away from those mice. What only fingers have is a beginning and an end
+(`TouchPhase::Started` / `Ended`, and a second pair for the momentum after they
+lift); a wheel's events are all `Moved`. `Pointer::scrolled_by_fingers`
+(`app/pointer.rs`) keeps track, and has to see every scroll event, the ones egui
+consumed included, or it misses the beginning. A Magic Mouse's surface counts as
+fingers.
+
+On Windows nothing in the event helps: winit 0.30 turns `WM_MOUSEWHEEL` into a
+`LineDelta` that is always `Moved`, from a touchpad as from a wheel, and a touchpad's
+pinch into the same with Ctrl held. So there two fingers zoom, and Shift with
+right-drag is the pan a touchpad has.
+
 ## Loading, undo and the Opt run
 
 ### The undo baseline is taken last
 
 Any reset that bumps a revision the undo snapshot compares — clearing the Opt
-overrides on a load, restoring the saved audit profile at launch — must run
-before `reset_undo_history`. Otherwise the next frame records the bump as an
-edit, and Ctrl+Z restores the previous model's per-object overrides onto whatever
-nodes sit at those indices now, or the default audit profile, which the
-settled-profile save then writes over the user's on disk. Both load paths go
-through `App::replace_scene_model`, which ends with the rebaseline.
+overrides on a load, restoring the audit profile and the Opt stack used last at
+launch — must run before the baseline is taken (`reset_undo_history`, or
+`rebaseline` where the history is kept). Otherwise the next frame records the
+bump as an edit, and Ctrl+Z restores the previous model's per-object overrides
+onto whatever nodes sit at those indices now, or the default profile or an empty
+stack, which the next save (`app/last_used.rs`) then writes over the user's on
+disk. Every load goes through `App::replace_scene_model`, which ends with it.
 
-### Two load generations, not one
+### What comes from a file is never an undo step
 
-`model_load_generation` cancels parses and is bumped the moment a request is
-made. `measure_generation` cancels the on-screen model's measuring and is bumped
-only when a model actually replaces it. One counter for both left a model
-unmeasured for the rest of the session — no pick BVH, no capture, no audit, no
-clip envelopes — whenever an open failed.
+A model opened again because its file changed keeps its review and its undo
+history, a model's own textures land a moment after it, and a texture is read
+again each time it is saved. None of these is an edit, but a step holds whole
+tables — every material, the whole texture pool — so one recorded before them
+would bring the old file back with it: the previous version's colours on
+materials nobody touched, no textures at all, or pixels painted over since. So
+nothing is recorded, and **every step is written over onto the file as it is
+now** (`app/undo/carry.rs`), the state on screen included. Undo then always lands
+on a state of the model on screen, and never on something of a version that is
+gone.
+
+- **An edit is what differs from the file.** `App::file_materials` is the table
+  the file gives on its own. A value equal to it was never edited and becomes
+  what the file says now; any other is the user's and stays. There is no record
+  of which values were edited, and none is needed.
+- **An index means nothing on the next version.** Parts are found again by their
+  path in the hierarchy and then by a name that is there exactly once in both
+  versions, materials by name (`app/rematch.rs`): the rule a preset's per-object
+  settings are attached by. Never match by position, however alike the two look.
+- **What has nowhere to go leaves every step**, and what it was is named on one
+  card. A step that then changes nothing goes too, or Undo would seem broken.
+- **A texture's pixels are the file's; that it is in the pool is the user's.**
+  So an import is a step and its pixels are not, and there is one decode of a
+  file in the whole history. A texture taken out of the scene is still in the
+  steps before that, so the watcher answers for those too
+  (`UndoStack::holds_texture`), or Undo would bring it back as it was.
+- **Bound the history by what it keeps alive, not by steps.** Thirty 4K textures
+  tried on and taken off again are 2.5 GB in thirty steps. `UNDO_BYTES` counts
+  every image and material table once, leaving out what is on screen anyway.
+- A new field of `EditSnapshot` that indexes the model has to be moved in
+  `carry_to_model`. `same_state` takes the snapshot apart field by field, so the
+  compiler stops at a new one.
+
+### A reload is the one open nobody asked for
+
+**Reload Changed Files** opens the session's files again on its own, which makes
+it unlike every other open in two ways. It waits: a new session supersedes the
+parse in flight, so a model saved while the user was opening another one used to
+cancel what they had asked for (`Loads::free_for_reload`). And when the model
+itself can't be read, it changes nothing: a half-written export still leaves the
+attached animation files readable, and deciding on those alone put an
+animation's bare skeleton where the model had been and moved the watch to it.
+The model is the request's first file, and stays the model whatever the others
+look like (`classify`).
+
+### The viewer's own export is not a change to the model
+
+Exporting over the open model raises the same file event an artist's export
+does. Taken for one, the optimized mesh became the source and the stack ran on
+it a second time: a 50% reduction came out at 25%. So the export's worker notes
+each file as it left it (`paths::FileStamp`: length and time), and a change that
+finds the model's file still exactly so is dropped (`App::reload_if_due`).
+
+- The stamp is taken on the worker, right after the file is in place. Taken when
+  the result reaches the main thread, it would cover an artist's export that
+  landed in between, and that one would never show.
+- The event can come first, so a change waits while an export that writes the
+  model is still running (`App::exporting_over`).
+
+### Opening a file does not stop the measuring of the model on screen
+
+A request stops the parse before it the moment it is made, but the measuring of
+the model on screen only when it has a model to put in its place
+(`Loads::model_token`). Stopped together, whenever an open failed the model
+that stayed was left unmeasured for the rest of the session — no pick BVH, no
+capture, no audit, no clip envelopes.
 
 ### An Opt preview has its own revision
 
@@ -1622,9 +1843,11 @@ It is a Perl script macOS ships and Fedora does not. The scripts that hash
 It can land one unit in the last place away from the number it read. The
 `--staged` cache stores each model's findings as JSON and hands them back as the
 next run's results, so a cached run's figures differed from the fresh run's in
-their last digit (`0.9209926312659023` against `...024`) until `review3d-cli`
-switched on serde_json's `float_roundtrip`. Anything that writes a value as JSON
-and compares or republishes what it reads back needs the same feature.
+their last digit (`0.9209926312659023` against `...024`) without serde_json's
+`float_roundtrip`. Anything that writes a value as JSON and compares or
+republishes what it reads back needs it, as the FBX export does for the numbers
+in a glTF's `extras`. It is on in the workspace's `Cargo.toml`, so for every
+crate.
 
 ### The static CRT lives in `.cargo/config.toml`, and `RUSTFLAGS` replaces it
 
@@ -1815,13 +2038,14 @@ on demand.
 ### A second renderer on one windowless GPU ran out of shaders
 
 sokol's resource pools are fixed at `sg_setup`, and its defaults (32 shaders, 64
-pipelines) fit the viewer's one `Renderer`. Every pipeline here owns its shader and
+pipelines) have room for one `Renderer`. Every pipeline here owns its shader and
 one renderer creates about twenty, so the preview session's renderer — opened beside
 the thumbnail viewport's in the same host — failed every pipeline with
 `SHADER_POOL_EXHAUSTED` (sokol log item 156; a release build logs only the number).
-`Gpu::headless` therefore sizes every pool for `HEADLESS_RENDERERS` (8) renderers.
-The Explorer preview host can hold two panes and would have hit it too. A message
-that reads only `sg: [id N]` is an index into sokol_gfx.h's `_SG_LOG_ITEMS` list.
+The viewer then hit the same wall from the other side: 128 images are gone after a
+few dozen textures. So every `Gpu` takes all six pools at eight times the default
+(`POOL_SCALE`). A message that reads only `sg: [id N]` is an index into
+sokol_gfx.h's `_SG_LOG_ITEMS` list.
 
 ### sokol's Metal swapchain pass takes nothing but a real drawable
 
@@ -1840,7 +2064,8 @@ Look hands over. Measured with a model naming a PNG beside it: the existence che
 passes, the read fails with `EPERM`, and the log says the texture "did not decode".
 So a Finder thumbnail or preview shows a model's embedded textures (and none of its
 loose ones) unless the extensions are given a read-only temporary-exception
-entitlement — a choice D23 leaves open. Run outside the sandbox
+entitlement — a choice D23 leaves open. The same goes for the `.bin` most `.gltf`
+files keep their mesh in, and there nothing is left to draw. Run outside the sandbox
 (`scripts/quicklook-check.sh`), the same model finds its texture.
 
 ### `convertToBacking` flips y in a flipped view

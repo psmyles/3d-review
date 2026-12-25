@@ -4,7 +4,7 @@
 // scripts/quicklook-check.sh, the twin of the Windows shell-thumbnail.ps1 /
 // shell-preview.ps1 checks.
 //
-//   quicklook-check <model.fbx> <out dir> [thumbnail side] [preview WxH]
+//   quicklook-check <model> <out dir> [thumbnail side] [preview WxH]
 
 import CoreGraphics
 import Foundation
@@ -13,7 +13,7 @@ import UniformTypeIdentifiers
 
 let arguments = CommandLine.arguments
 guard arguments.count >= 3 else {
-    FileHandle.standardError.write("usage: quicklook-check <model.fbx> <out dir> [side] [WxH]\n".data(using: .utf8)!)
+    FileHandle.standardError.write("usage: quicklook-check <model> <out dir> [side] [WxH]\n".data(using: .utf8)!)
     exit(2)
 }
 let model = URL(fileURLWithPath: arguments[1])
@@ -73,7 +73,11 @@ if let text = review_ql_preview_status_text(preview) {
 step("load called back", loaded.wait(timeout: .now() + 60) == .success)
 step("load finished", review_ql_preview_finish_load(preview))
 step(String(format: "loaded in %.0f ms", Date().timeIntervalSince(started) * 1000), true)
-step("no status text once loaded", review_ql_preview_status_text(preview) == nil)
+let text = review_ql_preview_status_text(preview)
+step("no status text once loaded", text == nil)
+if let text {
+    print("     status: \(String(cString: text))")
+}
 
 review_ql_preview_resize(preview, size.0, size.1)
 

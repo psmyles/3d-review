@@ -15,24 +15,32 @@
 //! image, so V is flipped once here and flipped back by the glb writer.
 //!
 //! glTF's own conventions: metres, +Y up, +Z toward the viewer, right-handed.
-//! Not read yet, and said so as a warning: skins, animations, morph targets,
-//! cameras' and lights' own data, and colour sets past `COLOR_0`.
+//! Not read yet, and said so ([`ImportWarning::GltfParts`], `GltfTextures`): skins,
+//! animations, morph targets, textures, instanced copies, and colour sets past
+//! `COLOR_0`. A camera and a light are read as the nodes they are, without their
+//! own data, which nothing here would show.
 
 mod accessor;
 mod buffers;
+mod document;
 
-use std::path::Path;
+pub use buffers::separate_files;
+
+use std::collections::BTreeSet;
 
 use glam::{Mat3, Mat4, Quat, Vec2, Vec3, Vec4};
 use gltf::Semantic;
 use gltf::mesh::Mode;
 use review_model::{
-    AttributeFormat, Axis, CoordinateAxes, CustomAttribute, GltfImage, GltfNode, GltfSource,
-    LocalTransform, MaterialImportDefaults, MaterialMap, ModelData, ModelStats, NodeKind,
-    SceneNode, TopologyFace, TriangleData, Vertex,
+    AttributeFormat, Axis, ComponentType, CoordinateAxes, CustomAttribute, GltfImage, GltfNode,
+    GltfSource, LocalTransform, MaterialImportDefaults, MaterialMap, ModelData, ModelStats,
+    NodeKind, SceneNode, TopologyFace, TriangleData, Vertex,
 };
 
-use crate::{CancelToken, ImportError, ImportProgress, ImportStage, ProgressSink};
+use crate::{
+    CancelToken, GltfPart, ImportError, ImportProgress, ImportStage, ImportWarning, PendingExtras,
+    ProgressSink, Source, StagedImport,
+};
 
 /// The axes glTF fixes for every file.
 pub const AXES: CoordinateAxes = CoordinateAxes {
@@ -50,33 +58,31 @@ pub fn sniff(bytes: &[u8]) -> bool {
             .is_some_and(|&byte| byte == b'{')
 }
 
-/// Read the file at `path`. The model plus a sentence for each thing in the
-/// file it could not carry.
-pub(crate) fn load_path(
-    path: &Path,
+/// Read a `.gltf` or `.glb`. A `.gltf`'s separate buffers are looked for beside the
+/// file, or nowhere when the bytes came with a name and no folder.
+pub(crate) fn load(
+    source: Source<'_>,
     progress: ProgressSink<'_>,
     cancel: Option<&CancelToken>,
-) -> Result<(ModelData, Vec<String>), ImportError> {
+) -> Result<StagedImport, ImportError> {
     let _z = crate::prof::zone!("Load glTF");
     progress(ImportProgress::stage(ImportStage::Reading));
-    let bytes = std::fs::read(path)
-        .map_err(|error| ImportError::LoadFailed(format!("{}: {error}", path.display())))?;
-    load_bytes(&bytes, path, path.parent(), progress, cancel)
-}
-
-/// Read a file already in memory. `name` names the model; `directory` is
-/// where a `.gltf`'s separate buffers are, `None` when there is nowhere to look.
-pub(crate) fn load_bytes(
-    bytes: &[u8],
-    name: &Path,
-    directory: Option<&Path>,
-    progress: ProgressSink<'_>,
-    cancel: Option<&CancelToken>,
-) -> Result<(ModelData, Vec<String>), ImportError> {
-    let failed = |reason: String| ImportError::LoadFailed(reason);
-    let gltf::Gltf { document, blob } =
-        gltf::Gltf::from_slice(bytes).map_err(|error| failed(format!("glTF: {error}")))?;
-    let buffers = buffers::load(&document, blob, directory).map_err(failed)?;
+    let name = source.name();
+    let read;
+    let (bytes, directory) = match source {
+        Source::Path(path) => {
+            read = std::fs::read(path)
+                .map_err(|error| ImportError::LoadFailed(format!("{}: {error}", path.display())))?;
+            (read.as_slice(), path.parent())
+        }
+        Source::Bytes { bytes, name } => (
+            bytes,
+            name.parent()
+                .filter(|parent| !parent.as_os_str().is_empty()),
+        ),
+    };
+    let gltf::Gltf { document, blob } = document::parse(bytes)?;
+    let buffers = buffers::load(&document, blob, directory)?;
     if cancel.is_some_and(CancelToken::is_cancelled) {
         return Err(ImportError::Cancelled);
     }
@@ -86,42 +92,12 @@ pub(crate) fn load_bytes(
         .and_then(|stem| stem.to_str())
         .unwrap_or("Imported Model")
         .to_owned();
-    let (mut model, warnings) = Reader::new(&document, &buffers, cancel).read(model_name)?;
-    finish(&mut model)?;
-    Ok((model, warnings))
-}
-
-/// The funnel's own checks and the measurements a drawable model needs, as the
-/// FBX path makes them (`ffi::marshal_model::model_from_bridge_scene`).
-fn finish(model: &mut ModelData) -> Result<(), ImportError> {
-    if let Some(&index) = model
-        .indices
-        .iter()
-        .find(|&&index| index as usize >= model.vertices.len())
-    {
-        return Err(ImportError::LoadFailed(format!(
-            "glTF import produced index {index} for {} vertices",
-            model.vertices.len()
-        )));
-    }
-    model
-        .triangles
-        .validate(
-            model.stats.triangle_count,
-            model.faces.len(),
-            model.materials.len(),
-            model.nodes.len(),
-        )
-        .map_err(ImportError::LoadFailed)?;
-    model.validate_deform().map_err(ImportError::LoadFailed)?;
-    model.recompute_bounds();
-    // A primitive without `TANGENT` leaves a zero tangent per corner, which is
-    // the funnel's signal to derive one from the UVs (only for those corners).
-    if model.has_degenerate_tangents() {
-        model.generate_missing_tangents();
-    }
-    model.stats.draw_count = model.material_draw_count();
-    Ok(())
+    let (mut model, mut warnings) = Reader::new(&document, &buffers, cancel).read(model_name)?;
+    warnings.extend(crate::funnel::finish(&mut model)?);
+    Ok(StagedImport {
+        model,
+        extras: PendingExtras::with_warnings(warnings),
+    })
 }
 
 /// One import's working state.
@@ -129,7 +105,9 @@ struct Reader<'a> {
     document: &'a gltf::Document,
     buffers: &'a [Vec<u8>],
     cancel: Option<&'a CancelToken>,
-    warnings: Vec<String>,
+    warnings: Vec<ImportWarning>,
+    /// What the file has that the reader has no place for yet.
+    parts: BTreeSet<GltfPart>,
 
     vertices: Vec<Vertex>,
     indices: Vec<u32>,
@@ -155,6 +133,8 @@ struct Primitive {
     colors: Option<(Vec<f32>, AttributeFormat)>,
     custom: Vec<(String, AttributeFormat, Vec<u32>)>,
     triangles: Vec<[u32; 3]>,
+    /// Triangles naming a vertex the primitive does not have.
+    left_out: usize,
     material: u32,
 }
 
@@ -169,6 +149,7 @@ impl<'a> Reader<'a> {
             buffers,
             cancel,
             warnings: Vec::new(),
+            parts: BTreeSet::new(),
             vertices: Vec::new(),
             indices: Vec::new(),
             faces: Vec::new(),
@@ -181,13 +162,14 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn warn(&mut self, warning: String) {
+    /// Record `warning` once, however many nodes show the mesh it is about.
+    fn warn(&mut self, warning: ImportWarning) {
         if !self.warnings.contains(&warning) {
             self.warnings.push(warning);
         }
     }
 
-    fn read(mut self, name: String) -> Result<(ModelData, Vec<String>), ImportError> {
+    fn read(mut self, name: String) -> Result<(ModelData, Vec<ImportWarning>), ImportError> {
         let json = self.document.as_json();
         self.source.copyright = json.asset.copyright.clone();
         self.source.asset_extras = raw(&json.asset.extras);
@@ -210,10 +192,14 @@ impl<'a> Reader<'a> {
             .collect();
         self.source.images = self.images();
         if !json.animations.is_empty() {
-            self.warn(format!(
-                "{} animation(s) were not read: glTF animation is not supported yet",
-                json.animations.len()
-            ));
+            self.parts.insert(GltfPart::Animations {
+                count: json.animations.len(),
+            });
+        }
+        if !json.images.is_empty() {
+            self.warn(ImportWarning::GltfTextures {
+                images: json.images.len(),
+            });
         }
 
         let materials: Vec<MaterialImportDefaults> = self
@@ -226,8 +212,8 @@ impl<'a> Reader<'a> {
             .skins()
             .flat_map(|skin| skin.joints().map(|joint| joint.index()).collect::<Vec<_>>())
             .collect();
-        if self.document.skins().next().is_some() {
-            self.warn("skins were not read: glTF skinning is not supported yet".to_owned());
+        if !json.skins.is_empty() {
+            self.parts.insert(GltfPart::Skins);
         }
 
         // The scene's nodes, parents first, children in the order they list them.
@@ -265,10 +251,9 @@ impl<'a> Reader<'a> {
         let mut mesh_parts = 0usize;
         while let Some((node, parent, parent_world)) = stack.pop() {
             if std::mem::replace(&mut placed[node.index()], true) {
-                self.warn(format!(
-                    "node {} is listed under more than one parent; it was read once",
-                    node.index()
-                ));
+                self.warn(ImportWarning::GltfSharedNode {
+                    node: called(node.name(), "node", node.index()),
+                });
                 continue;
             }
             if self.cancel.is_some_and(CancelToken::is_cancelled) {
@@ -287,6 +272,8 @@ impl<'a> Reader<'a> {
                 NodeKind::Camera
             } else if joints.contains(&node.index()) {
                 NodeKind::Bone
+            } else if node.extension_value("KHR_lights_punctual").is_some() {
+                NodeKind::Light
             } else {
                 NodeKind::Empty
             };
@@ -301,8 +288,12 @@ impl<'a> Reader<'a> {
             let mut gltf_node = GltfNode {
                 extras: raw(node.extras()),
                 matrix,
+                skinned: node.skin().is_some(),
                 ..GltfNode::default()
             };
+            if node.extension_value("EXT_mesh_gpu_instancing").is_some() {
+                self.parts.insert(GltfPart::Instances);
+            }
             if let Some(mesh) = node.mesh() {
                 gltf_node.mesh_name = mesh.name().map(str::to_owned);
                 gltf_node.mesh_extras = raw(mesh.extras());
@@ -319,9 +310,12 @@ impl<'a> Reader<'a> {
         }
         let unplaced = placed.iter().filter(|&&placed| !placed).count();
         if unplaced > 0 && scene.is_some() {
-            self.warn(format!(
-                "{unplaced} node(s) outside the file's default scene were not read"
-            ));
+            self.warn(ImportWarning::GltfOtherScenes { nodes: unplaced });
+        }
+
+        if !self.parts.is_empty() {
+            let parts = std::mem::take(&mut self.parts).into_iter().collect();
+            self.warn(ImportWarning::GltfParts { parts });
         }
 
         let triangle_count = self.indices.len() / 3;
@@ -385,13 +379,11 @@ impl<'a> Reader<'a> {
             let mut image = image.clone();
             let bytes = image.buffer_view.take().and_then(|view| {
                 let view = self.document.views().nth(view.value())?;
-                let buffer = self.buffers.get(view.buffer().index())?;
-                buffer
-                    .get(view.offset()..view.offset() + view.length())
-                    .map(<[u8]>::to_vec)
+                let bytes = accessor::view_bytes(&view, self.buffers).ok()?;
+                Some(bytes.to_vec())
             });
             if bytes.is_none() && image.uri.is_none() {
-                self.warn(format!("image {index}'s bytes could not be read"));
+                self.warn(ImportWarning::GltfImage { image: index });
             }
             images.push(GltfImage {
                 json: serde_json::to_string(&image).unwrap_or_else(|_| "{}".to_owned()),
@@ -411,12 +403,14 @@ impl<'a> Reader<'a> {
         material_count: usize,
     ) -> Result<usize, ImportError> {
         let linear = Mat3::from_mat4(world);
-        let mirrored = linear.determinant() < 0.0;
+        let mirrored = review_model::mirrors(world);
         let normal_matrix = {
             let inverse = linear.inverse().transpose();
             if inverse.is_finite() { inverse } else { linear }
         };
+        let mesh_name = || called(mesh.name(), "mesh", mesh.index());
         let mut vertex_total = 0;
+        let mut left_out = 0;
         for primitive in mesh.primitives() {
             if self.cancel.is_some_and(CancelToken::is_cancelled) {
                 return Err(ImportError::Cancelled);
@@ -425,15 +419,22 @@ impl<'a> Reader<'a> {
                 Ok(Some(primitive)) => primitive,
                 Ok(None) => continue,
                 Err(reason) => {
-                    self.warn(format!(
-                        "a primitive of mesh '{}' was not read: {reason}",
-                        mesh.name().unwrap_or_default()
-                    ));
+                    self.warn(ImportWarning::GltfPrimitive {
+                        mesh: mesh_name(),
+                        reason,
+                    });
                     continue;
                 }
             };
             vertex_total += primitive.count;
+            left_out += primitive.left_out;
             self.bake(&primitive, node, world, normal_matrix, linear, mirrored);
+        }
+        if left_out > 0 {
+            self.warn(ImportWarning::GltfTriangles {
+                mesh: mesh_name(),
+                triangles: left_out,
+            });
         }
         Ok(vertex_total)
     }
@@ -446,11 +447,10 @@ impl<'a> Reader<'a> {
     ) -> Result<Option<Primitive>, String> {
         let corners_of = match primitive.mode() {
             Mode::Triangles | Mode::TriangleStrip | Mode::TriangleFan => primitive.mode(),
-            other => {
-                self.warn(format!(
-                    "mesh '{}' has {other:?} primitives, which are not triangles and were not read",
-                    mesh.name().unwrap_or_default()
-                ));
+            Mode::Points | Mode::Lines | Mode::LineLoop | Mode::LineStrip => {
+                self.warn(ImportWarning::GltfNotTriangles {
+                    mesh: called(mesh.name(), "mesh", mesh.index()),
+                });
                 return Ok(None);
             }
         };
@@ -506,47 +506,59 @@ impl<'a> Reader<'a> {
                     custom.push((format!("_{name}"), format, words));
                 }
                 Semantic::Colors(set) if set > 0 => {
-                    self.warn("colour sets past COLOR_0 were not read".to_owned())
+                    self.parts.insert(GltfPart::ColorSets);
                 }
-                Semantic::Joints(_) | Semantic::Weights(_) => {}
                 _ => {}
             }
         }
         // A stable order, whatever order the file listed them in.
         custom.sort_by(|a, b| a.0.cmp(&b.0));
         if primitive.morph_targets().next().is_some() {
-            self.warn("morph targets were not read: glTF morphing is not supported yet".to_owned());
+            self.parts.insert(GltfPart::MorphTargets);
         }
 
         let indices: Vec<u32> = match primitive.indices() {
-            Some(accessor) => accessor::words(&accessor, buffers)?,
+            Some(accessor) => {
+                let format = accessor::format(&accessor)?;
+                let whole_numbers = matches!(
+                    format.component,
+                    ComponentType::U8 | ComponentType::U16 | ComponentType::U32
+                );
+                if format.components != 1 || !whole_numbers {
+                    return Err(format!("its indices are {}", format.label()));
+                }
+                accessor::words(&accessor, buffers)?
+            }
             None => (0..count as u32).collect(),
         };
         let mut triangles = Vec::with_capacity(indices.len() / 3);
-        let mut push = |a: u32, b: u32, c: u32| {
-            if [a, b, c].iter().all(|&index| (index as usize) < count) {
-                triangles.push([a, b, c]);
+        // A corner that names no vertex takes its whole triangle with it.
+        let mut left_out = 0;
+        let mut push = |corners: [u32; 3]| {
+            if corners.iter().all(|&index| (index as usize) < count) {
+                triangles.push(corners);
+            } else {
+                left_out += 1;
             }
         };
         match corners_of {
             Mode::Triangles => {
-                for triangle in indices.as_chunks::<3>().0 {
-                    push(triangle[0], triangle[1], triangle[2]);
-                }
+                let (whole, rest) = indices.as_chunks::<3>();
+                whole.iter().copied().for_each(&mut push);
+                left_out += usize::from(!rest.is_empty());
             }
+            // Every other triangle of a strip runs backwards, which is how it
+            // keeps one facing.
             Mode::TriangleStrip => {
-                for at in 0..indices.len().saturating_sub(2) {
-                    let [a, b, c] = [indices[at], indices[at + 1], indices[at + 2]];
-                    if at % 2 == 0 {
-                        push(a, b, c)
-                    } else {
-                        push(b, a, c)
-                    }
+                for (at, &[a, b, c]) in indices.array_windows().enumerate() {
+                    push(if at % 2 == 0 { [a, b, c] } else { [b, a, c] });
                 }
             }
             _ => {
-                for at in 1..indices.len().saturating_sub(1) {
-                    push(indices[0], indices[at], indices[at + 1]);
+                if let Some((&hub, rim)) = indices.split_first() {
+                    for &[b, c] in rim.array_windows() {
+                        push([hub, b, c]);
+                    }
                 }
             }
         }
@@ -563,6 +575,7 @@ impl<'a> Reader<'a> {
             colors,
             custom,
             triangles,
+            left_out,
             material,
         }))
     }
@@ -649,11 +662,9 @@ impl<'a> Reader<'a> {
                 }
             };
             if self.custom[slot].format != *format {
-                let known = self.custom[slot].format.label();
-                self.warnings.push(format!(
-                    "{name} is {} in one primitive and {known} in another; the other's values were left out",
-                    format.label()
-                ));
+                self.warn(ImportWarning::GltfAttribute {
+                    attribute: name.clone(),
+                });
                 slots.push(None);
             } else {
                 slots.push(Some(slot));
@@ -661,9 +672,9 @@ impl<'a> Reader<'a> {
         }
 
         for corners in &primitive.triangles {
-            // A mirroring transform turns the winding over; reversing it keeps
-            // the front faces in front (the glTF spec's rule for a negative
-            // determinant).
+            // A mirroring transform turns the face inside out; reversing it
+            // keeps the outside out (`ModelData::indices`, and the glTF spec's
+            // rule for a negative determinant).
             let corners = if mirrored {
                 [corners[0], corners[2], corners[1]]
             } else {
@@ -740,6 +751,15 @@ impl<'a> Reader<'a> {
     }
 }
 
+/// What a warning calls a part of the file: its name, or its kind and index, as
+/// other glTF tools count them, when it has none.
+fn called(name: Option<&str>, kind: &str, index: usize) -> String {
+    match name {
+        Some(name) if !name.is_empty() => name.to_owned(),
+        _ => format!("{kind} {index}"),
+    }
+}
+
 /// glTF's V runs down the image; `ModelData`'s runs up, as FBX's does.
 fn flip_v(uv: Vec2) -> Vec2 {
     Vec2::new(uv.x, 1.0 - uv.y)
@@ -770,10 +790,17 @@ fn local_transform(node: &gltf::Node<'_>) -> (LocalTransform, Option<[f32; 16]>)
             for (column, values) in matrix.iter().enumerate() {
                 flat[column * 4..column * 4 + 4].copy_from_slice(values);
             }
+            // A matrix that flattens an axis to nothing has no one rotation, and the
+            // decomposition divides by that nothing.
+            let rotation = Quat::from_array(rotation).normalize();
             (
                 LocalTransform {
                     translation: Vec3::from_array(translation),
-                    rotation: Quat::from_array(rotation).normalize(),
+                    rotation: if rotation.is_finite() {
+                        rotation
+                    } else {
+                        Quat::IDENTITY
+                    },
                     scale: Vec3::from_array(scale),
                 },
                 Some(flat),
@@ -803,8 +830,8 @@ fn material_defaults(material: &gltf::Material<'_>) -> MaterialImportDefaults {
 /// loses nothing of either.
 fn wider_color(a: AttributeFormat, b: AttributeFormat) -> AttributeFormat {
     let rank = |format: AttributeFormat| match format.component {
-        review_model::ComponentType::F32 => 3,
-        review_model::ComponentType::U16 | review_model::ComponentType::I16 => 2,
+        ComponentType::F32 => 3,
+        ComponentType::U16 | ComponentType::I16 => 2,
         _ => 1,
     };
     let mut wider = if rank(b) > rank(a) { b } else { a };

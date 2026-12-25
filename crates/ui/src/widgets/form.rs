@@ -260,6 +260,26 @@ pub(crate) fn labeled_combo(
     ui.end_row();
 }
 
+/// A [`labeled_combo`] over a set of values, each listed under what `name` calls
+/// it: the row nearly every setting with a choice is.
+pub(crate) fn labeled_choice<'a, T, N>(
+    ui: &mut egui::Ui,
+    label: Tip,
+    id_salt: &str,
+    value: &mut T,
+    options: impl IntoIterator<Item = T>,
+    name: impl Fn(T) -> N,
+) where
+    T: Copy + PartialEq,
+    N: Into<egui::WidgetText> + egui::IntoAtoms<'a>,
+{
+    labeled_combo(ui, label, id_salt, name(*value), |ui| {
+        for option in options {
+            ui.selectable_value(value, option, name(option));
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     //! The value cell is a hard boundary. Every numeric readout in the chrome —

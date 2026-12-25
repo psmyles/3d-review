@@ -11,8 +11,6 @@
 //! crease angle in `[0, π]`, a non-negative smoothing amount, and the strides
 //! (fixed below, all within upstream's `12..=256` / `8..=256` byte windows).
 
-#![cfg(has_meshopt)]
-
 use crate::OptError;
 use crate::meshopt::options;
 

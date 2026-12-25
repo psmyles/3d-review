@@ -19,7 +19,6 @@ use super::*;
 // ---------------------------------------------------------------------------
 
 /// Hand one assembled scene to the bridge.
-#[cfg(has_ufbxw)]
 #[allow(
     unsafe_code,
     reason = "invariant 9: the single call into the export bridge"
@@ -31,7 +30,7 @@ pub(crate) fn write_scene(
 ) -> Result<(), OptError> {
     use crate::export_ffi::{
         RvoExportAnimLayer, RvoExportAnimProp, RvoExportAnimStack, RvoExportBlendChannel,
-        RvoExportBlendShape, RvoExportCluster, RvoExportColorSet, RvoExportCurve,
+        RvoExportBlendShape, RvoExportCluster, RvoExportCornerSet, RvoExportCurve,
         RvoExportDisplayLayer, RvoExportKey, RvoExportMaterial, RvoExportMaterialTexture,
         RvoExportMesh, RvoExportNode, RvoExportPose, RvoExportPoseNode, RvoExportProp,
         RvoExportPropRange, RvoExportScene, RvoExportSelectionNode, RvoExportSelectionSet,
@@ -84,17 +83,20 @@ pub(crate) fn write_scene(
     let nodes: Vec<RvoExportNode> = scene
         .nodes
         .iter()
-        .map(|node| RvoExportNode {
-            name: node.name.as_ptr(),
-            parent: node.parent,
-            translation: node.translation,
-            rotation: node.rotation,
-            scaling: node.scaling,
-            authored_transform: i32::from(node.authored_transform),
-            props: range(node.props),
-            attribute_kind: node.attribute_kind,
-            attribute_name: node.attribute_name.as_ptr(),
-            attribute_props: range(node.attribute_props),
+        .map(|node| {
+            let local = node.local.unwrap_or_default();
+            RvoExportNode {
+                name: node.name.as_ptr(),
+                parent: node.parent,
+                translation: local.translation.to_array().map(f64::from),
+                rotation: local.rotation.to_array().map(f64::from),
+                scaling: local.scale.to_array().map(f64::from),
+                authored_transform: i32::from(node.local.is_none()),
+                props: range(node.props),
+                attribute_kind: node.attribute_kind,
+                attribute_name: node.attribute_name.as_ptr(),
+                attribute_props: range(node.attribute_props),
+            }
         })
         .collect();
     let material_textures: Vec<Vec<RvoExportMaterialTexture>> = scene
@@ -182,23 +184,26 @@ pub(crate) fn write_scene(
         })
         .collect();
 
-    // Pointer tables for the per-mesh UV and color sets, kept alive alongside
-    // the mesh mirrors below.
-    let uv_pointers: Vec<(Vec<*const f64>, Vec<*const c_char>, Vec<RvoExportColorSet>)> = scene
+    // The UV and color sets of each mesh, kept alive alongside the mesh mirrors
+    // below.
+    let corner_sets = |sets: &[CornerSet], width: usize| -> Vec<RvoExportCornerSet> {
+        sets.iter()
+            .map(|set| RvoExportCornerSet {
+                name: set.name.as_ptr(),
+                values: set.values.as_ptr(),
+                value_count: set.values.len() / width,
+                indices: set.indices.as_ptr(),
+            })
+            .collect()
+    };
+    let corner_set_mirrors: Vec<[Vec<RvoExportCornerSet>; 2]> = scene
         .meshes
         .iter()
         .map(|mesh| {
-            (
-                mesh.uv_sets.iter().map(|set| set.as_ptr()).collect(),
-                mesh.uv_set_names.iter().map(|name| name.as_ptr()).collect(),
-                mesh.color_sets
-                    .iter()
-                    .map(|(name, values)| RvoExportColorSet {
-                        name: name.as_ptr(),
-                        values: values.as_ptr(),
-                    })
-                    .collect(),
-            )
+            [
+                corner_sets(&mesh.uv_sets, 2),
+                corner_sets(&mesh.color_sets, 4),
+            ]
         })
         .collect();
     let opt_u8 = |values: &[u8]| {
@@ -336,10 +341,10 @@ pub(crate) fn write_scene(
     let meshes: Vec<RvoExportMesh> = scene
         .meshes
         .iter()
-        .zip(&uv_pointers)
+        .zip(&corner_set_mirrors)
         .zip(skin_mirrors.iter().zip(&channel_mirrors))
         .map(
-            |((mesh, (sets, names, color_sets)), (skins, channels))| RvoExportMesh {
+            |((mesh, [uv_sets, color_sets]), (skins, channels))| RvoExportMesh {
                 name: mesh.name.as_ptr(),
                 node: mesh.node,
                 positions: mesh.positions.as_ptr(),
@@ -348,20 +353,13 @@ pub(crate) fn write_scene(
                 index_count: mesh.indices.len(),
                 face_offsets: mesh.face_offsets.as_ptr(),
                 face_count: mesh.face_offsets.len().saturating_sub(1),
+                basis_per_corner: i32::from(mesh.basis_per_corner),
                 normals: optional(&mesh.normals),
-                colors: optional(&mesh.colors),
                 tangents: optional(&mesh.tangents),
-                uv_sets: if sets.is_empty() {
-                    std::ptr::null()
-                } else {
-                    sets.as_ptr()
-                },
-                uv_set_names: if names.is_empty() {
-                    std::ptr::null()
-                } else {
-                    names.as_ptr()
-                },
-                uv_set_count: sets.len(),
+                uv_sets: uv_sets.as_ptr(),
+                uv_set_count: uv_sets.len(),
+                color_sets: color_sets.as_ptr(),
+                color_set_count: color_sets.len(),
                 material_slots: if mesh.material_slots.is_empty() {
                     std::ptr::null()
                 } else {
@@ -373,16 +371,6 @@ pub(crate) fn write_scene(
                 } else {
                     mesh.face_materials.as_ptr()
                 },
-                color_set_name: mesh
-                    .color_set_name
-                    .as_ref()
-                    .map_or(std::ptr::null(), |name| name.as_ptr()),
-                color_sets: if color_sets.is_empty() {
-                    std::ptr::null()
-                } else {
-                    color_sets.as_ptr()
-                },
-                color_set_count: color_sets.len(),
                 face_smoothing: opt_u8(&mesh.face_smoothing),
                 face_hole: opt_u8(&mesh.face_hole),
                 face_group: opt_i32(&mesh.face_group),
@@ -681,15 +669,6 @@ pub(crate) fn write_scene(
     Ok(())
 }
 
-#[cfg(not(has_ufbxw))]
-pub(crate) fn write_scene(
-    _scene: &SceneData,
-    _path: &Path,
-    _format: FbxFormat,
-) -> Result<(), OptError> {
-    Err(OptError::Unavailable)
-}
-
 /// Check every stream the bridge reads by a count it is *given* rather than
 /// the stream's own length, before any of them crosses into C.
 ///
@@ -707,6 +686,7 @@ pub(crate) fn check_lengths(scene: &SceneData) -> Result<(), String> {
 
 fn check_mesh_lengths(mesh: &MeshData) -> Result<(), String> {
     let vertices = mesh.vertex_count;
+    let corners = mesh.indices.len();
     let faces = mesh.face_offsets.len().saturating_sub(1);
     let edges = mesh.edges.len();
     // Exactly `per * count` values, or none at all where the layer is optional.
@@ -719,17 +699,15 @@ fn check_mesh_lengths(mesh: &MeshData) -> Result<(), String> {
         }
     };
     sized("positions", mesh.positions.len(), 3, vertices, false)?;
-    sized("normals", mesh.normals.len(), 3, vertices, true)?;
-    sized("colors", mesh.colors.len(), 4, vertices, true)?;
-    sized("tangents", mesh.tangents.len(), 4, vertices, true)?;
-    if mesh.uv_set_names.len() != mesh.uv_sets.len() {
-        return Err("a UV set has no name".to_owned());
-    }
-    for set in &mesh.uv_sets {
-        sized("a UV set", set.len(), 2, vertices, false)?;
-    }
-    for (_, values) in &mesh.color_sets {
-        sized("a color set", values.len(), 4, vertices, false)?;
+    let basis = if mesh.basis_per_corner {
+        corners
+    } else {
+        vertices
+    };
+    sized("normals", mesh.normals.len(), 3, basis, true)?;
+    sized("tangents", mesh.tangents.len(), 4, basis, true)?;
+    for set in mesh.uv_sets.iter().chain(&mesh.color_sets) {
+        sized("a UV or color set", set.indices.len(), 1, corners, false)?;
     }
     sized(
         "vertex creases",
@@ -799,7 +777,6 @@ fn check_mesh_lengths(mesh: &MeshData) -> Result<(), String> {
 }
 
 /// A null pointer for an empty buffer — the bridge reads "attribute absent".
-#[cfg(has_ufbxw)]
 pub(crate) fn optional(values: &[f64]) -> *const f64 {
     if values.is_empty() {
         std::ptr::null()
@@ -809,7 +786,6 @@ pub(crate) fn optional(values: &[f64]) -> *const f64 {
 }
 
 /// Read the bridge's NUL-terminated message out of its fixed buffer.
-#[cfg(has_ufbxw)]
 pub(crate) fn error_message(buffer: &[c_char]) -> String {
     let bytes: Vec<u8> = buffer
         .iter()
@@ -836,8 +812,11 @@ mod tests {
             face_offsets: vec![0, 3],
             vertex_count: 3,
             normals: vec![0.0; 9],
-            uv_sets: vec![vec![0.0; 6]],
-            uv_set_names: vec![CString::new("map1").expect("no NUL")],
+            uv_sets: vec![CornerSet {
+                values: vec![0.0; 6],
+                indices: vec![0, 1, 2],
+                ..CornerSet::default()
+            }],
             ..MeshData::default()
         }
     }
@@ -852,11 +831,17 @@ mod tests {
     #[test]
     fn a_stream_shorter_than_its_count_is_refused() {
         type Breaks = fn(&mut MeshData);
-        let cases: [(&str, Breaks); 6] = [
+        let cases: [(&str, Breaks); 7] = [
             ("normals", |mesh| {
                 mesh.normals.pop();
             }),
-            ("UV set", |mesh| mesh.uv_sets[0].truncate(4)),
+            // A quad on three points: fine per point, one short per corner.
+            ("normals per corner", |mesh| {
+                mesh.indices.push(0);
+                mesh.uv_sets.clear();
+                mesh.basis_per_corner = true;
+            }),
+            ("UV set", |mesh| mesh.uv_sets[0].indices.truncate(2)),
             ("tangents", |mesh| mesh.tangents = vec![0.0; 8]),
             ("vertex creases", |mesh| mesh.vertex_crease = vec![0.0; 2]),
             ("face smoothing", |mesh| mesh.face_smoothing = vec![0; 2]),
@@ -876,6 +861,23 @@ mod tests {
             break_it(&mut mesh);
             assert!(check_mesh_lengths(&mesh).is_err(), "{what} was not caught");
         }
+    }
+
+    /// The bridge looks each corner's value up in its set.
+    #[test]
+    fn a_corner_without_a_value_is_refused() {
+        let mut scene = SceneData::new(UnitScale::from_source(1.0));
+        scene.nodes.push(NodeData {
+            parent: NO_PARENT,
+            ..NodeData::default()
+        });
+        let mut mesh = triangle();
+        mesh.uv_sets[0].indices[1] = 3;
+        scene.meshes.push(mesh);
+        let path = std::env::temp_dir().join("never-written.fbx");
+        let refused = write_scene(&scene, &path, FbxFormat::Ascii);
+        let error = refused.expect_err("the set has three values").to_string();
+        assert!(error.contains("UV or color set"), "{error}");
     }
 
     #[test]

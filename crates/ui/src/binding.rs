@@ -24,39 +24,51 @@ pub fn binding_warnings(model: &ModelData, animation: &AttachedAnimation) -> Vec
     };
     let mut lines = Vec::new();
     if let Some(units) = report.units {
-        lines.push(keys::ui_binding::units(
-            unit_name(units.file_meters),
-            unit_name(units.model_meters),
-        ));
+        lines.push(
+            keys::ui_binding::Units {
+                file: unit_name(units.file_meters),
+                model: unit_name(units.model_meters),
+            }
+            .text(),
+        );
     }
     if let Some(axes) = report.axes {
         let (file, model) = (axis_system(axes.file), axis_system(axes.model));
         lines.push(if axes.converted {
-            keys::ui_binding::axes(file, model)
+            keys::ui_binding::Axes { file, model }.text()
         } else {
-            keys::ui_binding::axes_unconverted(file, model)
+            keys::ui_binding::AxesUnconverted { file, model }.text()
         });
     }
     if let Some(largest) = report.bone_offsets.first() {
-        lines.push(keys::ui_binding::bone_offsets(
-            name(largest.node),
-            report.bone_offsets.len() as f64,
-            format_dimension(largest.difference, model.stats.source_unit_meters),
-        ));
+        lines.push(
+            keys::ui_binding::BoneOffsets {
+                count: report.bone_offsets.len() as f64,
+                difference: format_dimension(largest.difference, model.stats.source_unit_meters),
+                bone: name(largest.node),
+            }
+            .text(),
+        );
     }
     if let Some(first) = report.vertex_counts.first() {
-        lines.push(keys::ui_binding::vertex_counts(
-            report.vertex_counts.len() as f64,
-            first.file as f64,
-            name(first.node),
-            first.model as f64,
-        ));
+        lines.push(
+            keys::ui_binding::VertexCounts {
+                count: report.vertex_counts.len() as f64,
+                mesh: name(first.node),
+                file: first.file as f64,
+                model: first.model as f64,
+            }
+            .text(),
+        );
     }
     if let Some(&first) = report.unmatched_bones.first() {
-        lines.push(keys::ui_binding::unmatched_bones(
-            name(first),
-            report.unmatched_bones.len() as f64,
-        ));
+        lines.push(
+            keys::ui_binding::UnmatchedBones {
+                count: report.unmatched_bones.len() as f64,
+                bone: name(first),
+            }
+            .text(),
+        );
     }
     lines
 }
@@ -71,7 +83,11 @@ fn unit_name(meters: f32) -> String {
 
 /// "+Z up, facing -Y".
 fn axis_system(axes: CoordinateAxes) -> String {
-    keys::ui_binding::axis_system(axis_name(axes.front), axis_name(axes.up))
+    keys::ui_binding::AxisSystem {
+        up: axis_name(axes.up),
+        front: axis_name(axes.front),
+    }
+    .text()
 }
 
 fn axis_name(axis: Axis) -> String {

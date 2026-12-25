@@ -15,7 +15,7 @@ use glam::Vec3;
 use review_model::{Bvh, ModelData, exact};
 use serde::{Deserialize, Serialize};
 
-use crate::submesh::Submesh;
+use crate::submesh::{Submesh, joined};
 
 /// Samples per direction for a level's report.
 pub(crate) const REPORT_SAMPLES: usize = 8192;
@@ -112,15 +112,7 @@ impl<'a> Surface<'a> {
 
     /// The surface of some pieces, joined: an object, or a whole level.
     pub(crate) fn of_pieces<'p>(pieces: impl IntoIterator<Item = &'p Submesh>) -> Surface<'static> {
-        let mut model = ModelData::default();
-        for piece in pieces {
-            let base = model.vertices.len() as u32;
-            model.vertices.extend_from_slice(&piece.vertices);
-            model
-                .indices
-                .extend(piece.indices.iter().map(|&index| index + base));
-        }
-        Surface::new(Cow::Owned(model))
+        Surface::new(Cow::Owned(joined(pieces)))
     }
 
     /// One object's surface in a model, by its triangles' node tags: what a
@@ -277,7 +269,7 @@ fn corners(model: &ModelData, triangle: &[u32]) -> [Vec3; 3] {
 
 /// The shading normal at `weights` within a triangle: its corners' normals
 /// interpolated, or the face's own where those cancel out.
-fn normal_at(model: &ModelData, triangle: &[u32], weights: Vec3) -> Vec3 {
+pub(crate) fn normal_at(model: &ModelData, triangle: &[u32], weights: Vec3) -> Vec3 {
     let normal = [0, 1, 2]
         .iter()
         .map(|&corner| model.vertices[triangle[corner] as usize].normal * weights[corner])

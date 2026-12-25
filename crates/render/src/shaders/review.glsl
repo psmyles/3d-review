@@ -22,6 +22,7 @@
 //   Uniform blocks (per stage — `sg_shader_uniform_block` carries one stage, so
 //   `SceneUniforms` is declared twice, once per stage, with the same bytes):
 //     0 scene_vs (VS)   1 scene_fs (FS)   2 material (FS)   3 line_params (VS)
+//     4 grid_params (FS)
 //   Other programs number their own blocks from 0.
 //
 //   Views (textures and storage buffers share one bind space in sokol):
@@ -830,8 +831,8 @@ void main() {
 // Scene — line overlays, as screen-space quads
 // ===========================================================================
 
-// Every line the viewer draws — the model wireframe, the grid, the bounding box, the
-// normal lines, the seams, the pivot, the skeleton's outlines and the UV view's lines —
+// Every line the viewer draws but the floor grid's — the model wireframe, the bounding
+// box, the normal lines, the seams, the pivot, the skeleton's outlines and the UV view's lines —
 // is widened into a quad of a chosen width in pixels, with its coverage faded out
 // analytically across the last half pixel on each side. Hardware lines are one
 // *device* pixel wide whatever the display, and each API rasterizes them by its own
@@ -1069,6 +1070,164 @@ void main() {
     float alpha = v_color.a * coverage;
     frag_color = vec4(srgb_to_linear(v_color.rgb), alpha);
     frag_ambient = vec4(0.0, 0.0, 0.0, alpha);
+}
+@end
+
+// ===========================================================================
+// Scene — the floor grid
+// ===========================================================================
+
+// The endless floor at y = 0, ruled per pixel over a fullscreen triangle: each pixel's
+// ray is met with the plane, and the lines near that point are drawn from how much
+// floor the pixel covers. Drawn with the line overlays and smoothing its own edges as
+// they do; it writes the plane's depth, so the model hides it.
+//
+// The spacing is a power of ten metres, chosen per pixel and per direction so lines
+// never come closer than GRID_MIN_SPACING. The finest spacing fades out as it gets
+// there and the next one up takes its place, so zooming never makes the lines jump and
+// the distance never turns to moire.
+//
+// Everything is worked out in closed form rather than from `dFdx`, which is garbage in
+// the quads that straddle the horizon.
+@fs fs_grid
+@include_block srgb
+@include_block scene_uniforms_fs
+
+layout(binding=4) uniform grid_params {
+    // xyz = what one unit of ndc x adds to a pixel's ray (perspective) or to where it
+    // starts (orthographic), w = the target's width in pixels.
+    vec4 right;
+    // The same for ndc y, w = the target's height in pixels.
+    vec4 up;
+    // xyz = the view direction, w = a line's width in pixels.
+    vec4 forward;
+    // x = how far from the eye the floor has faded out, y = pixels per point.
+    vec4 range;
+} gu;
+
+layout(location=0) in vec2 v_ndc;
+
+layout(location=0) out vec4 frag_color;
+layout(location=1) out vec4 frag_ambient;
+
+// Gamma-space rgb + alpha, as every line carries it.
+const vec4 GRID_FINE = vec4(0.42, 0.47, 0.51, 0.40);
+const vec4 GRID_STRONG = vec4(0.48, 0.55, 0.60, 0.65);
+const vec4 GRID_AXIS_X = vec4(0.94, 0.23, 0.28, 1.0);
+const vec4 GRID_AXIS_Z = vec4(0.18, 0.53, 1.0, 1.0);
+// The closest two lines come, in points.
+const float GRID_MIN_SPACING = 8.0;
+const float LOG2_10 = 3.3219281;
+
+// `fs_line`'s coverage, for a line this many pixels away.
+float grid_coverage(float across) {
+    float half_width = max(gu.forward.w * 0.5, 0.5);
+    return clamp(half_width + 0.5 - across, 0.0, 1.0) * min(gu.forward.w, 1.0);
+}
+
+vec4 grid_stronger(vec4 a, vec4 b) {
+    return (b.a > a.a) ? b : a;
+}
+
+// The lines `spacing` metres apart, `at` metres along the direction they cross, where
+// a pixel covers `footprint` metres of it.
+vec4 grid_lines(float at, float spacing, float footprint, vec4 color) {
+    float from_line = abs(fract(at / spacing + 0.5) - 0.5) * spacing;
+    return vec4(color.rgb, color.a * grid_coverage(from_line / footprint));
+}
+
+// Every line crossing one direction: the finest spacing that fits, and the two above.
+vec4 grid_ruling(float at, float footprint) {
+    float level = log2(footprint * GRID_MIN_SPACING * gu.range.y) / LOG2_10;
+    float crowding = fract(level);
+    float spacing = exp2((floor(level) + 1.0) * LOG2_10);
+    vec4 fine = vec4(GRID_FINE.rgb, GRID_FINE.a * (1.0 - crowding));
+    vec4 lines = grid_lines(at, spacing, footprint, fine);
+    lines = grid_stronger(lines,
+        grid_lines(at, spacing * 10.0, footprint, mix(GRID_STRONG, GRID_FINE, crowding)));
+    return grid_stronger(lines, grid_lines(at, spacing * 100.0, footprint, GRID_STRONG));
+}
+
+float grid_depth(vec3 position) {
+    vec4 clip = sc.view_projection * vec4(position, 1.0);
+    // The floor goes on past both planes of an orthographic view, whose range is fit
+    // to the model: there it stays behind, or in front of, everything.
+    return clamp(clip.z / clip.w, 0.0, 1.0);
+}
+
+float grid_fade(vec3 position) {
+    if (sc.projection_params.x > 0.5) {
+        return 1.0;
+    }
+    return 1.0 - smoothstep(0.0, gu.range.x, distance(position, sc.camera_position.xyz));
+}
+
+// An axis is found as the point of the line nearest the pixel's ray, not on the plane,
+// so it still shows when the floor is seen edge-on. Returns its alpha, and its depth.
+vec2 grid_axis(vec3 origin, vec3 ray, vec3 axis) {
+    float along = dot(ray, axis);
+    float skew = 1.0 - along * along;
+    if (skew < 1e-9) {
+        return vec2(0.0);
+    }
+    float ray_start = dot(ray, origin);
+    float axis_start = dot(axis, origin);
+    float travel = (along * axis_start - ray_start) / skew;
+    if (sc.projection_params.x < 0.5 && travel <= 0.0) {
+        return vec2(0.0);
+    }
+    vec3 position = axis * ((axis_start - along * ray_start) / skew);
+    vec4 clip = sc.view_projection * vec4(position, 1.0);
+    if (clip.w <= 0.0) {
+        return vec2(0.0);
+    }
+    vec2 pixels = (clip.xy / clip.w - v_ndc) * 0.5 * vec2(gu.right.w, gu.up.w);
+    return vec2(grid_coverage(length(pixels)) * grid_fade(position), grid_depth(position));
+}
+
+void main() {
+    bool orthographic = sc.projection_params.x > 0.5;
+    vec3 across = gu.right.xyz * v_ndc.x + gu.up.xyz * v_ndc.y;
+    vec3 origin = sc.camera_position.xyz + (orthographic ? across : vec3(0.0));
+    vec3 ray = normalize(gu.forward.xyz + (orthographic ? vec3(0.0) : across));
+
+    vec4 color = vec4(0.0);
+    float depth = 0.0;
+    // Along the ray to the floor. Never quite level, so nothing here divides by zero.
+    float fall = (ray.y < 0.0) ? min(ray.y, -1e-6) : max(ray.y, 1e-6);
+    float travel = -origin.y / fall;
+    if (orthographic || travel > 0.0) {
+        vec3 position = origin + ray * travel;
+        // How far the point moves for a pixel right and a pixel up.
+        float reach = orthographic ? 1.0 : travel / dot(ray, gu.forward.xyz);
+        vec3 step_x = (gu.right.xyz - ray * (gu.right.y / fall)) * (reach * 2.0 / gu.right.w);
+        vec3 step_y = (gu.up.xyz - ray * (gu.up.y / fall)) * (reach * 2.0 / gu.up.w);
+        float footprint_x = max(length(vec2(step_x.x, step_y.x)), 1e-9);
+        float footprint_z = max(length(vec2(step_x.z, step_y.z)), 1e-9);
+        color = grid_stronger(grid_ruling(position.x, footprint_x),
+            grid_ruling(position.z, footprint_z));
+        // An orthographic floor has no distance to fade into, so it goes as it is
+        // turned edge-on, where its lines would fill the whole view.
+        color.a *= orthographic ? smoothstep(0.02, 0.15, abs(ray.y)) : grid_fade(position);
+        depth = grid_depth(position);
+    }
+
+    vec2 axis_x = grid_axis(origin, ray, vec3(1.0, 0.0, 0.0));
+    vec2 axis_z = grid_axis(origin, ray, vec3(0.0, 0.0, 1.0));
+    vec4 axis = grid_stronger(vec4(GRID_AXIS_X.rgb, GRID_AXIS_X.a * axis_x.x),
+        vec4(GRID_AXIS_Z.rgb, GRID_AXIS_Z.a * axis_z.x));
+    if (axis.a > 0.0) {
+        depth = (axis_z.x > axis_x.x) ? axis_z.y : axis_x.y;
+        float alpha = axis.a + color.a * (1.0 - axis.a);
+        color = vec4(mix(color.rgb, axis.rgb, axis.a / alpha), alpha);
+    }
+    if (color.a < 0.002) {
+        discard;
+    }
+    gl_FragDepth = depth;
+    frag_color = vec4(srgb_to_linear(color.rgb), color.a);
+    // Masks the ambient beneath, as every other line does.
+    frag_ambient = vec4(0.0, 0.0, 0.0, color.a);
 }
 @end
 
@@ -2443,6 +2602,7 @@ void main() {
 @program wire vs_wire fs_line
 
 @program skybox vs_skybox fs_skybox
+@program grid vs_skybox fs_grid
 
 @program gtao vs_fullscreen fs_gtao
 @program gtao_denoise vs_fullscreen fs_gtao_denoise

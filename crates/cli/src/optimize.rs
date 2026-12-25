@@ -1,184 +1,424 @@
 //! `review3d-cli optimize`: the Opt workspace's operation stack over every model,
-//! written out as FBX.
+//! written out as its Export writes it.
 //!
 //! The stack is a preset saved from the viewer, with `--lods`, `--reduce` and
 //! the export options laid over it - or, with no preset, only those. Each model
 //! then goes through exactly what the viewer's Export does: the preset's
 //! per-object settings rebound to this model's objects by name, the run, and
-//! `export`. What it writes, and where, is settled before the model is even
-//! loaded, so a model whose files are already there costs nothing to skip and a
-//! batch can never write one model over another - or over a model it is
+//! `export`. What each writes, and where, is settled for every model before the
+//! first is loaded, so one whose files are already there costs nothing to skip and
+//! a batch can never write one model over another - or over a model it is
 //! reading, but for a model replacing itself under `--replace-models`.
 
-use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
+use std::sync::{Mutex, PoisonError};
 
-use review_labels::opt::{
-    explain_export_note, explain_opt_error, explain_opt_warning, rebind_notes, repair_notes,
+use review_audit::report::figure;
+use review_batch::inputs::{self, Model, is_gltf};
+use review_batch::notices::export_notes;
+use review_batch::outputs::{Claims, IfExists};
+use review_batch::report::Status;
+use review_batch::run::{Job, Run, Stopped, Turn, model_size};
+use review_batch::stack::{
+    Lods, Target, for_model, level_count, load_preset, process, set_lods, set_reduce,
 };
-use review_localization::tr;
-use review_model::ENGINE_VERTEX_BYTES;
+use review_batch::starters::STARTERS;
+use review_batch::{Common, console, load};
+use review_labels::opt::{explain_opt_error, rebind_notes};
+use review_localization::{Key, tr};
 use review_optimize::{
-    Aim, ExportFileType, LodLevel, LodParams, OpKind, OptProgress, OptStack, OptStage,
-    ProcessInput, ProcessedResult, ReduceParams, Shortfall, SimplifySettings, TargetMode, export,
-    export::planned_files, preset, process_with_progress,
+    Aim, ExportFileType, FbxFormat, GlbTangents, HierarchyMode, LodLevel, LodPackaging, OpKind,
+    OptStack, ProcessedResult, Shortfall, SimplifyAlgorithm, SimplifyFlags, SimplifySettings,
+    export, export::planned_files,
 };
 use serde_json::{Value, json};
 
-use crate::args::{CommandName, Common, IfExists, Lods, OptimizeArgs, Target};
-use crate::console::{self, Bar};
-use crate::inputs::{self, Model};
+use crate::args::ModelCommand;
+use crate::args::help::Table;
+use crate::args::options::{
+    Line, Options, does_nothing, either, nothing, options, value, word, word_or,
+};
+use crate::args::values::{
+    NONE, distance_limit, error_limit, levels, path, plain, simplify_flags, target, volume_limit,
+};
+use crate::jobs;
 use crate::keys::cli as k;
-use crate::load;
-use crate::report::{Entry, Report, Status, figure};
 
 /// How a model's share of the progress bar divides between its steps.
 const LOADED: f32 = 0.2;
 const PROCESSED: f32 = 0.9;
 
-pub(crate) fn run(common: &Common, args: &OptimizeArgs) -> bool {
-    let bar = Bar::new(common.progress_bar);
-    let mut report = Report::start(common.report.clone(), CommandName::Optimize);
-    work(common, args, &bar, &mut report);
-    bar.clear();
-    let ok = !report.has_problem() && report.failed() == 0;
-    report.finish(ok) && ok
-}
-
-/// One model's work: the model, and the stack and options it runs under — the
-/// command line's, or its `--jobs` line's on top of them.
-struct Job {
-    model: Model,
-    stack: OptStack,
-    args: Option<OptimizeArgs>,
-}
-
-fn work(common: &Common, args: &OptimizeArgs, bar: &Bar, report: &mut Report) {
-    // A job list is read whole first: a line that cannot be followed stops the
-    // run before any model is read, as a preset that cannot be read does.
-    let listed = match &args.jobs {
-        Some(path) => match read_jobs(path, args) {
-            Ok(listed) => listed,
-            Err(problem) => {
-                console::warn(&problem);
-                report.problem(problem);
-                return;
-            }
-        },
-        None => Vec::new(),
-    };
-    let named = !common.inputs.is_empty() || common.files_from.is_some();
-    let mut jobs: Vec<Job> = Vec::new();
-    if named || listed.is_empty() {
-        let stack = match build_stack(args) {
-            Ok(stack) => stack,
-            Err(problem) => {
-                console::warn(&problem);
-                report.problem(problem);
-                return;
-            }
-        };
-        jobs.extend(inputs::gather(common, report).into_iter().map(|model| Job {
-            model,
-            stack: stack.clone(),
-            args: None,
-        }));
+options! {
+    /// How one model is optimized and where it goes. A line of a `--jobs` list sets
+    /// these for its own model.
+    pub(crate) struct EachModel(k::HELP_GROUP_EACH_MODEL) {
+        /// Empty when the line has none, which it must have.
+        out: PathBuf = "--out", value(k::HELP_VALUE_FOLDER, path), k::HELP_OPTION_OUT;
+        preset: Option<PathBuf> =
+            // A file that happens to be called `mobile` is reached as `./mobile`.
+            "--preset", value(k::HELP_VALUE_PRESET, path), k::HELP_OPTION_PRESET;
+        lods: Option<Lods> =
+            "--lods",
+            word_or(&[(NONE, Lods::None)], k::HELP_VALUE_TARGETS, levels),
+            k::HELP_OPTION_LODS;
+        reduce: Option<Target> =
+            "--reduce", value(k::HELP_VALUE_TARGET, target), k::HELP_OPTION_REDUCE;
+        /// The error limit of the Reduce and of every LOD level.
+        target_error: Option<f32> =
+            "--target-error", value(k::HELP_VALUE_LIMIT, error_limit), k::HELP_OPTION_TARGET_ERROR;
+        /// The algorithm the Reduce and the chain use.
+        simplifier: Option<SimplifyAlgorithm> =
+            "--simplifier",
+            word(&[
+                ("preserve-attributes", SimplifyAlgorithm::WithAttributes),
+                ("standard", SimplifyAlgorithm::Standard),
+                ("sloppy", SimplifyAlgorithm::Sloppy),
+            ]),
+            k::HELP_OPTION_SIMPLIFIER;
+        /// The whole set of simplifier flags, in place of the preset's.
+        simplify_flags: Option<SimplifyFlags> =
+            "--simplify-flags",
+            value(k::HELP_VALUE_FLAGS, simplify_flags),
+            k::HELP_OPTION_SIMPLIFY_FLAGS;
+        /// The limit, or `Some(None)` to switch the preset's off.
+        max_volume_change: Option<Option<f32>> =
+            "--max-volume-change",
+            word_or(&[(NONE, None)], k::HELP_VALUE_SHARE, volume_limit),
+            k::HELP_OPTION_MAX_VOLUME_CHANGE;
+        /// The same, for how far the surface may move.
+        max_distance: Option<Option<f32>> =
+            "--max-distance",
+            word_or(&[(NONE, None)], k::HELP_VALUE_SHARE, distance_limit),
+            k::HELP_OPTION_MAX_DISTANCE;
+        packaging: Option<LodPackaging> =
+            "--packaging",
+            word(&[
+                ("single-file", LodPackaging::SingleFileSuffixed),
+                ("file-per-lod", LodPackaging::FilePerLod),
+            ]),
+            k::HELP_OPTION_PACKAGING;
+        hierarchy: Option<HierarchyMode> =
+            "--hierarchy",
+            word(&[("rebuild", HierarchyMode::Rebuild), ("flat", HierarchyMode::FlatBaked)]),
+            k::HELP_OPTION_HIERARCHY;
+        format: Option<Format> =
+            "--format",
+            word(&[
+                ("binary", Format::Fbx(FbxFormat::Binary)),
+                ("ascii", Format::Fbx(FbxFormat::Ascii)),
+                ("glb", Format::Glb),
+            ]),
+            k::HELP_OPTION_FORMAT;
+        /// Leave a glb's `_` attributes out.
+        strip_custom_attributes: bool =
+            "--strip-custom-attributes", nothing(), k::HELP_OPTION_STRIP_CUSTOM_ATTRIBUTES;
+        /// What a glb writes as `TANGENT`.
+        tangents: Option<GlbTangents> =
+            "--tangents",
+            word(&[
+                ("source", GlbTangents::AsSource),
+                ("mikktspace", GlbTangents::MikkTSpace),
+                ("none", GlbTangents::Omit),
+            ]),
+            k::HELP_OPTION_TANGENTS;
+        suffix: String = "--suffix", value(k::HELP_VALUE_TEXT, plain), k::HELP_OPTION_SUFFIX;
     }
-    let expected = jobs.len() + report.failed() + listed.len();
-    for (path, job_args) in listed {
-        let made = inputs::job_model(&path)
-            .and_then(|model| build_stack(&job_args).map(|stack| (model, stack)));
-        match made {
-            Ok((model, stack)) => jobs.push(Job {
-                model,
-                stack,
-                args: Some(job_args),
-            }),
-            Err(problem) => {
-                let label = path.display().to_string();
-                console::warn(&k::optimize_failed(label.clone(), problem.clone()));
-                report.add(Status::Failed, Entry::new(&label), Some(problem));
-            }
+}
+
+options! {
+    /// What is settled once for the run, whatever its models.
+    pub(crate) struct WholeRun(k::HELP_GROUP_WHOLE_RUN) {
+        /// A list of models, each with options of its own.
+        jobs: Option<PathBuf> = "--jobs", value(k::HELP_VALUE_FILE, path), k::HELP_OPTION_JOBS;
+        if_exists: IfExists =
+            "--if-exists",
+            word(&[
+                ("fail", IfExists::Fail),
+                ("skip", IfExists::Skip),
+                ("replace", IfExists::Replace),
+            ]),
+            k::HELP_OPTION_IF_EXISTS;
+        /// A model's results may be written over the model itself.
+        replace_models: bool = "--replace-models", nothing(), k::HELP_OPTION_REPLACE_MODELS;
+    }
+}
+
+/// `--format`: the kind of file to write, and an FBX's encoding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Format {
+    Fbx(FbxFormat),
+    Glb,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct Optimize {
+    each: EachModel,
+    run: WholeRun,
+}
+
+impl EachModel {
+    /// Say so when they ask for nothing to be done to the model.
+    pub(crate) fn check(&self) -> Result<(), String> {
+        let makes_lods = matches!(self.lods, Some(Lods::Levels(_)));
+        if self.preset.is_none() && !makes_lods && self.reduce.is_none() {
+            return Err(tr(k::USAGE_NOTHING_TO_DO).into_owned());
         }
+        Ok(())
     }
-    report.expect(expected);
-    if jobs.is_empty() {
-        return;
+}
+
+impl ModelCommand for Optimize {
+    const WORD: &'static str = "optimize";
+    const SUMMARY: Key = k::HELP_COMMAND_OPTIMIZE;
+    const USAGE: &'static [Key] = &[k::HELP_USAGE_OPTIMIZE];
+    const FAILED: fn(String, String) -> String =
+        |file, problem| k::OptimizeFailed { file, problem }.text();
+
+    fn groups(&mut self) -> Vec<&mut dyn Options> {
+        vec![&mut self.each, &mut self.run]
     }
 
-    let count = jobs.len();
-    console::say(&k::optimize_start(
-        count as f64,
-        args.out.display().to_string(),
-    ));
-    let mut batch = Batch {
-        args,
-        sources: jobs
+    fn tables() -> Vec<Table> {
+        let rows = STARTERS
             .iter()
-            .map(|job| inputs::identity(&job.model.path))
-            .collect(),
-        claimed: HashMap::new(),
-    };
-    let (mut done, mut skipped) = (0usize, 0usize);
-    let mut outputs: Vec<String> = Vec::new();
-    for (index, job) in jobs.iter().enumerate() {
-        let model = &job.model;
-        console::heading(&format!("[{}/{count}] {}", index + 1, model.label()));
-        let progress = |fraction: f32| bar.set((index as f32 + fraction) / count as f32);
-        let (status, entry, problem, written) = batch.optimize(job, &progress);
-        match status {
-            Status::Done => done += 1,
-            Status::Skipped => skipped += 1,
-            Status::Failed => {}
-        }
-        if let Some(problem) = &problem {
-            match status {
-                Status::Skipped => console::say(&format!("  {problem}")),
-                _ => console::warn(&format!(
-                    "  {}",
-                    k::optimize_failed(model.label(), problem.clone())
-                )),
-            }
-        }
-        outputs.extend(written);
-        report.add(status, entry, problem);
+            .map(|starter| (starter.name.to_owned(), tr(starter.about).into_owned()));
+        vec![(k::HELP_GROUP_STARTERS, rows.collect())]
     }
-    let failed = report.failed() as f64;
-    console::say(&k::optimize_done(done as f64, failed, skipped as f64));
-    report.total("written", json!(outputs.len()));
-    report.total("outputs", json!(outputs));
+
+    fn names_models(&self) -> bool {
+        self.run.jobs.is_some()
+    }
+
+    fn check(&self, _: &Line, models: bool) -> Result<(), String> {
+        if self.each.out.as_os_str().is_empty() {
+            return Err(tr(k::USAGE_NEEDS_OUT).into_owned());
+        }
+        // With only a job list, each job's line says what to do with its model.
+        if models || self.run.jobs.is_none() {
+            self.each.check()?;
+        }
+        Ok(())
+    }
+
+    fn run(&self, common: &Common, run: &mut Run) -> Result<bool, String> {
+        self.work(common, run).map(|()| true)
+    }
 }
 
-/// Where `model`'s file goes under `args`' `--out` and `--suffix`, keeping its
+/// One model's work, settled before any model is read.
+struct Asked {
+    model: Model,
+    /// What it runs, the export settings included: the command line's, or its
+    /// `--jobs` line's on top of them.
+    stack: OptStack,
+    /// The file it is exported as, whose name each level's comes from.
+    destination: PathBuf,
+    /// The files it will write, or why it may not write them.
+    planned: Result<Vec<PathBuf>, Stopped>,
+}
+
+impl Optimize {
+    /// Work on every model, or say why none can be.
+    fn work(&self, common: &Common, run: &mut Run) -> Result<(), String> {
+        // A job list is read whole first: a line that cannot be followed stops the
+        // run before any model is read, as a preset that cannot be read does.
+        let listed = match &self.run.jobs {
+            Some(list) => jobs::read(list, &self.each)?,
+            None => Vec::new(),
+        };
+        let mut models: Vec<(Model, OptStack, PathBuf)> = Vec::new();
+        // Said once, however many of a list's lines name the same preset.
+        let mut said: Vec<String> = Vec::new();
+        let mut stack_of = |options: &EachModel| {
+            let (stack, notes) = build_stack(options)?;
+            for note in notes {
+                if !said.contains(&note) {
+                    console::warn(&note);
+                    said.push(note);
+                }
+            }
+            Ok::<_, String>(stack)
+        };
+        let mut idle = Idle::default();
+        let mut take = |model: Model, options: &EachModel, stack: &OptStack| {
+            let stack = stack_for(&model, options, stack);
+            idle.see(options, &stack);
+            let destination = destination(&model, options, stack.export.file_type);
+            models.push((model, stack, destination));
+        };
+        if !common.inputs.is_empty() || common.files_from.is_some() {
+            let stack = stack_of(&self.each)?;
+            for model in run.models(common) {
+                take(model, &self.each, &stack);
+            }
+        } else if listed.is_empty() {
+            // A job list with no jobs in it: said as a folder with no models is.
+            run.models(common);
+        }
+        for (path, own) in listed {
+            let made = inputs::single(&path)
+                .and_then(|model| model.ok_or_else(|| tr(k::JOBS_ONE_MODEL).into_owned()))
+                .and_then(|model| stack_of(&own).map(|stack| (model, stack)));
+            match made {
+                Ok((model, stack)) => take(model, &own, &stack),
+                Err(problem) => run.unusable(&path.display().to_string(), problem),
+            }
+        }
+        if models.is_empty() {
+            return Ok(());
+        }
+        for problem in idle.said() {
+            console::warn(&problem);
+        }
+
+        let mut claims = Claims::new(
+            models.iter().map(|(model, ..)| model),
+            self.run.if_exists,
+            self.run.replace_models,
+        );
+        let jobs: Vec<Job<Asked>> = models
+            .into_iter()
+            .map(|(model, stack, destination)| {
+                let files = planned_files(0..level_count(&stack), &destination, &stack.export);
+                let planned = claims.claim(&model, &files).map(|()| files);
+                Job {
+                    label: model.label(),
+                    size: planned.as_ref().map_or(0, |_| model_size(&model.path)),
+                    with: Asked {
+                        model,
+                        stack,
+                        destination,
+                        planned,
+                    },
+                }
+            })
+            .collect();
+
+        console::say(
+            &k::OptimizeStart {
+                count: jobs.len() as f64,
+                out: self.each.out.display().to_string(),
+            }
+            .text(),
+        );
+        let claims = Mutex::new(claims);
+        let mut outputs: Vec<String> = Vec::new();
+        run.each(
+            &jobs,
+            |asked, turn| optimize(asked, &claims, turn),
+            |_, written| outputs.extend(written.unwrap_or_default()),
+        );
+        console::say(
+            &k::OptimizeDone {
+                done: run.count(Status::Done) as f64,
+                skipped: run.count(Status::Skipped) as f64,
+                failed: run.count(Status::Failed) as f64,
+            }
+            .text(),
+        );
+        run.total("written", json!(outputs.len()));
+        run.total("outputs", json!(outputs));
+        Ok(())
+    }
+}
+
+/// The options that were given and have nothing to act on, whichever model it is: what
+/// they need is the preset's to have, or a model's, so it takes both to tell.
+#[derive(Default)]
+struct Idle {
+    /// Each option given, what it needs, and whether it did find it for some model.
+    given: Vec<(&'static str, String, bool)>,
+}
+
+impl Idle {
+    /// Take in what `options` gives a model that runs `stack`.
+    fn see(&mut self, options: &EachModel, stack: &OptStack) {
+        let simplifies = stack
+            .ops
+            .iter()
+            .any(|op| op.enabled && matches!(op.kind, OpKind::Reduce(_) | OpKind::SimplifyLod(_)));
+        let chain = level_count(stack) > 1;
+        let glb = stack.export.file_type == ExportFileType::Glb;
+        let target = either("--reduce", "--lods");
+        let needs = [
+            (
+                "--target-error",
+                options.target_error.is_some(),
+                simplifies,
+                &*target,
+            ),
+            (
+                "--simplifier",
+                options.simplifier.is_some(),
+                simplifies,
+                &target,
+            ),
+            (
+                "--simplify-flags",
+                options.simplify_flags.is_some(),
+                simplifies,
+                &target,
+            ),
+            (
+                "--max-volume-change",
+                options.max_volume_change.is_some(),
+                simplifies,
+                &target,
+            ),
+            (
+                "--max-distance",
+                options.max_distance.is_some(),
+                simplifies,
+                &target,
+            ),
+            ("--packaging", options.packaging.is_some(), chain, "--lods"),
+            (
+                "--strip-custom-attributes",
+                options.strip_custom_attributes,
+                glb,
+                "--format glb",
+            ),
+            (
+                "--tangents",
+                options.tangents.is_some(),
+                glb,
+                "--format glb",
+            ),
+        ];
+        for (option, _, used, needed) in needs.into_iter().filter(|(_, given, ..)| *given) {
+            match self.given.iter_mut().find(|(name, ..)| *name == option) {
+                Some((.., somewhere)) => *somewhere |= used,
+                None => self.given.push((option, needed.to_owned(), used)),
+            }
+        }
+    }
+
+    fn said(&self) -> impl Iterator<Item = String> {
+        let unused = self.given.iter().filter(|(.., used)| !used);
+        unused.map(|(option, needed, _)| does_nothing(option, needed))
+    }
+}
+
+/// `stack` as `model` is run with it: a glTF is written as glTF whatever a preset
+/// saved from another model writes, unless `--format` says what to write.
+fn stack_for(model: &Model, options: &EachModel, stack: &OptStack) -> OptStack {
+    let mut stack = stack.clone();
+    if options.format.is_none() && is_gltf(&model.path) {
+        stack.export.file_type = ExportFileType::Glb;
+    }
+    stack
+}
+
+/// Where `model`'s file goes under `options`' `--out` and `--suffix`, keeping its
 /// place below the argument that named it, with `file_type`'s extension.
-fn destination(model: &Model, args: &OptimizeArgs, file_type: ExportFileType) -> PathBuf {
+fn destination(model: &Model, options: &EachModel, file_type: ExportFileType) -> PathBuf {
     let stem = model
         .relative
         .file_stem()
         .map(|stem| stem.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let name = format!("{stem}{}.{}", args.suffix, file_type.extension());
-    args.out.join(model.relative.with_file_name(name))
-}
-
-/// A `--jobs` list: each line a model and its own options (see
-/// [`crate::args::job_line`]). Blank lines and lines starting with `#` are skipped.
-/// The first line that cannot be followed is the problem, named by its number.
-fn read_jobs(path: &Path, args: &OptimizeArgs) -> Result<Vec<(PathBuf, OptimizeArgs)>, String> {
-    let bytes = std::fs::read(path)
-        .map_err(|error| k::jobs_unreadable(path.display().to_string(), error.to_string()))?;
-    let mut jobs = Vec::new();
-    for (number, line) in inputs::decode(&bytes).lines().enumerate() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let job = crate::args::job_line(line, args).map_err(|problem| {
-            k::jobs_bad_line(path.display().to_string(), (number + 1) as f64, problem)
-        })?;
-        jobs.push(job);
-    }
-    Ok(jobs)
+    let name = format!("{stem}{}.{}", options.suffix, file_type.extension());
+    options.out.join(model.relative.with_file_name(name))
 }
 
 /// A share as the percentage a person reads (`0.05` as `5%`), at the precision it
@@ -187,38 +427,17 @@ fn percent(share: Option<f32>) -> String {
     share.map_or_else(String::new, |share| format!("{}%", share * 100.0))
 }
 
-/// The stack every model runs: the preset, if any, with the command line's
-/// options laid over it.
-fn build_stack(args: &OptimizeArgs) -> Result<OptStack, String> {
-    let mut stack = match &args.preset {
-        Some(path) => {
-            let unreadable =
-                |reason: String| k::optimize_preset_unreadable(path.display().to_string(), reason);
-            let json =
-                std::fs::read_to_string(path).map_err(|error| unreadable(error.to_string()))?;
-            let (stack, repairs) = preset::from_json_with_repairs(&json)
-                .map_err(|error| unreadable(explain_opt_error(&error)))?;
-            // Only a preset edited by hand breaks the stack's rules; say what was
-            // left out rather than run something other than what it reads as.
-            for note in repair_notes(repairs) {
-                console::warn(&note);
-            }
-            stack
-        }
-        None => OptStack::default(),
+/// The stack a model runs: the preset, if any, with `options` laid over it. With it
+/// comes what there is to say of the preset.
+fn build_stack(options: &EachModel) -> Result<(OptStack, Vec<String>), String> {
+    let (mut stack, notes) = match &options.preset {
+        Some(path) => load_preset(path)?,
+        None => (OptStack::default(), Vec::new()),
     };
-    match &args.lods {
-        None => {}
-        Some(Lods::None) => {
-            for op in &mut stack.ops {
-                if matches!(op.kind, OpKind::SimplifyLod(_)) {
-                    op.enabled = false;
-                }
-            }
-        }
-        Some(Lods::Levels(targets)) => set_lods(&mut stack, targets),
+    if let Some(lods) = &options.lods {
+        set_lods(&mut stack, lods);
     }
-    if let Some(target) = args.reduce {
+    if let Some(target) = options.reduce {
         set_reduce(&mut stack, target);
     }
     // `--target-error`, `--simplifier`, `--simplify-flags`: the Reduce's and the
@@ -232,389 +451,131 @@ fn build_stack(args: &OptimizeArgs) -> Result<OptStack, String> {
             }
             _ => continue,
         };
-        if let Some(algorithm) = args.simplifier {
+        if let Some(algorithm) = options.simplifier {
             simplify.algorithm = algorithm;
         }
-        if let Some(flags) = args.simplify_flags {
+        if let Some(flags) = options.simplify_flags {
             simplify.flags = flags;
         }
-        if let Some(limit) = args.max_volume_change {
+        if let Some(limit) = options.max_volume_change {
             simplify.limits.max_volume_change = limit;
         }
-        if let Some(limit) = args.max_distance {
+        if let Some(limit) = options.max_distance {
             simplify.limits.max_distance = limit;
         }
-        if let Some(limit) = args.target_error {
+        if let Some(limit) = options.target_error {
             for target in targets {
                 target.target_error = limit;
             }
         }
     }
-    if let Some(packaging) = args.packaging {
+    if let Some(packaging) = options.packaging {
         stack.export.packaging = packaging;
     }
-    if let Some(hierarchy) = args.hierarchy {
+    if let Some(hierarchy) = options.hierarchy {
         stack.export.hierarchy = hierarchy;
     }
-    if let Some(file_type) = args.file_type {
-        stack.export.file_type = file_type;
+    match options.format {
+        Some(Format::Fbx(encoding)) => {
+            stack.export.file_type = ExportFileType::Fbx;
+            stack.export.format = encoding;
+        }
+        Some(Format::Glb) => stack.export.file_type = ExportFileType::Glb,
+        None => {}
     }
-    if let Some(format) = args.format {
-        stack.export.format = format;
-    }
-    if args.strip_custom_attributes {
+    if options.strip_custom_attributes {
         stack.export.strip_custom_attributes = true;
     }
-    if let Some(tangents) = args.tangents {
+    if let Some(tangents) = options.tangents {
         stack.export.glb_tangents = tangents;
     }
     stack.sanitize();
     if !stack.ops.iter().any(|op| op.enabled) {
         return Err(tr(k::OPTIMIZE_NOTHING_ENABLED).into_owned());
     }
-    Ok(stack)
+    Ok((stack, notes))
 }
 
-/// Aim `level` at `target`: a share or a count, the other of the two kept as
-/// it was, as the Inspector keeps both.
-fn aim(level: &mut LodLevel, target: Target) {
-    match target {
-        Target::Share(ratio) => {
-            level.target_mode = TargetMode::Ratio;
-            level.target_ratio = ratio;
-        }
-        Target::Triangles(count) => {
-            level.target_mode = TargetMode::Triangles;
-            level.target_triangles = count;
-        }
+/// Optimize one model: the files it wrote.
+fn optimize(
+    asked: &Asked,
+    claims: &Mutex<Claims>,
+    turn: &Turn<'_>,
+) -> Result<Vec<String>, Stopped> {
+    let planned = asked.planned.as_ref().map_err(Clone::clone)?;
+    let loaded = load::load(&asked.model.path, &|fraction| {
+        turn.progress(fraction * LOADED);
+    })?;
+    for warning in &loaded.warnings {
+        turn.warn(warning.clone());
     }
-}
 
-/// `--lods`: the stack's LOD chain becomes these levels. A level the preset
-/// already has keeps its error limit; a new one gets the one before it, which
-/// is what the Inspector's "add level" does.
-fn set_lods(stack: &mut OptStack, targets: &[Target]) {
-    let chain = |existing: &[LodLevel]| {
-        let mut levels: Vec<LodLevel> = Vec::with_capacity(targets.len());
-        for (index, &target) in targets.iter().enumerate() {
-            let target_error = existing.get(index).map_or_else(
-                || {
-                    levels
-                        .last()
-                        .map_or(LodLevel::default().target_error, |previous| {
-                            previous.target_error
-                        })
-                },
-                |level| level.target_error,
-            );
-            let mut level = LodLevel {
-                target_error,
-                ..LodLevel::default()
-            };
-            aim(&mut level, target);
-            levels.push(level);
-        }
-        levels
-    };
-    if let Some(op) = stack
-        .ops
-        .iter_mut()
-        .find(|op| matches!(op.kind, OpKind::SimplifyLod(_)))
-    {
-        op.enabled = true;
-        if let OpKind::SimplifyLod(params) = &mut op.kind {
-            params.levels = chain(&params.levels);
-        }
-        return;
-    }
-    let defaults = LodParams::default();
-    let params = LodParams {
-        levels: chain(&defaults.levels),
-        ..defaults
-    };
-    insert(stack, OpKind::SimplifyLod(params), false);
-}
-
-/// `--reduce`: the stack's Reduce takes this target, or one is added.
-fn set_reduce(stack: &mut OptStack, target: Target) {
-    if let Some(op) = stack
-        .ops
-        .iter_mut()
-        .find(|op| matches!(op.kind, OpKind::Reduce(_)))
-    {
-        op.enabled = true;
-        if let OpKind::Reduce(params) = &mut op.kind {
-            aim(&mut params.target, target);
-        }
-        return;
-    }
-    let mut params = ReduceParams::default();
-    aim(&mut params.target, target);
-    insert(stack, OpKind::Reduce(params), true);
-}
-
-/// Add an operation the command line asked for where it does what it says: in
-/// front of the reorders (vertex cache, overdraw, fetch), which only pay off
-/// when nothing changes the triangles after them - and, for a Reduce, in front
-/// of the LOD chain too, so every level is made from the reduced model.
-fn insert(stack: &mut OptStack, kind: OpKind, before_lods: bool) {
-    stack.push_op(kind);
-    let added = stack.ops.len() - 1;
-    let target = stack.ops[..added].iter().position(|op| {
-        matches!(
-            op.kind,
-            OpKind::VertexCache | OpKind::Overdraw { .. } | OpKind::VertexFetch
-        ) || (before_lods && matches!(op.kind, OpKind::SimplifyLod(_)))
-    });
-    if let Some(target) = target {
-        stack.reorder(added, target as isize - added as isize);
-    }
-}
-
-/// How many levels a run of `stack` produces: level 0, plus the LOD chain's.
-fn level_count(stack: &OptStack) -> usize {
-    stack
-        .lod_params()
-        .map_or(1, |params| 1 + params.levels.len())
-}
-
-/// What a whole run shares between its models.
-struct Batch<'a> {
-    /// The run's options: what a job's line cannot change (`--if-exists`,
-    /// `--replace-models`) is read from here.
-    args: &'a OptimizeArgs,
-    /// Every model being read, by [`inputs::identity`]: none of them may be
-    /// written over, but by its own results under `--replace-models`.
-    sources: HashSet<PathBuf>,
-    /// Every file a model of this run is to write, by [`inputs::identity`],
-    /// with that model.
-    claimed: HashMap<PathBuf, String>,
-}
-
-impl Batch<'_> {
-    /// Optimize one model: its status, its entry, what went wrong, and the
-    /// files it wrote.
-    fn optimize(
-        &mut self,
-        job: &Job,
-        progress: &dyn Fn(f32),
-    ) -> (Status, Entry, Option<String>, Vec<String>) {
-        let model = &job.model;
-        let job_args = job.args.as_ref().unwrap_or(self.args);
-        let mut entry = Entry::new(&model.label());
-        let destination = destination(model, job_args, job.stack.export.file_type);
-        let planned = planned_files(0..level_count(&job.stack), &destination, &job.stack.export);
-        if let Err((status, problem)) = self.claim(model, &planned) {
-            return (status, entry, Some(problem), Vec::new());
-        }
-
-        let loaded = match load::load(&model.path, &|fraction| progress(fraction * LOADED)) {
-            Ok(loaded) => loaded,
-            Err(problem) => return (Status::Failed, entry, Some(problem), Vec::new()),
-        };
-        for warning in &loaded.warnings {
-            warn(&mut entry, warning.clone());
-        }
-
-        // The preset's per-object settings name objects of the model it was
-        // saved from; rebind them to this one's by name, as Load preset does.
-        let mut stack = job.stack.clone();
-        let rebind = stack.rebind_to_model(&loaded.model.nodes);
-        if !job.stack.overrides.is_empty() {
-            entry.set(
-                "overrides",
-                json!({
-                    "rebound": rebind.rebound,
-                    "by_position": rebind.by_position,
-                    "dropped": rebind.dropped,
-                }),
-            );
-            for note in rebind_notes(rebind) {
-                warn(&mut entry, note);
-            }
-        }
-
-        let enabled: Vec<&OpKind> = stack
-            .ops
-            .iter()
-            .filter(|op| op.enabled)
-            .map(|op| &op.kind)
-            .collect();
-        let on_progress = |update: OptProgress<'_>| {
-            progress(LOADED + (PROCESSED - LOADED) * run_fraction(&enabled, update));
-        };
-        let result = process_with_progress(
-            ProcessInput {
-                model: &loaded.model,
-                stack: &stack,
-                render_vertex_size: ENGINE_VERTEX_BYTES,
-                // Nothing is hidden: there is no Outliner. A bake that should
-                // leave an object out is a preset with that object excluded.
-                hidden_nodes: &[],
-                extras: loaded.extras.as_ref(),
-            },
-            &on_progress,
+    let (stack, rebind) = for_model(&asked.stack, &loaded.model);
+    if let Some(rebind) = rebind {
+        turn.set(
+            "overrides",
+            json!({
+                "rebound": rebind.rebound,
+                "by_position": rebind.by_position,
+                "dropped": rebind.dropped,
+            }),
         );
-        let result = match result {
-            Ok(result) => result,
-            Err(error) => {
-                return (
-                    Status::Failed,
-                    entry,
-                    Some(explain_opt_error(&error)),
-                    Vec::new(),
-                );
-            }
-        };
-        for warning in &result.warnings {
-            warn(&mut entry, explain_opt_warning(warning));
-        }
-        record_levels(&mut entry, &result);
-
-        // The chain the run made is the one the plan was for; were it ever
-        // not, its files are claimed and checked like the planned ones.
-        let files = planned_files(
-            result.lods.iter().map(|lod| lod.level),
-            &destination,
-            &stack.export,
-        );
-        if files != planned
-            && let Err((status, problem)) = self.claim(model, &files)
-        {
-            return (status, entry, Some(problem), Vec::new());
-        }
-
-        if let Some(folder) = destination.parent()
-            && let Err(error) = std::fs::create_dir_all(folder)
-        {
-            return (Status::Failed, entry, Some(error.to_string()), Vec::new());
-        }
-        let exported = export(
-            &result.lods,
-            &loaded.model,
-            loaded.extras.as_ref(),
-            &destination,
-            &stack.export,
-        );
-        let exported = match exported {
-            Ok(exported) => exported,
-            Err(error) => {
-                return (
-                    Status::Failed,
-                    entry,
-                    Some(explain_opt_error(&error)),
-                    Vec::new(),
-                );
-            }
-        };
-        let written: Vec<String> = exported
-            .files
-            .iter()
-            .map(|file| file.display().to_string())
-            .collect();
-        for file in &written {
-            console::say(&format!("  {}", k::optimize_wrote(file.clone())));
-        }
-        for note in &exported.notes {
-            let text = explain_export_note(note);
-            console::say(&format!("  {}", k::note(text.clone())));
-            entry.notice(text);
-        }
-        entry.set("outputs", json!(written));
-        progress(1.0);
-        (Status::Done, entry, None, written)
-    }
-
-    /// Where `model` is written: its place under `--out`, its name with the
-    /// suffix, and the export's lower-case extension whatever the source's case.
-    /// Claim `files` for `model`, or say why it cannot have them: one is a
-    /// model of this run, another model of this run is to write one, or one is
-    /// already there and `--if-exists` does not say to replace it.
-    ///
-    /// `--replace-models` lets one of them be `model` itself, whatever
-    /// `--if-exists` says: the model is loaded in full before anything is
-    /// written, and the export puts a file in place only once it is all on
-    /// disk. Another model of the run is still refused - it may not have been
-    /// read yet.
-    ///
-    /// The first two are asked of each file's identity, not its spelling: the
-    /// output's `.fbx` is lower case whatever the source's, `Rock.FBX` and
-    /// `Rock.fbx` are one file on Windows and macOS, and a folder `--out`
-    /// creates part-way through the run must not make a later model's file look
-    /// different from an earlier one's. Both are asked before the third, so a
-    /// file another model of this run has just written is reported as that,
-    /// never as one `--if-exists replace` would let it overwrite.
-    fn claim(&mut self, model: &Model, files: &[PathBuf]) -> Result<(), (Status, String)> {
-        let resolved: Vec<PathBuf> = files.iter().map(|file| inputs::identity(file)).collect();
-        let itself = inputs::identity(&model.path);
-        let replaces_itself = |resolved: &PathBuf| self.args.replace_models && *resolved == itself;
-        for (file, resolved) in files.iter().zip(&resolved) {
-            let shown = file.display().to_string();
-            if *resolved == itself && !replaces_itself(resolved) {
-                return Err((Status::Failed, k::optimize_is_this_model(shown)));
-            }
-            if *resolved != itself && self.sources.contains(resolved) {
-                return Err((Status::Failed, k::optimize_is_a_model(shown)));
-            }
-            if let Some(other) = self.claimed.get(resolved)
-                && *other != model.label()
-            {
-                return Err((
-                    Status::Failed,
-                    k::optimize_written_twice(shown, other.clone()),
-                ));
-            }
-        }
-        let existing = files
-            .iter()
-            .zip(&resolved)
-            .find(|(file, resolved)| !replaces_itself(resolved) && file.exists());
-        for resolved in &resolved {
-            self.claimed.insert(resolved.clone(), model.label());
-        }
-        let Some((existing, _)) = existing else {
-            return Ok(());
-        };
-        let shown = existing.display().to_string();
-        match self.args.if_exists {
-            IfExists::Replace => Ok(()),
-            IfExists::Skip => Err((Status::Skipped, k::optimize_skipped(shown))),
-            IfExists::Fail => Err((Status::Failed, k::optimize_exists(shown))),
+        for note in rebind_notes(rebind) {
+            turn.warn(note);
         }
     }
-}
 
-/// Say a warning under the model's name, and keep it in its entry.
-fn warn(entry: &mut Entry, text: String) {
-    console::warn(&format!("  {}", k::warning(text.clone())));
-    entry.notice(text);
-}
+    let result = process(
+        &loaded,
+        &stack,
+        &|fraction| turn.progress(LOADED + (PROCESSED - LOADED) * fraction),
+        &|warning| turn.warn(warning),
+    )?;
+    record_levels(turn, &result);
 
-/// How far through the stack a run is, `0.0..=1.0`, pieced together from the
-/// stage it reports and which of the enabled operations it is in.
-fn run_fraction(enabled: &[&OpKind], update: OptProgress<'_>) -> f32 {
-    let within = update.fraction().unwrap_or(0.0);
-    match update.stage {
-        OptStage::Preparing => 0.0,
-        OptStage::Measuring => 0.05,
-        OptStage::Operation => {
-            let index = update.op.and_then(|op| {
-                enabled
-                    .iter()
-                    .position(|kind| std::ptr::eq(*kind, op))
-                    .or_else(|| enabled.iter().position(|kind| *kind == op))
-            });
-            let share = 0.85 / enabled.len().max(1) as f32;
-            0.1 + share * (index.unwrap_or(0) as f32 + within)
-        }
-        OptStage::Assembling => 0.95 + 0.05 * within,
+    // The chain the run made is the one the plan was for; were it ever not, its
+    // files are claimed and checked like the planned ones.
+    let destination = &asked.destination;
+    let files = planned_files(
+        result.lods.iter().map(|lod| lod.level),
+        destination,
+        &stack.export,
+    );
+    if files != *planned {
+        let mut claims = claims.lock().unwrap_or_else(PoisonError::into_inner);
+        claims.claim(&asked.model, &files)?;
     }
+
+    if let Some(folder) = destination.parent() {
+        std::fs::create_dir_all(folder).map_err(|error| error.to_string())?;
+    }
+    let exported = export(
+        &result.lods,
+        &loaded.model,
+        loaded.extras.as_ref(),
+        destination,
+        &stack.export,
+    )
+    .map_err(|error| explain_opt_error(&error))?;
+    let written: Vec<String> = exported
+        .files
+        .iter()
+        .map(|file| file.display().to_string())
+        .collect();
+    for file in &written {
+        turn.say(k::optimize_wrote(file.clone()));
+    }
+    for note in export_notes(&exported.notes) {
+        turn.note(note);
+    }
+    turn.set("outputs", json!(written));
+    Ok(written)
 }
 
 /// Each level's counts and measured figures, against the source's: what the
 /// processed stats card shows, and the lines under the model's name.
-fn record_levels(entry: &mut Entry, result: &ProcessedResult) {
-    entry.set(
+fn record_levels(turn: &Turn<'_>, result: &ProcessedResult) {
+    turn.set(
         "source",
         json!({
             "triangles": result.source.triangles,
@@ -628,11 +589,12 @@ fn record_levels(entry: &mut Entry, result: &ProcessedResult) {
     let mut levels = Vec::with_capacity(result.lods.len());
     for lod in &result.lods {
         let stats = lod.model.stats;
-        let line = k::optimize_level(
-            f64::from(lod.level as u32),
-            stats.triangle_count as f64,
-            stats.vertex_count as f64,
-        );
+        let line = k::OptimizeLevel {
+            level: f64::from(lod.level as u32),
+            triangles: stats.triangle_count as f64,
+            vertices: stats.vertex_count as f64,
+        }
+        .text();
         // A target is a ceiling, so a level that stopped above it says so, and
         // what held it. The limit as the shortest text of its `f32`, as it was
         // given: widened to `f64` it would print `0.009999999776`.
@@ -644,24 +606,33 @@ fn record_levels(entry: &mut Entry, result: &ProcessedResult) {
                 stopped_by: Some(reason),
                 ..
             }) => match reason {
-                Shortfall::ErrorLimit => {
-                    k::optimize_level_held_by_limit(error_limit.to_string(), line, target as f64)
+                Shortfall::ErrorLimit => k::OptimizeLevelHeldByLimit {
+                    line,
+                    target: target as f64,
+                    limit: error_limit.to_string(),
                 }
-                Shortfall::Topology => k::optimize_level_held_by_seams(line, target as f64),
-                Shortfall::VolumeLimit => k::optimize_level_held_by_volume(
-                    percent(limits.max_volume_change),
+                .text(),
+                Shortfall::Topology => k::OptimizeLevelHeldBySeams {
                     line,
-                    target as f64,
-                ),
-                Shortfall::DistanceLimit => k::optimize_level_held_by_distance(
-                    percent(limits.max_distance),
+                    target: target as f64,
+                }
+                .text(),
+                Shortfall::VolumeLimit => k::OptimizeLevelHeldByVolume {
                     line,
-                    target as f64,
-                ),
+                    target: target as f64,
+                    limit: percent(limits.max_volume_change),
+                }
+                .text(),
+                Shortfall::DistanceLimit => k::OptimizeLevelHeldByDistance {
+                    line,
+                    target: target as f64,
+                    limit: percent(limits.max_distance),
+                }
+                .text(),
             },
             _ => line,
         };
-        console::say(&format!("  {line}"));
+        turn.say(line);
         levels.push(json!({
             "level": lod.level,
             "polygons": stats.polygon_count,
@@ -686,129 +657,162 @@ fn record_levels(entry: &mut Entry, result: &ProcessedResult) {
             "normal_deviation_p95": lod.metrics.quality.map(|quality| figure(quality.normal_deviation_p95)),
         }));
     }
-    entry.set("levels", json!(levels));
+    turn.set("levels", json!(levels));
 }
 
 #[cfg(test)]
 mod tests {
-    use review_optimize::{SimplifyAlgorithm, SimplifyFlags};
+    use std::path::Path;
+
+    use review_optimize::{LodParams, ReduceParams, preset};
 
     use super::*;
+    use crate::args::{OverModels, read_line};
 
-    fn args(lods: Option<Lods>, reduce: Option<Target>) -> OptimizeArgs {
-        OptimizeArgs {
-            out: PathBuf::from("out"),
-            preset: None,
-            lods,
-            reduce,
-            target_error: None,
-            simplifier: None,
-            simplify_flags: None,
-            max_volume_change: None,
-            max_distance: None,
-            jobs: None,
-            base: crate::args::JobBase::default(),
-            packaging: None,
-            hierarchy: None,
-            file_type: None,
-            format: None,
-            strip_custom_attributes: false,
-            tangents: None,
-            suffix: String::new(),
-            if_exists: IfExists::Fail,
-            replace_models: false,
+    /// The options for one model that `line` gives, beside a model and `--out out`.
+    fn each(line: &str) -> EachModel {
+        let line = format!("a.fbx --out out {line}");
+        let read = read_line::<OverModels<Optimize>>(&line);
+        read.unwrap_or_else(|problem| panic!("{line}: {problem}"))
+            .own
+            .each
+    }
+
+    /// Why `line`, beside a model and `--out out`, is refused.
+    fn refusal(line: &str) -> String {
+        let line = format!("a.fbx --out out {line}");
+        read_line::<OverModels<Optimize>>(&line).expect_err(&line)
+    }
+
+    #[test]
+    fn an_optimize_line_reads_every_option() {
+        let read: OverModels<Optimize> = read_line(
+            "a.fbx props --out out --preset p.json --lods 50%,0.25 --reduce 0.8 \
+             --packaging file-per-lod --hierarchy flat --format ASCII --suffix _low \
+             --tangents none --if-exists skip --replace-models",
+        )
+        .expect("a line");
+        assert_eq!(read.inputs, ["a.fbx", "props"].map(PathBuf::from));
+        let Optimize { each, run } = read.own;
+        assert_eq!(each.out, PathBuf::from("out"));
+        assert_eq!(each.preset, Some(PathBuf::from("p.json")));
+        assert_eq!(
+            each.lods,
+            Some(Lods::Levels(vec![Target::Share(0.5), Target::Share(0.25)]))
+        );
+        assert_eq!(each.reduce, Some(Target::Share(0.8)));
+        assert_eq!(each.packaging, Some(LodPackaging::FilePerLod));
+        assert_eq!(each.hierarchy, Some(HierarchyMode::FlatBaked));
+        assert_eq!(each.format, Some(Format::Fbx(FbxFormat::Ascii)));
+        assert_eq!(each.tangents, Some(GlbTangents::Omit));
+        assert_eq!(each.suffix, "_low");
+        assert_eq!(run.if_exists, IfExists::Skip);
+        assert!(run.replace_models);
+    }
+
+    /// A count is digits and a `t`, as a budget is written (`1500t`, `1500T`), and
+    /// it mixes with shares in one chain; a fraction of a triangle, a zero or a bare
+    /// `t` is refused with the count's own message.
+    #[test]
+    fn triangle_counts_are_read_with_a_t() {
+        let each = each("--lods 750t,25%,375T --reduce 1500t");
+        assert_eq!(
+            each.lods,
+            Some(Lods::Levels(vec![
+                Target::Triangles(750),
+                Target::Share(0.25),
+                Target::Triangles(375)
+            ]))
+        );
+        assert_eq!(each.reduce, Some(Target::Triangles(1500)));
+        for bad in ["1.5t", "0t", "t", "-3t"] {
+            let error = refusal(&format!("--reduce {bad}"));
+            assert!(
+                error.starts_with("--reduce takes a whole number of triangles between 1 and 100")
+                    && error.contains(&format!("not \"{bad}\"")),
+                "{bad}: the count's message, its values in their places: {error}"
+            );
         }
+    }
+
+    /// The simplifier's settings without a preset: the error limit, the algorithm and
+    /// the whole set of flags, by the Inspector's names, in any case; `none` is the
+    /// empty set, and anything else is refused before a model is read.
+    #[test]
+    fn the_simplifiers_settings_are_read() {
+        let line = "--reduce 400t --target-error 1 --simplifier standard \
+                    --simplify-flags regularize,LOCK-BORDER,collapse-across-seams";
+        let given = each(line);
+        assert_eq!(given.target_error, Some(1.0));
+        assert_eq!(given.simplifier, Some(SimplifyAlgorithm::Standard));
+        assert_eq!(
+            given.simplify_flags,
+            Some(SimplifyFlags {
+                regularize: true,
+                lock_border: true,
+                permissive: true,
+                ..SimplifyFlags::default()
+            })
+        );
+        let none = each("--reduce 0.5 --simplify-flags none");
+        assert_eq!(none.simplify_flags, Some(SimplifyFlags::default()));
+        assert!(
+            refusal("--reduce 0.5 --simplify-flags regularize,smooth")
+                .contains("lock-border|error-absolute"),
+            "a wrong flag is answered with the flags there are"
+        );
+    }
+
+    /// A quality limit is a percentage or a share, and `none` switches a preset's
+    /// off; outside its range it is refused with the range.
+    #[test]
+    fn quality_limits_are_read() {
+        let given = each("--reduce 0.5 --max-volume-change 5% --max-distance none");
+        assert_eq!(given.max_volume_change, Some(Some(0.05)));
+        assert_eq!(given.max_distance, Some(None));
+        let error = refusal("--reduce 0.5 --max-volume-change 300%");
+        assert!(error.contains("between 0.1% and 100%"), "{error}");
     }
 
     #[test]
     fn glb_and_its_options_reach_the_export_settings() {
-        let mut glb = args(Some(Lods::None), Some(Target::Share(0.5)));
-        glb.file_type = Some(ExportFileType::Glb);
-        glb.strip_custom_attributes = true;
-        let stack = build_stack(&glb).expect("a stack");
+        let glb = each("--reduce 0.5 --format glb --strip-custom-attributes");
+        let (stack, _) = build_stack(&glb).expect("a stack");
         assert_eq!(stack.export.file_type, ExportFileType::Glb);
         assert!(stack.export.strip_custom_attributes);
-        let model = Model {
-            relative: PathBuf::from("props/Rock.GLTF"),
-            path: PathBuf::from("in/props/Rock.GLTF"),
+    }
+
+    /// What a model is written as follows from what it was read from, so a folder of
+    /// both kinds keeps both; a preset saved with another model open does not turn a
+    /// glTF into an FBX, and `--format` decides for every model.
+    #[test]
+    fn a_gltf_is_written_as_gltf_unless_the_line_says_what_to_write() {
+        let written = |model: &str, line: &str, preset: ExportFileType| {
+            let options = each(&format!("--reduce 0.5 {line}"));
+            let (mut stack, _) = build_stack(&options).expect("a stack");
+            if options.format.is_none() {
+                stack.export.file_type = preset;
+            }
+            let model = Model {
+                relative: PathBuf::from(model),
+                path: Path::new("in").join(model),
+                ending: String::new(),
+            };
+            let stack = stack_for(&model, &options, &stack);
+            destination(&model, &options, stack.export.file_type)
         };
-        assert_eq!(
-            destination(&model, &glb, stack.export.file_type),
-            Path::new("out").join("props").join("Rock.glb")
-        );
-    }
-
-    fn kinds(stack: &OptStack) -> Vec<&'static str> {
-        stack.ops.iter().map(|op| op.kind.label()).collect()
-    }
-
-    #[test]
-    fn lods_alone_make_a_chain_with_one_error_limit() {
-        let shares = [0.5, 0.25, 0.1, 0.05].map(Target::Share).to_vec();
-        let stack = build_stack(&args(Some(Lods::Levels(shares)), None)).expect("a stack");
-        let params = stack.lod_params().expect("a LOD op");
-        let levels: Vec<(f32, f32)> = params
-            .levels
-            .iter()
-            .map(|level| (level.target_ratio, level.target_error))
-            .collect();
-        // The first three keep the defaults' limits; the fourth takes the third's.
-        assert_eq!(
-            levels,
-            [(0.5, 0.01), (0.25, 0.01), (0.1, 0.01), (0.05, 0.01)]
-        );
-        assert_eq!(level_count(&stack), 5);
-    }
-
-    #[test]
-    fn an_added_reduce_goes_before_the_chain_and_an_added_chain_before_the_reorders() {
-        let mut stack = OptStack::default();
-        stack.push_op(OpKind::SimplifyLod(LodParams::default()));
-        stack.push_op(OpKind::VertexCache);
-        set_reduce(&mut stack, Target::Share(0.5));
-        assert_eq!(
-            kinds(&stack)[0],
-            OpKind::Reduce(ReduceParams::default()).label()
-        );
-
-        let mut stack = OptStack::default();
-        stack.push_op(OpKind::VertexCache);
-        set_lods(&mut stack, &[Target::Share(0.5)]);
-        assert_eq!(
-            kinds(&stack),
-            [
-                OpKind::SimplifyLod(LodParams::default()).label(),
-                OpKind::VertexCache.label()
-            ]
-        );
-    }
-
-    /// Counts land in the same levels shares do, with the error limits the chain
-    /// would have given shares, and a Reduce takes one too; a level keeps the share
-    /// it had, so switching it back in the Inspector gives back what it was.
-    #[test]
-    fn counts_aim_the_chain_and_the_reduce() {
-        let lods = Lods::Levels(vec![Target::Triangles(750), Target::Share(0.25)]);
-        let stack = build_stack(&args(Some(lods), Some(Target::Triangles(1500)))).expect("a stack");
-        let params = stack.lod_params().expect("a LOD op");
-        assert_eq!(params.levels[0].target_mode, TargetMode::Triangles);
-        assert_eq!(params.levels[0].target_triangles, 750);
-        assert_eq!(
-            params.levels[0].target_ratio, 0.5,
-            "the default share is kept"
-        );
-        assert_eq!(params.levels[1].target_mode, TargetMode::Ratio);
-        assert_eq!(params.levels[1].target_ratio, 0.25);
-        let reduce = stack
-            .ops
-            .iter()
-            .find_map(|op| match &op.kind {
-                OpKind::Reduce(params) => Some(params),
-                _ => None,
-            })
-            .expect("a Reduce");
-        assert_eq!(reduce.target.target_mode, TargetMode::Triangles);
-        assert_eq!(reduce.target.target_triangles, 1500);
+        use ExportFileType::{Fbx, Glb};
+        let out = |file: &str| Path::new("out").join("props").join(file);
+        for (model, line, preset, file) in [
+            ("props/Rock.GLTF", "", Fbx, "Rock.glb"),
+            ("props/Rock.glb", "", Fbx, "Rock.glb"),
+            ("props/Rock.fbx", "", Fbx, "Rock.fbx"),
+            ("props/Rock.fbx", "", Glb, "Rock.glb"),
+            ("props/Rock.glb", "--format ascii", Fbx, "Rock.fbx"),
+            ("props/Rock.FBX", "--format glb", Fbx, "Rock.glb"),
+        ] {
+            assert_eq!(written(model, line, preset), out(file), "{model} {line}");
+        }
     }
 
     /// `--target-error`, `--simplifier` and `--simplify-flags` set the Reduce's and
@@ -848,15 +852,11 @@ mod tests {
             std::process::id()
         ));
         std::fs::write(&path, preset::to_json(&stack).expect("serializes")).expect("written");
-        let mut line = args(None, None);
+        let mut line = each(
+            "--preset saved.json --target-error 1 --simplifier sloppy --simplify-flags regularize",
+        );
         line.preset = Some(path.clone());
-        line.target_error = Some(1.0);
-        line.simplifier = Some(SimplifyAlgorithm::Sloppy);
-        line.simplify_flags = Some(SimplifyFlags {
-            regularize: true,
-            ..SimplifyFlags::default()
-        });
-        let built = build_stack(&line).expect("a stack");
+        let (built, _) = build_stack(&line).expect("a stack");
         let _ = std::fs::remove_file(path);
 
         let regularized = SimplifyFlags {
@@ -888,22 +888,5 @@ mod tests {
             kept.simplify.flags.lock_border,
             "the override keeps its own"
         );
-    }
-
-    #[test]
-    fn no_lods_switches_the_presets_chain_off() {
-        let mut stack = OptStack::default();
-        stack.push_op(OpKind::SimplifyLod(LodParams::default()));
-        stack.push_op(OpKind::VertexCache);
-        let json = preset::to_json(&stack).expect("serializes");
-        let path =
-            std::env::temp_dir().join(format!("review3d-cli-preset-{}.json", std::process::id()));
-        std::fs::write(&path, json).expect("written");
-        let mut with_preset = args(Some(Lods::None), None);
-        with_preset.preset = Some(path.clone());
-        let stack = build_stack(&with_preset).expect("a stack");
-        assert!(stack.lod_params().is_none());
-        assert_eq!(level_count(&stack), 1);
-        let _ = std::fs::remove_file(path);
     }
 }

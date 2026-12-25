@@ -10,20 +10,20 @@
 //! assembles one bindings value per draw.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 
 use crate::config::MaterialMode;
 use crate::rhi::{Bindings, GpuResult, Sampler, Texture};
 use crate::shaders::generated;
-use crate::texture::{DecodedImage, TEXTURE_SLOT_COUNT, TextureSlot, Upload};
+use crate::texture::{ChannelSelect, DecodedImage, TEXTURE_SLOT_COUNT, TextureSlot, Upload};
 
 use super::mode::unmaterialed_material;
-use super::state::{MaterialState, MaterialUniform, TextureBinding};
+use super::state::{AlphaMode, MaterialState, MaterialUniform, TextureBinding};
 
 /// How many uploads the cache keeps beyond what the *current* material table
 /// references — the same LRU bound `TexGpu` puts on the Tex viewport's cache, for
-/// the same reason: a mipped 4K RGBA8 upload is ~22 MB, and without a bound a
+/// the same reason: a mipped 4K RGBA8 upload is ~90 MB, and without a bound a
 /// session that re-points one slot at a series of candidate files grows VRAM for
 /// as long as it runs.
 ///
@@ -33,7 +33,7 @@ use super::state::{MaterialState, MaterialUniform, TextureBinding};
 /// to, or a slot re-pointed back at the file it had. Only while `app` still holds
 /// the decoded image, though: a model load clears its decode cache and decodes
 /// every map afresh, so the last model's uploads can never be matched again, and
-/// they go at the next sync rather than sitting in VRAM ([`MaterialTable::sync`]).
+/// the next sync frees them before it uploads anything ([`MaterialTable::sync`]).
 const MATERIAL_CACHE_CAP: usize = 16;
 
 /// The view slot the first material texture binds to; the seven occupy that slot and
@@ -81,10 +81,12 @@ impl MaterialEntry {
 /// on it and be shown the stale upload — and a `Weak` keeps the allocation, so
 /// the address cannot be reused while the entry exists, without keeping the
 /// pixels: those go the moment `app` drops the image, and the entry with them
-/// ([`MaterialTable::evict_stale`]), since nothing can ever match it again.
+/// ([`MaterialTable::sync`]), since nothing can ever match it again.
 struct CachedTexture {
     image: Weak<DecodedImage>,
-    texture: Arc<Texture>,
+    /// `None` when the device refused the upload: remembered for as long as the
+    /// image is, so it is neither tried again nor reported again.
+    texture: Option<Arc<Texture>>,
     last_used: u64,
 }
 
@@ -98,8 +100,57 @@ impl CachedTexture {
 /// Whether `held` and `image` are one decode. The address comparison is sound
 /// only because `held` keeps the allocation it points at: no other image can be
 /// placed there while it exists.
-fn same_decode(held: &Weak<DecodedImage>, image: &Arc<DecodedImage>) -> bool {
+pub(crate) fn same_decode(held: &Weak<DecodedImage>, image: &Arc<DecodedImage>) -> bool {
     std::ptr::eq(held.as_ptr(), Arc::as_ptr(image))
+}
+
+/// What the alpha cutout takes away of one material's surface: everything
+/// `material_alpha` in `review.glsl` reads of the material.
+struct Cutout {
+    /// The entry it is the cutout of.
+    material: usize,
+    cutoff: f32,
+    /// The opacity map and which of its channels is the coverage. Held as
+    /// [`CachedTexture`] holds its image, and for the same reason.
+    opacity: Option<(ChannelSelect, Weak<DecodedImage>)>,
+}
+
+impl Cutout {
+    /// `None` for a material that is not clipped, whose whole surface is there.
+    fn of(material: usize, state: &MaterialState) -> Option<Self> {
+        // By name and in full, so that a new property is not left out unnoticed.
+        let MaterialState {
+            base_color: _,
+            metallic: _,
+            roughness: _,
+            emissive: _,
+            textures,
+            alpha_mode,
+            alpha_cutoff,
+            workflow: _,
+        } = state;
+        (*alpha_mode == AlphaMode::Clip).then(|| Self {
+            material,
+            cutoff: *alpha_cutoff,
+            opacity: textures[TextureSlot::Opacity.index()]
+                .as_ref()
+                .map(|binding| (binding.channel, Arc::downgrade(&binding.image))),
+        })
+    }
+}
+
+impl PartialEq for Cutout {
+    fn eq(&self, other: &Self) -> bool {
+        self.material == other.material
+            && self.cutoff == other.cutoff
+            && match (&self.opacity, &other.opacity) {
+                (Some((channel, image)), Some((other_channel, other_image))) => {
+                    channel == other_channel && image.ptr_eq(other_image)
+                }
+                (None, None) => true,
+                _ => false,
+            }
+    }
 }
 
 /// The editable material table. Synced from the effective material list when the
@@ -128,6 +179,11 @@ pub(crate) struct MaterialTable {
     unmaterialed_entry: MaterialEntry,
     /// What the entries were last synced to (`None` forces the first sync).
     synced: Option<MaterialKey>,
+    /// The cutouts of the clipped entries.
+    cutouts: Vec<Cutout>,
+    cutout_revision: u64,
+    /// Textures the device refused, not yet handed over by [`Self::take_refused`].
+    refused: Vec<PathBuf>,
 }
 
 /// Everything the effective material table depends on: the material edits'
@@ -180,6 +236,9 @@ impl MaterialTable {
             fallback_entry,
             unmaterialed_entry,
             synced: None,
+            cutouts: Vec::new(),
+            cutout_revision: 0,
+            refused: Vec::new(),
         })
     }
 
@@ -191,22 +250,27 @@ impl MaterialTable {
     }
 
     /// Bring the table in line with `materials` (the effective table for `key`'s
-    /// mode) when `key` changes: upload any newly-referenced texture once
-    /// (deduplicated by path, re-uploaded on a disk reload), then build one entry per
-    /// material and age out the uploads no longer referenced. A no-op when nothing
-    /// changed.
+    /// mode) when `key` changes: free the uploads nothing can match any more,
+    /// upload any newly-referenced texture once (deduplicated by path, re-uploaded
+    /// on a disk reload), then build one entry per material and age out the uploads
+    /// no longer referenced. A no-op when nothing changed.
     ///
-    /// An upload the device refuses does not fail the sync. It used to, before the
-    /// table was marked synced or the upload cached, so the render returned the
-    /// error and the next frame rebuilt the whole mip chain to fail again — a dead
-    /// viewport that cost a full decode's worth of work per redraw. The slot draws
-    /// its neutral fallback instead, the warning is logged once, and the failure is
-    /// cached against that decoded image like any upload, so it is retried only
-    /// when the image changes (a reload, or another file).
-    pub(crate) fn sync(&mut self, materials: &[MaterialState], key: MaterialKey) -> GpuResult<()> {
+    /// An upload the device refuses costs that texture and nothing else. It used to
+    /// fail the sync, before the table was marked synced or the upload cached, so
+    /// the render returned the error and the next frame rebuilt the whole mip chain
+    /// to fail again — a dead viewport that cost a full decode's worth of work per
+    /// redraw. The slot draws its neutral fallback instead, [`Self::take_refused`]
+    /// names the file once, and the refusal is cached against that decoded image
+    /// like any upload, so it is retried only when the image changes (a reload, or
+    /// another file).
+    pub(crate) fn sync(&mut self, materials: &[MaterialState], key: MaterialKey) {
         if self.is_current(key) {
-            return Ok(());
+            return;
         }
+        // A model load replaces every texture at once, and a device with room for one
+        // model's may not have room for two.
+        self.release_unheld();
+
         // One stamp for the whole sync: every entry this table references shares it,
         // which is what lets the eviction below tell "live" from "left over".
         self.tick += 1;
@@ -236,21 +300,62 @@ impl MaterialTable {
         };
         self.synced = Some(key);
         self.evict_stale(tick);
-        Ok(())
+
+        let cutouts: Vec<Cutout> = materials
+            .iter()
+            .enumerate()
+            .filter_map(|(index, material)| Cutout::of(index, material))
+            .collect();
+        if cutouts != self.cutouts {
+            self.cutouts = cutouts;
+            self.cutout_revision += 1;
+        }
+    }
+
+    /// Empty the table, and drop the uploads whose image nobody holds any more: those
+    /// of a model that is gone. The next [`Self::sync`] fills it again.
+    pub(crate) fn release_unheld(&mut self) {
+        self.synced = None;
+        // The entries draw with the uploads, so they go first.
+        self.entries.clear();
+        self.cache
+            .retain(|_, cached| cached.image.strong_count() > 0);
+    }
+
+    /// Moves with whatever changes the surface the materials leave, and with none of
+    /// what only shades it. The ambient occlusion is worked out from the one and not
+    /// the other, and starts its average over when this moves.
+    pub(crate) fn cutout_revision(&self) -> u64 {
+        self.cutout_revision
+    }
+
+    /// Put `path` with the textures the device has refused.
+    pub(crate) fn refuse(&mut self, path: &Path) {
+        // Refused as colour and again as data, it is still one file.
+        if !self.refused.iter().any(|named| named == path) {
+            self.refused.push(path.to_owned());
+        }
+    }
+
+    /// The textures the device has refused since this was last asked, each named
+    /// once however many materials use it.
+    pub(crate) fn take_refused(&mut self) -> Vec<PathBuf> {
+        std::mem::take(&mut self.refused)
     }
 
     /// The texture `binding` draws with in `slot`: the cached upload of its decoded
-    /// image, or a new one, stamped live for this sync (`tick`). A refused upload
-    /// is the slot's fallback, cached in its place (see [`Self::sync`]).
+    /// image, or a new one, stamped live for this sync (`tick`). The slot's own
+    /// fallback when the device refused it (see [`Self::sync`]).
     fn upload(&mut self, slot: TextureSlot, binding: &TextureBinding, tick: u64) -> Arc<Texture> {
         let srgb = slot.is_srgb();
         let upload = Upload::for_slot(slot);
         let key = (binding.path.clone(), srgb);
+        let fallback = Arc::clone(&self.fallback_textures[slot.index()]);
         if let Some(cached) = self.cache.get_mut(&key)
             && cached.is_of(&binding.image)
         {
             cached.last_used = tick;
-            return Arc::clone(&cached.texture);
+            return cached.texture.clone().unwrap_or(fallback);
         }
         let texture = match Texture::rgba8_mipped_or_white(
             binding.image.width,
@@ -261,47 +366,43 @@ impl MaterialTable {
             srgb,
             c"material texture",
         ) {
-            Ok(texture) => Arc::new(texture),
+            Ok(texture) => Some(Arc::new(texture)),
             Err(error) => {
                 log::warn!(
                     "{} could not be uploaded, so its {} slot draws without it: {error}",
                     binding.path.display(),
                     slot.label(),
                 );
-                Arc::clone(&self.fallback_textures[slot.index()])
+                self.refuse(&binding.path);
+                None
             }
         };
+        let drawn = texture.clone().unwrap_or(fallback);
         self.cache.insert(
             key,
             CachedTexture {
                 image: Arc::downgrade(&binding.image),
-                texture: Arc::clone(&texture),
+                texture,
                 last_used: tick,
             },
         );
-        texture
+        drawn
     }
 
-    /// Drop every upload whose decoded image is gone, then least-recently-used
-    /// ones until at most [`MATERIAL_CACHE_CAP`] entries remain that this sync
-    /// (`tick`) did not reference.
+    /// Drop the least-recently-used uploads until at most [`MATERIAL_CACHE_CAP`]
+    /// remain that this sync (`tick`) did not reference.
     ///
-    /// An upload whose image is gone can never be matched again — `app` makes a
-    /// fresh image for every decode — so keeping it would only hold its VRAM; a
-    /// model load, which clears `app`'s decode cache, retires the last model's
-    /// whole set here. Skipping the live ones is what makes the cap safe: a
-    /// material table wider than the cap must still hold every texture it draws
-    /// with, and one of them was just handed out by `Arc` above. Evicting only the
-    /// leftovers keeps the bound on what no longer has a reader — a slot
-    /// re-pointed at another file, which previously kept its old ~22 MB upload
-    /// for the session.
+    /// Skipping the live ones is what makes the cap safe: a material table wider
+    /// than the cap must still hold every texture it draws with, and one of them was
+    /// just handed out by `Arc` above. Evicting only the leftovers keeps the bound on
+    /// what no longer has a reader — a slot re-pointed at another file, which
+    /// previously kept its old ~90 MB upload for the session. A refused upload holds
+    /// no memory, so it is not counted and not forgotten.
     fn evict_stale(&mut self, tick: u64) {
-        self.cache
-            .retain(|_, cached| cached.last_used == tick || cached.image.strong_count() > 0);
         let mut stale: Vec<(u64, (PathBuf, bool))> = self
             .cache
             .iter()
-            .filter(|(_, cached)| cached.last_used != tick)
+            .filter(|(_, cached)| cached.last_used != tick && cached.texture.is_some())
             .map(|(key, cached)| (cached.last_used, key.clone()))
             .collect();
         if stale.len() <= MATERIAL_CACHE_CAP {
@@ -444,7 +545,7 @@ mod tests {
         assert!(!same_decode(&held, &reloaded));
 
         drop(image);
-        // Gone, so the eviction retires it; and no decode after it can match.
+        // Gone, so the next sync retires it; and no decode after it can match.
         assert_eq!(held.strong_count(), 0);
         let next = decoded();
         assert!(!same_decode(&held, &next));

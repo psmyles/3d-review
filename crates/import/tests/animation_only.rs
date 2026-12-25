@@ -7,8 +7,6 @@
 //! a centimetre file, and one clip turning the middle bone a quarter turn about
 //! Z over one second at 24 fps.
 
-#![cfg(has_ufbx)]
-
 use std::path::PathBuf;
 
 use glam::Vec3;

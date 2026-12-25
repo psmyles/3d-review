@@ -9,9 +9,14 @@
 //! report IO — travel as [`AuditIntent`]s.
 
 use std::collections::BTreeSet;
+use std::path::Path;
 use std::sync::Arc;
 
-use review_audit::{AuditProfile, AuditReport, Category, DiagnosticView, RuleId};
+use review_audit::{
+    AuditProfile, AuditReport, Category, DiagnosticView, Engine, RuleConfig, RuleId,
+};
+
+use crate::state::SavedFile;
 
 /// What the audit is focused on: the Issues-list row the user picked, and so
 /// what the viewport highlights and the Inspector explains.
@@ -71,6 +76,11 @@ pub struct AudUiState {
     /// Bumped on every edit of `profile`; `app` re-runs the audit when it moves
     /// and the undo snapshot compares it.
     pub profile_revision: u64,
+    /// The file the profile was last saved to or loaded from.
+    pub saved: Option<SavedFile<AuditProfile>>,
+    /// The engine picked for a profile with changes of the user's own, while the
+    /// box asking what should become of them is up.
+    pub engine_question: Option<Engine>,
     /// The newest completed report for the model on screen, from `app`.
     pub report: Option<Arc<AuditReport>>,
     /// A run is in flight.
@@ -98,6 +108,8 @@ impl Default for AudUiState {
         Self {
             profile: Arc::new(AuditProfile::default()),
             profile_revision: 0,
+            saved: None,
+            engine_question: None,
             report: None,
             running: false,
             focus: None,
@@ -111,6 +123,11 @@ impl Default for AudUiState {
 }
 
 impl AudUiState {
+    /// The file that holds the profile as it stands.
+    pub fn profile_file(&self) -> Option<&Path> {
+        self.saved.as_ref()?.holding(&self.profile)
+    }
+
     /// Edit the profile through `edit` and bump the revision. Every profile edit
     /// goes through here so no caller can forget the bump.
     pub fn edit_profile(&mut self, edit: impl FnOnce(&mut AuditProfile)) {
@@ -129,6 +146,48 @@ impl AudUiState {
     pub fn set_profile(&mut self, profile: Arc<AuditProfile>) {
         self.profile = profile;
         self.profile_revision = self.profile_revision.saturating_add(1);
+    }
+
+    /// Aim the profile at another engine. A profile nobody has changed becomes
+    /// that engine's built-in one; for one with changes the answer is the user's
+    /// ([`Self::engine_question`]). Moving `base` alone would name the engine
+    /// while still checking against the other one's values.
+    pub fn pick_engine(&mut self, engine: Engine) {
+        if engine == self.profile.base {
+            return;
+        }
+        if self.profile.is_builtin() {
+            self.load_builtin(engine);
+        } else {
+            self.engine_question = Some(engine);
+        }
+    }
+
+    /// Put every setting at `engine`'s built-in value, whatever has been changed.
+    /// The profile keeps its name.
+    pub fn load_builtin(&mut self, engine: Engine) {
+        self.edit_profile(|profile| {
+            let name = std::mem::take(&mut profile.name);
+            *profile = AuditProfile {
+                name,
+                ..AuditProfile::builtin(engine)
+            };
+        });
+    }
+
+    /// Aim the profile at `engine` and keep what the user changed: a setting
+    /// still at the old engine's value takes the new one's, any other stays.
+    pub fn load_builtin_around_changes(&mut self, engine: Engine) {
+        self.edit_profile(|profile| {
+            let old = AuditProfile::builtin(profile.base);
+            for (rule, new) in AuditProfile::builtin(engine).rules {
+                let config = profile.rules.entry(rule).or_insert_with(|| new.clone());
+                if let Some(old) = old.rules.get(&rule) {
+                    follow_builtin(config, old, new);
+                }
+            }
+            profile.base = engine;
+        });
     }
 
     /// Drop everything that describes the outgoing model: its report, the focus
@@ -188,12 +247,39 @@ impl AudUiState {
     }
 }
 
+/// Move each of a rule's settings from `old`, the built-in it came from, to
+/// `new`, leaving the ones that are not at `old` any more. The note is always the
+/// user's own.
+fn follow_builtin(config: &mut RuleConfig, old: &RuleConfig, new: RuleConfig) {
+    let RuleConfig {
+        enabled,
+        severity,
+        params,
+        note: _,
+    } = new;
+    if config.enabled == old.enabled {
+        config.enabled = enabled;
+    }
+    if config.severity == old.severity {
+        config.severity = severity;
+    }
+    for (key, value) in params {
+        if config.params.get(&key) == old.params.get(&key) {
+            config.params.insert(key, value);
+        }
+    }
+}
+
 /// An Aud action `app` must carry out: the file dialogs behind the profile and
 /// the report. Everything else is a plain [`AudUiState`] field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AuditIntent {
     SaveProfile,
     LoadProfile,
+    /// Put the `review3d-cli` command that checks this model against this profile
+    /// on the clipboard, saving the profile first if it needs a file and no file
+    /// holds it as it stands.
+    CopyCommand,
     SaveReport,
     /// The chrome put the summary on the clipboard; `app` says so.
     SummaryCopied,
@@ -202,6 +288,7 @@ pub enum AuditIntent {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use review_audit::{ParamValue, Severity};
 
     /// A fold on an object is a fold on a node index, which the next model
     /// gives to something else; folds on categories and checks carry over.
@@ -222,5 +309,41 @@ mod tests {
         assert!(!aud.is_open(category));
         assert!(aud.is_open(rule), "a check's list stays opened");
         assert!(!aud.is_open(scene_wide));
+    }
+
+    /// Keeping the changes keeps those and nothing else: what the user never
+    /// touched is the new engine's, down to a check the old engine leaves off.
+    #[test]
+    fn keeping_changes_moves_every_other_setting_to_the_new_engine() {
+        let mut aud = AudUiState::default();
+        aud.set_profile(Arc::new(AuditProfile::builtin(Engine::Generic)));
+        aud.rename_profile("Studio".into());
+        aud.edit_profile(|profile| {
+            let budget = profile.rules.get_mut(&RuleId::TriangleBudget).unwrap();
+            budget
+                .params
+                .insert("max_per_object".into(), ParamValue::Number(500.0));
+            let ngons = profile.rules.get_mut(&RuleId::Ngons).unwrap();
+            ngons.severity = Severity::Error;
+            ngons.note = Some("No n-gons on props".into());
+        });
+
+        aud.load_builtin_around_changes(Engine::Unreal);
+
+        let mut expected = AuditProfile::builtin(Engine::Unreal);
+        expected.name = "Studio".into();
+        let budget = expected.rules.get_mut(&RuleId::TriangleBudget).unwrap();
+        budget
+            .params
+            .insert("max_per_object".into(), ParamValue::Number(500.0));
+        let ngons = expected.rules.get_mut(&RuleId::Ngons).unwrap();
+        ngons.severity = Severity::Error;
+        ngons.note = Some("No n-gons on props".into());
+        assert_eq!(*aud.profile, expected);
+        assert!(
+            !AuditProfile::builtin(Engine::Generic).rules[&RuleId::Unit].enabled
+                && aud.profile.rules[&RuleId::Unit].enabled,
+            "the scene unit is checked for Unreal, though Generic leaves it off"
+        );
     }
 }

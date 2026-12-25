@@ -13,9 +13,9 @@
 # the three cannot describe it differently.
 labels-opt-op-weld = Weld Vertices
     .description = Joins points that sit in the same place. Every run already joins points
-        that match in every way; this operation widens what counts as a match - for
-        example ignoring normals or texture layout, or allowing a small gap - which does
-        change the model.
+        that match in every way; this operation widens what counts as a match - by
+        ignoring normals, texture layout or colors, or letting them differ a little -
+        which does change the model.
 labels-opt-op-filter-triangles = Filter Triangles
     .description = Removes broken triangles (ones squashed into a line) and exact copies of
         other triangles. Copies that face the other way are kept, since they are how
@@ -35,13 +35,6 @@ labels-opt-op-remesh = Remesh
         across, which is what turns a scan or a CAD part into something a game can use.
         Open borders and sharp edges are kept where they were. Works on still objects
         only.
-labels-opt-op-shrinkwrap = Shrinkwrap
-    .description = Replaces each object with a single closed skin that hugs it. The shape is
-        measured onto a grid and a new surface pulled back out of it, which fuses a pile of
-        overlapping parts into one solid and seals holes; the Voxel method also keeps thin
-        sheets such as leaves. What comes out is dense and
-        irregular, so a Remesh below it is what makes it even. Materials, texture layout
-        and colors are copied across. Works on still objects only.
 labels-opt-op-convex-hull = Convex Hull
     .description = Replaces each object whose name matches the object names (to start
         with the usual collision mesh names, *_hull and UCX_*) with its convex hull: the
@@ -101,13 +94,13 @@ labels-opt-warning-bake-before-simplify =
     Bake AO runs before a simplifier, so the baked occlusion describes the pre-simplified
     geometry. Move the bake below the simplifier - or below Generate LODs to bake every
     level.
+labels-opt-warning-wear-before-simplify =
+    Bake Edge Wear runs before a simplifier, so the wear sits on edges the simplified model
+    may no longer have. Move the bake below the simplifier - or below Generate LODs to bake
+    every level.
 labels-opt-warning-quads-lost =
     A simplifier runs after Remesh and rebuilds its faces as triangles, so the quads it
     produced are lost. Move Remesh below the simplifier to keep them.
-labels-opt-warning-shrinkwrap-below-shape-change =
-    Shrinkwrap runs below an operation that changes the shape, and it replaces the whole
-    object - so that operation's work is thrown away. Move Shrinkwrap to the top of the
-    list.
 labels-opt-warning-lod-empty =
     LOD { $level } simplified away completely. Raise its target ratio, or lower its error
     limit so the simplifier stops sooner.
@@ -128,24 +121,6 @@ labels-opt-warning-normals-failed = Recalculate Normals: '{ $object }': { $detai
 labels-opt-warning-unwrap-failed = Unwrap: '{ $object }' kept its UVs: { $detail }
 labels-opt-warning-unwrap-seam-attribute-missing =
     Unwrap: '{ $object }' has no attribute { $attribute }, so it was unwrapped without those seams.
-labels-opt-warning-shrinkwrap-kept-deforming =
-    Shrinkwrap: '{ $object }' is skinned or has blend shapes, so it was left as it is.
-    Wrapping replaces the surface entirely, and no skin weight authored against the old
-    vertices can follow it.
-labels-opt-warning-shrinkwrap-too-few-triangles =
-    Shrinkwrap: '{ $object }' has too few triangles to wrap ({ $triangles }), so it was left
-    as it is.
-labels-opt-warning-shrinkwrap-empty-field =
-    Shrinkwrap: '{ $object }' came back empty - at resolution { $resolution } the object is
-    thinner than one voxel. Raise the resolution, or add a small offset to give it some
-    thickness.
-labels-opt-warning-shrinkwrap-empty-voxels =
-    Shrinkwrap: '{ $object }' came back empty at voxel resolution { $resolution }. Raise the
-    resolution, or switch to the distance-field method.
-labels-opt-warning-shrinkwrap-voxel-failed =
-    Shrinkwrap: '{ $object }' could not be voxel remeshed ({ $detail }), so it was left as it
-    is.
-labels-opt-warning-shrinkwrap-failed = Shrinkwrap: '{ $object }' was left as it is - { $detail }
 labels-opt-warning-hull-kept-deforming =
     Convex Hull: '{ $object }' is skinned or has blend shapes, so it was left as it is.
 labels-opt-warning-hull-flat =
@@ -153,9 +128,6 @@ labels-opt-warning-hull-flat =
 labels-opt-warning-hull-failed = Convex Hull: '{ $object }' was left as it is - { $detail }
 labels-opt-warning-hull-bad-pattern =
     Convex Hull: a pattern in its object names does not parse, so nothing was replaced.
-labels-opt-warning-shrinkwrap-resolution-lowered =
-    Shrinkwrap: '{ $object }' would need more memory than a wrap is worth at resolution
-    { $requested }, so it ran at { $resolution } instead.
 labels-opt-warning-remesh-kept-deforming =
     Remesh: '{ $object }' is skinned or has blend shapes, so it was left as it is.
     Remeshing rebuilds the surface from scratch, and no skin weight authored against the
@@ -183,14 +155,24 @@ labels-opt-warning-remesh-few-quads =
 ## Notes on an export
 
 labels-opt-note-capture-not-loaded =
-    The source's properties had not finished loading: node transforms, materials and scene
-    settings were written from what the viewer shows, without textures or user properties.
+    The model's own properties were not loaded, so the file holds only what the viewer shows:
+    quads, smoothing, textures, animation and custom properties may be missing from it.
 labels-opt-note-gltf-into-fbx =
-    The source is glTF: its nodes and material factors were written, its extras and textures
-    were not, since FBX has no place for them. Export as glb to keep them.
+    The FBX does not have these parts of the glTF file: { $lost }. Export as glb to keep them.
+labels-opt-note-custom-attributes-left-out = { $count ->
+        [one] The custom vertex attribute { $names } was not written: FBX has no place for it. Export as glb to keep it.
+       *[other] The custom vertex attributes { $names } were not written: FBX has no place for them. Export as glb to keep them.
+    }
 labels-opt-note-fbx-into-glb =
-    The source is not glTF: its nodes, geometry and material factors were written, its user
-    properties and textures were not.
+    The glb does not have these parts of the model: { $lost }. Export as FBX to keep them.
+labels-opt-note-not-written = These could not be written: { $lost }.
+labels-opt-note-extensions-left-out = { $count ->
+        [one] What the glTF extension { $names } adds to the file was not written.
+       *[other] What the glTF extensions { $names } add to the file was not written.
+    }
+labels-opt-note-plain-nodes = Written as plain empties, in the same place: { $lost }.
+labels-opt-note-glb-triangles =
+    A glb holds only triangles, so faces with four or more sides were split into them.
 labels-opt-note-glb-no-deform =
     Skinning, blend shapes and animation were not written: the glb export does not write them yet.
 labels-opt-note-glb-extra-color-sets =
@@ -203,6 +185,14 @@ labels-opt-note-deform-not-written-flat =
     world space, which has no bones to bind to.
 labels-opt-note-animation-not-written-flat =
     Animation was not written: a flat hierarchy has no nodes for the curves to drive.
+labels-opt-note-flat-nodes-left-out = { $count ->
+        [one] One node without a mesh, such as a socket, a bone or a light, was left out: a flat file holds only meshes.
+       *[other] { $count } nodes without a mesh, such as sockets, bones and lights, were left out: a flat file holds only meshes.
+    }
+labels-opt-note-hidden-parts-shown = { $count ->
+        [one] One part that is hidden in the model shows in the file.
+       *[other] { $count } parts that are hidden in the model show in the file.
+    }
 labels-opt-note-orphaned-animation-layers = { $count ->
         [one] One animation layer belonged to no stack and was not written.
        *[other] { $count } animation layers belonged to no stack and were not written.
@@ -228,20 +218,41 @@ labels-opt-note-nested-layered-textures = { $count ->
        *[other] { $count } layered textures whose layers could not be placed were not written.
     }
 labels-opt-note-parent-chain-looped = A node's parent chain looped; that branch was exported flat.
-labels-opt-note-non-invertible-transform =
-    '{ $node }' has a non-invertible transform; its children were exported relative to it
-    without it.
+labels-opt-note-squashed = { $count ->
+        [one] '{ $node }' is scaled to zero, which squashes it flat, and it was written that way.
+       *[other] { $count } parts are scaled to zero, which squashes them flat, and they were written that way. The first is '{ $node }'.
+    }
+
+# What an export left behind: the items of the list in the notes above.
+labels-opt-lost-textures = textures
+labels-opt-lost-material-settings = advanced material settings
+labels-opt-lost-custom-properties = custom properties
+labels-opt-lost-file-info = file information such as the copyright
+labels-opt-lost-pivots = pivots set away from the origin
+labels-opt-lost-smoothing = smoothing groups and hard edges (the normals still show them)
+labels-opt-lost-creases = creases
+labels-opt-lost-holes = faces marked as holes
+labels-opt-lost-polygon-groups = polygon groups
+labels-opt-lost-hidden-edges = hidden edges
+labels-opt-lost-uv-set-names = the names of the UV sets
+labels-opt-lost-display-layers = display layers
+labels-opt-lost-selection-sets = selection sets
+labels-opt-lost-smooth-preview = the smooth mesh preview
+labels-opt-lost-loose-points = loose points
+labels-opt-lost-lights = lights
+labels-opt-lost-cameras = cameras
+labels-opt-lost-lod-groups = LOD groups
+labels-opt-lost-special-objects = curves and other special objects
 
 ## Errors a user can act on
 
 # Everything else keeps its library diagnostic verbatim; these tell the reader
 # what to *do*, which a diagnostic written for a bug report does not.
-labels-opt-opt-unavailable = Mesh optimization is not available in this build.
-    It was built without the optimizer library, so the Opt workspace can measure a
-    model but cannot change one.
 labels-opt-preset-newer = This preset was saved by a newer version of the viewer.
     It is version { $found }, and this build understands up to version { $supported }.
     Open it with the version that saved it, or set the operations up again here.
+labels-opt-glb-too-large = The model is too big for a glb, which can hold 4 GB at most.
+    Export it as FBX, or write each level to its own file.
 
 ## A preset loaded against another model
 
@@ -265,3 +276,18 @@ labels-opt-preset-overrides-repaired = { $count ->
         [one] One per-object setting in the preset did not match the operation it named, or repeated another one, so it was left out.
        *[other] { $count } per-object settings in the preset did not match the operations they named, or repeated others, so they were left out.
     }
+
+# Operations the preset uses that this version does not have: removed since it was saved,
+# or newer than this version. The list holds the names as the file spells them.
+labels-opt-preset-unknown-operations = { $count ->
+        [one] The preset uses an operation this version doesn't have, so it was left out: { $operations }.
+       *[other] The preset uses { $count } operations this version doesn't have, so they were left out: { $operations }.
+    }
+
+# Settings the preset gives that this version has no such setting for: misspelt, or
+# from a newer version. The list holds the names as the file spells them.
+labels-opt-preset-unknown-settings = { $count ->
+        [one] This version doesn't know one setting in the preset, so it does nothing: { $settings }.
+       *[other] This version doesn't know { $count } settings in the preset, so they do nothing: { $settings }.
+    }
+labels-opt-preset-unknown-setting = { $setting } ({ $operation })

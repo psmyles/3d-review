@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "generator": "3D Review",
+  "stack": {
+    "ops": [
+      {
+        "id": 1,
+        "enabled": true,
+        "kind": {
+          "ConvexHull": {
+            "objects": [
+              "*"
+            ],
+            "max_vertices": 32
+          }
+        }
+      }
+    ],
+    "overrides": [],
+    "export": {
+      "file_type": "Fbx",
+      "packaging": "SingleFileSuffixed",
+      "hierarchy": "Rebuild",
+      "format": "Binary",
+      "strip_custom_attributes": false,
+      "glb_tangents": "AsSource"
+    },
+    "next_id": 2
+  }
+}

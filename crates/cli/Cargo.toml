@@ -6,7 +6,7 @@ version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-description = "Optimize and check FBX models from a terminal, a script or Launcher, without the viewer"
+description = "Optimize, check and draw 3D models from a terminal, a script or Launcher, without the viewer"
 publish = false
 
 # The Opt and Aud workspaces' work as a console program, shipped beside the
@@ -22,16 +22,16 @@ path = "src/main.rs"
 # resolution, results format, git helpers and cache.
 asset-rules.workspace = true
 review-audit = { path = "../audit" }
+# A run over models - finding them, loading them, presets, the report, what is
+# printed - as every command here makes it.
+review-batch.workspace = true
+# Which files a staged glTF keeps its buffers in.
 review-import = { path = "../import" }
 review-labels.workspace = true
 review-localization.workspace = true
 review-model = { path = "../model" }
 review-optimize = { path = "../optimize" }
-# `float_roundtrip`: a `--staged` run's cache stores each model's findings as
-# JSON and reads them back into the next run's results, and serde_json's default
-# float parser can land one unit in the last place away - so a cached run's
-# figures differed from the fresh run's in their last digit.
-serde_json = { workspace = true, features = ["float_roundtrip"] }
+serde_json.workspace = true
 # The digest `--results` records for a built-in `--profile`, as `sha256:<hex>`
 # like the one `asset-rules` records for a rules file. The version `asset-rules`
 # links, not the workspace's 0.10 (which only build scripts use), so the binary

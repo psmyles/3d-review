@@ -1,18 +1,24 @@
 {
   "productName": "3D Review",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "author": "Chandan Singh",
   "publisher": "Chandan Singh",
   "description": "A 3D model viewer and auditor",
   "copyright": "Copyright (c) 2026 Chandan Singh",
   "homepage": "https://github.com/psmyles/3d-review",
   "exeName": "3d-review",
-  "fileAssociation": {
-    "extension": ".fbx",
-    "progId": "3DReview.fbx",
-    "typeName": "FBX 3D Model",
-    "macContentType": "com.autodesk.mac.fbx"
-  },
+  "programs": [
+    { "package": "review-app", "name": "3d-review" },
+    { "package": "review-cli", "name": "review3d-cli" },
+    { "package": "review-snapshot", "name": "review3d-render" },
+    { "package": "review-update", "name": "review3d-update", "on": "windows" }
+  ],
+  "presets": "presets",
+  "fileTypes": [
+    { "extension": ".fbx", "progId": "3DReview.fbx", "typeName": "FBX 3D Model", "macContentType": "com.autodesk.mac.fbx" },
+    { "extension": ".glb", "progId": "3DReview.glb", "typeName": "GLB 3D Model", "macContentType": "org.khronos.glb" },
+    { "extension": ".gltf", "progId": "3DReview.gltf", "typeName": "glTF 3D Model", "macContentType": "org.khronos.gltf" }
+  ],
   "shellExtension": {
     "dllName": "3d-review-shell.dll",
     "thumbnailClsid": "{2B5CBA72-DC44-464E-AEFD-DEBD0A3F8066}",

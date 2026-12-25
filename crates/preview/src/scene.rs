@@ -1,12 +1,14 @@
-//! A model loaded for previewing: the mesh, its textures decoded, and its rest
-//! pose.
+//! A model loaded for previewing: the mesh, its textures decoded, the pose it rests
+//! in and which of its parts are collision meshes.
 
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use review_import::ImportError;
-use review_model::{AnimContext, Bounds, DeformPose, ModelData, Pose, anim};
+use review_import::{Import, ImportError};
+use review_model::glob::GlobSet;
+use review_model::naming::{COLLIDER_NAMES, collider_nodes};
+use review_model::{Bounds, DeformPose, ModelData, anim};
 use review_render::{LoadedTextures, imported_textures};
 
 /// Where a preview's model comes from.
@@ -32,6 +34,15 @@ pub enum LoadError {
     NothingToDraw,
 }
 
+impl LoadError {
+    /// Whether the model is in more than one file, and the others can't be read: a
+    /// `.gltf` with its mesh in a `.bin` beside it, which Quick Look's sandbox and
+    /// Explorer's stream keep out of reach.
+    pub fn is_separate_file(&self) -> bool {
+        matches!(self, Self::Import(ImportError::GltfSeparateFile { .. }))
+    }
+}
+
 /// Every scene gets its own id, which is also the revision the renderer keys
 /// its mesh buffers on — unique across every mesh a process hands it, as `app`'s
 /// own revisions are.
@@ -47,6 +58,10 @@ pub struct PreviewScene {
     /// The rest pose a skinned or blend-shaped model is shown in, as the viewer
     /// shows it; `None` for a static model, which draws its own buffers.
     pub(crate) pose: Option<DeformPose>,
+    /// The collision meshes, known by name (sorted node indices). The viewer starts
+    /// out drawing them as their edges, so a preview does too: drawn solid, a hull
+    /// hides the model inside it.
+    pub(crate) colliders: Vec<u32>,
 }
 
 impl PreviewScene {
@@ -55,16 +70,27 @@ impl PreviewScene {
     /// for a 4K map, and halving it on the CPU is cheaper than uploading and
     /// mipping the levels it will never sample.
     pub fn load(source: SceneSource<'_>, max_texture_side: Option<u32>) -> Result<Self, LoadError> {
-        let (model, extras, model_path) = match source {
+        let (staged, model_path) = match source {
             SceneSource::Path(path) => {
-                let (model, extras) = review_import::load_model_full(path)?;
-                (model, extras, Some(path))
+                let staged = review_import::load_model_staged(path, &|_| {})?;
+                (staged, Some(path))
             }
             SceneSource::Bytes { bytes, name } => {
-                let (model, extras) = review_import::load_model_full_from_bytes(bytes, name)?;
-                (model, extras, name.is_absolute().then_some(name))
+                let staged = review_import::load_model_staged_from_bytes(bytes, name)?;
+                (staged, name.is_absolute().then_some(name))
             }
         };
+        let Import {
+            model,
+            extras,
+            warnings,
+        } = staged.finish();
+        for warning in &warnings {
+            log::warn!(
+                "{}: loaded without part of the file: {warning:?}",
+                model.name
+            );
+        }
         if model.vertices.is_empty() || model.indices.is_empty() {
             return Err(LoadError::NothingToDraw);
         }
@@ -84,13 +110,21 @@ impl PreviewScene {
                 texture.key.display()
             );
         }
-        let pose = model.needs_deform().then(|| rest_pose(&model));
-        Ok(Self {
+        Ok(Self::new(model, textures))
+    }
+
+    /// `model` as the viewer opens it.
+    pub(crate) fn new(model: ModelData, textures: LoadedTextures) -> Self {
+        let colliders = GlobSet::new(COLLIDER_NAMES)
+            .map(|names| collider_nodes(&model, &names))
+            .unwrap_or_default();
+        Self {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            pose: anim::rest_deform(&model),
+            colliders,
             model: Arc::new(model),
             textures,
-            pose,
-        })
+        }
     }
 
     /// The model's name: its file name without the extension.
@@ -107,17 +141,6 @@ impl PreviewScene {
     pub fn missing_textures(&self) -> &[String] {
         &self.textures.planned.missing
     }
-}
-
-/// The palette that draws `model` in the pose it rests in — the file's default
-/// pose, not the bind pose its buffers hold — exactly as the viewer shows it.
-fn rest_pose(model: &ModelData) -> DeformPose {
-    let context = AnimContext::new(model);
-    let mut pose = Pose::new(model);
-    anim::rest_pose(model, &context, &mut pose);
-    let mut deform = DeformPose::default();
-    anim::build_palette(model, &context, &pose, &mut deform);
-    deform
 }
 
 #[cfg(test)]
@@ -169,6 +192,30 @@ mod tests {
             from_bytes.id, from_path.id,
             "every scene is its own mesh revision"
         );
+    }
+
+    /// A glb is one file, so bytes are enough for it. A `.gltf` may not be, and then
+    /// says why there is nothing to show.
+    #[test]
+    fn a_gltf_loads_from_bytes_when_it_is_one_file() {
+        let path = fixture("hierarchy.glb");
+        if !present(&path) {
+            return;
+        }
+        let load = |bytes: &[u8], name: &str| {
+            let name = Path::new(name);
+            PreviewScene::load(SceneSource::Bytes { bytes, name }, Some(256))
+        };
+        let from_path = PreviewScene::load(SceneSource::Path(&path), None).expect("loads");
+        let bytes = std::fs::read(&path).expect("read the fixture");
+        let from_bytes = load(&bytes, "hierarchy.glb").expect("loads from bytes");
+        assert_eq!(from_bytes.model.vertices, from_path.model.vertices);
+        assert_eq!(from_bytes.name(), "hierarchy");
+
+        let apart = br#"{ "asset": { "version": "2.0" },
+            "buffers": [{ "uri": "crate.bin", "byteLength": 36 }] }"#;
+        let error = load(apart, "crate.gltf").expect_err("only half of it is here");
+        assert!(error.is_separate_file(), "{error}");
     }
 
     #[test]

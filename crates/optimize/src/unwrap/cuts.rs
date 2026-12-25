@@ -41,12 +41,13 @@ use std::collections::BinaryHeap;
 use std::sync::OnceLock;
 
 use glam::{DVec3, Vec2};
+use review_model::UnionFind;
 
 use super::charts::{Chart, CutMesh, Settings};
 use super::cost::{Occluders, edge_costs};
 use super::flatten::{Domain, Flat, Shape, TEST_PASSES, flatten, refine, shape};
 use super::paths::{cheapest_path, farthest};
-use super::surface::{NONE, Surface, root, union};
+use super::surface::{NONE, Surface};
 use crate::cancel::{CancelToken, cancelled};
 
 /// An island larger than this (in triangles) is split before its seams are
@@ -444,14 +445,14 @@ fn cut_graph(surface: &Surface, costs: &[f64], cut: &mut [bool]) {
             .then(costs[b as usize].total_cmp(&costs[a as usize]))
             .then(a.cmp(&b))
     });
-    let mut parent: Vec<u32> = (0..surface.corners.len() as u32).collect();
+    let mut joined = UnionFind::new(surface.corners.len());
     let mut graph = vec![false; surface.edges.len()];
     for edge in order {
         let [first, second] = surface.edges[edge as usize].sides;
-        if root(&mut parent, first) == root(&mut parent, second) {
+        if joined.find(first) == joined.find(second) {
             graph[edge as usize] = true;
         } else {
-            union(&mut parent, first, second);
+            joined.union(first, second);
         }
     }
     let in_graph = |edge: u32, graph: &[bool]| {
@@ -855,14 +856,14 @@ fn unpinch(surface: &Surface, unit: &[u32], label: &mut [u32]) {
             // Wedges: this vertex's triangles joined across its edges whose
             // two sides are in one half.
             let local = |triangle: u32| triangles.iter().position(|&at| at == triangle);
-            let mut parent: Vec<u32> = (0..triangles.len() as u32).collect();
+            let mut joined = UnionFind::new(triangles.len());
             for &edge in surface.edges_at(vertex as u32) {
                 let [first, second] = surface.edges[edge as usize].sides;
                 if second == NONE || side(label, first) != side(label, second) {
                     continue;
                 }
                 if let (Some(a), Some(b)) = (local(first), local(second)) {
-                    union(&mut parent, a as u32, b as u32);
+                    joined.union(a as u32, b as u32);
                 }
             }
             for half in 0..2u32 {
@@ -871,7 +872,7 @@ fn unpinch(surface: &Surface, unit: &[u32], label: &mut [u32]) {
                     if side(label, triangle) != half {
                         continue;
                     }
-                    let wedge = root(&mut parent, at as u32);
+                    let wedge = joined.find(at as u32);
                     match wedges.iter_mut().find(|(id, _)| *id == wedge) {
                         Some((_, size)) => *size += 1,
                         None => wedges.push((wedge, 1)),
@@ -888,7 +889,7 @@ fn unpinch(surface: &Surface, unit: &[u32], label: &mut [u32]) {
                     .iter()
                     .enumerate()
                     .filter(|&(at, &triangle)| {
-                        side(label, triangle) == half && root(&mut parent, at as u32) != keep
+                        side(label, triangle) == half && joined.find(at as u32) != keep
                     })
                     .map(|(_, &triangle)| triangle)
                     .collect();

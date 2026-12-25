@@ -29,6 +29,7 @@ resting pose.
 
 ## Opening an overlay's options
 
-Right-click any tool button to open that tool's options panel. Panels are small
-windows that can be folded up or closed, and you can have several open at once.
-Each one has a `?` that opens its page in this manual.
+Right-click an overlay's button to open its options panel. The pivot marker, the
+axis gizmo and the grid have none; every button that has options says so when you
+point at it. Panels are small windows that can be folded up or closed, and you can
+have several open at once. Each one has a `?` that opens its page in this manual.

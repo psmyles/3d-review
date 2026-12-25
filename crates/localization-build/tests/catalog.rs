@@ -155,16 +155,16 @@ fn a_message_with_variables_is_reached_only_through_its_formatter() {
 }
 
 /// A message named for a Rust keyword still generates a formatter that
-/// compiles, and every formatter says which argument lands where.
+/// compiles.
 #[test]
-fn a_formatter_is_a_valid_name_and_documents_its_arguments() {
+fn a_formatter_is_a_valid_name() {
     let locales = Locales::new();
     locales.file(
         "en",
         "ui-demo",
-        "ui-demo-loop = Loop { $name } after { $count }\n\
+        "ui-demo-loop = Loop { $name }\n\
          ui-demo-self = Itself, { $name }\n\
-         ui-demo-greeting = Hello, { $name }, you have { $count }\n",
+         ui-demo-self-count = Itself, { $name }\n    .self = { $count } of { $name }\n",
     );
     let out = locales.out();
     generate_keys(locales.path(), &["ui-"], &out).expect("keys generate");
@@ -173,13 +173,37 @@ fn a_formatter_is_a_valid_name_and_documents_its_arguments() {
     assert!(keys.contains("pub(crate) fn r#loop<'a>("), "{keys}");
     assert!(keys.contains("pub(crate) fn self_<'a>("), "{keys}");
     assert!(!keys.contains("fn loop<"), "{keys}");
+    assert!(keys.contains("pub(crate) struct SelfCountSelf<"), "{keys}");
+}
+
+/// Two values of a message are told apart by name, never by position: there is
+/// no function to pass them to in the wrong order.
+#[test]
+fn a_message_with_more_than_one_variable_names_each_value() {
+    let locales = Locales::new();
+    locales.file(
+        "en",
+        "ui-demo",
+        "ui-demo-texture-size = { $width } x { $height }\n",
+    );
+    let out = locales.out();
+    generate_keys(locales.path(), &["ui-"], &out).expect("keys generate");
+    let keys = std::fs::read_to_string(out.join("keys.rs")).expect("keys.rs written");
+
+    assert!(!keys.contains("fn texture_size"), "{keys}");
     assert!(
         keys.contains(
-            "/// Arguments are alphabetical: `count`, `name`. The sentence reads them as \
-             `{name}`, `{count}`: \"Hello, {name}, you have {count}\""
+            "    pub(crate) struct TextureSize<V0, V1> {\n        pub(crate) width: V0,\n        \
+             pub(crate) height: V1,\n    }"
         ),
+        "the fields are in the sentence's order: {keys}"
+    );
+    assert!(
+        keys.contains("args.set(\"height\", self.height.into());"),
         "{keys}"
     );
+    // Private like any message with values, so an unused struct is reported.
+    assert!(keys.contains("    const TEXTURE_SIZE: Key"), "{keys}");
 }
 
 #[test]

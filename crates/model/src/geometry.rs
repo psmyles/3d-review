@@ -5,7 +5,7 @@
 //! [`TriangleData`] is the per-triangle metadata beside the index buffer, held
 //! as parallel arrays that must stay in lockstep; its `validate` is the guard.
 
-use glam::{Vec2, Vec3, Vec4};
+use glam::{Mat4, Vec2, Vec3, Vec4};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Vertex {
@@ -46,9 +46,14 @@ impl Bounds {
         max: Vec3::splat(f32::NEG_INFINITY),
     };
 
+    /// Grow to hold `point`. One that is not a number, or is infinite, is no
+    /// place at all and is passed over: taken in, a single one in a mesh of a
+    /// million would leave nothing to frame.
     pub fn include_point(&mut self, point: Vec3) {
-        self.min = self.min.min(point);
-        self.max = self.max.max(point);
+        if point.is_finite() {
+            self.min = self.min.min(point);
+            self.max = self.max.max(point);
+        }
     }
 
     pub fn center(self) -> Vec3 {
@@ -68,6 +73,19 @@ impl Bounds {
     }
 }
 
+/// Whether `transform` mirrors what it moves, which also turns it inside out: a
+/// face wound counter-clockwise about its outside comes out clockwise.
+///
+/// The one test every step that crosses between a node's space and the world
+/// asks. Import turns the faces of a mirroring node back so the world the model
+/// holds is the right way out ([`ModelData::indices`](crate::ModelData::indices)),
+/// and a writer putting geometry back into that node turns them again.
+pub fn mirrors(transform: Mat4) -> bool {
+    transform.determinant() < 0.0
+}
+
+/// One source polygon: a run of corners in `ModelData::vertices`, in the order
+/// they go round it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TopologyFace {
     pub first_index: u32,

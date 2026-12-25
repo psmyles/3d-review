@@ -57,13 +57,14 @@ title = "Degenerate triangles"
 description = "Triangles have no area: their corners sit on one point or on one line."
 what = "Triangles with no area: their corners sit on one point or on one line."
 why = "They draw nothing but still cost a GPU time, and they can break normals, tangents and lightmap baking."
-how = "Merge the collapsed corners, or delete the faces with your modelling program's mesh clean-up tool."
+how = "Merge the collapsed corners, or delete the faces with your modelling program's mesh clean-up tool. In the Opt workspace, Filter Triangles removes the ones with two corners on the same point."
 
 [rules.default]
 on = true
 severity = "warning"
 
 [rules.app]
+parts = "all"
 element = "triangle"
 marker = "dot"
 view = "issues"
@@ -84,6 +85,7 @@ on = true
 severity = "warning"
 
 [rules.app]
+parts = "all"
 element = "edge"
 marker = "edge"
 view = "issues"
@@ -104,6 +106,7 @@ on = true
 severity = "info"
 
 [rules.app]
+parts = "all"
 element = "vertex"
 marker = "dot"
 view = "issues"
@@ -117,7 +120,7 @@ title = "Unwelded points"
 description = "Separate points in one part sit at the same place without being welded."
 what = "Separate points in one part that sit at the same place."
 why = "The surface looks joined but is not: it can split open when it bends, shade with a seam, and leak light in a lightmap."
-how = "Merge vertices by distance."
+how = "Merge vertices by distance in your modelling program. In the Opt workspace, Weld Vertices joins the ones at exactly the same place that also have the same normal, UVs and color; two sides of a hard edge or a UV seam stay apart."
 
 [rules.default]
 on = true
@@ -136,6 +139,7 @@ label = "Tolerance"
 help = "How far a value may be from what the check expects before it counts."
 
 [rules.app]
+parts = "all"
 element = "vertex"
 marker = "dot"
 view = "issues"
@@ -162,6 +166,7 @@ why = "Unreal triangulates them on import its own way, which can differ from how
 severity = "info"
 
 [rules.app]
+parts = "rendered"
 element = "face"
 marker = "fill"
 view = "issues"
@@ -175,7 +180,7 @@ title = "Missing normals"
 description = "Parts have no normals in the file."
 what = "Parts whose file carries no normals; the viewer worked them out."
 why = "The engine will calculate its own, so the shading you see in the game is not the shading you authored."
-how = "Turn on normals in your FBX export settings."
+how = "Turn on normals in your FBX export settings. In the Opt workspace, Recalculate Normals makes new ones from the shape."
 
 [rules.default]
 on = true
@@ -187,6 +192,7 @@ severity = "warning"
 why = "Unreal will calculate its own, so the shading you see in the game is not the shading you authored."
 
 [rules.app]
+parts = "rendered"
 element = "node"
 marker = "object"
 view = "issues"
@@ -209,6 +215,7 @@ severity = "info"
 on = false
 
 [rules.app]
+parts = "rendered"
 element = "node"
 marker = "object"
 view = "issues"
@@ -222,7 +229,7 @@ title = "Inside-out faces"
 description = "Faces are inside out: their normals point against their winding."
 what = "Faces whose normals point the opposite way to how they are wound."
 why = "The face is drawn from the wrong side: it disappears, or lights as if from behind."
-how = "Flip these faces, or conform the normals of the part."
+how = "Flip these faces, or conform the normals of the part. If the faces turn the right way and only their normals are wrong, Recalculate Normals in the Opt workspace makes new ones."
 
 [rules.default]
 on = true
@@ -231,6 +238,7 @@ severity = "error"
 severity = "warning"
 
 [rules.app]
+parts = "all"
 element = "face"
 marker = "fill"
 view = "issues"
@@ -244,7 +252,7 @@ title = "Mostly hard edges"
 description = "Most of a part's edges are hard."
 what = "Parts where most edges are hard (the faces on each side shade separately)."
 why = "Every hard edge doubles the points along it on the GPU, so a part that is mostly hard edges is mostly duplicate points. Faceted shading is often a sign normals were lost."
-how = "Soften the edges that are not meant to be sharp, or set smoothing groups by angle."
+how = "Soften the edges that are not meant to be sharp, or set smoothing groups by angle. In the Opt workspace, Recalculate Normals smooths every edge below an angle you pick."
 
 [rules.default]
 on = true
@@ -260,6 +268,7 @@ label = "Most hard edges"
 help = "The share of a part's edges that may be hard before it is reported."
 
 [rules.app]
+parts = "rendered"
 element = "edge"
 marker = "edge"
 view = "issues"
@@ -273,7 +282,7 @@ title = "Triangle budget"
 description = "A part, or the whole file, has more triangles than allowed."
 what = "Parts, or the whole file, with more triangles than the profile allows."
 why = "Triangles cost memory and draw time on every frame the asset is seen."
-how = "Reduce the mesh, or split detail into LODs. The Opt workspace can do both."
+how = "Reduce the mesh, or split detail into LODs. In the Opt workspace, Reduce does the first and Generate LODs the second."
 
 [rules.default]
 on = true
@@ -297,9 +306,10 @@ min = 1
 max = 1000000000
 default = 2000000
 label = "Whole file"
-help = "The most triangles the whole file may have."
+help = "The most triangles the whole file may have. A LOD chain counts as its most detailed level, and collision meshes don't count."
 
 [rules.app]
+parts = "all"
 element = "node"
 marker = "object"
 view = "triangle_density"
@@ -312,7 +322,7 @@ rule_set = "geometry"
 since = "0.9.0"
 title = "Draw calls"
 description = "The file needs more draw calls than allowed, one per part and material."
-what = "How many separate draws the file needs: one per part and material."
+what = "How many separate draws the file needs: one per part and material. A LOD chain counts as its most detailed level, and collision meshes don't count."
 why = "Each draw has a fixed cost on the CPU, whatever its size, so many small pieces are slower than a few big ones."
 how = "Merge parts that share a material, and share materials between parts."
 
@@ -332,6 +342,7 @@ label = "Maximum"
 help = "The largest value that still passes."
 
 [rules.app]
+parts = "rendered"
 element = "scene"
 marker = "object"
 view = "issues"
@@ -357,6 +368,7 @@ why = "Unity carries the scale onto the imported object, so physics, effects and
 why = "Unreal bakes or carries the scale depending on import settings, so the same file can arrive at different sizes."
 
 [rules.app]
+parts = "all"
 element = "node"
 marker = "object"
 view = "issues"
@@ -377,6 +389,7 @@ on = true
 severity = "warning"
 
 [rules.app]
+parts = "all"
 element = "node"
 marker = "object"
 view = "issues"
@@ -399,6 +412,7 @@ severity = "info"
 severity = "warning"
 
 [rules.app]
+parts = "all"
 element = "node"
 marker = "object"
 view = "issues"
@@ -431,6 +445,7 @@ label = "Farthest from origin"
 help = "How far a top-level object's pivot may sit from the world origin."
 
 [rules.app]
+parts = "rendered"
 element = "node"
 marker = "dot"
 view = "issues"
@@ -477,6 +492,7 @@ label = "Target"
 help = "The unit files should be in, as meters per unit: 1 is meters, 0.01 is centimeters."
 
 [rules.app]
+parts = "all"
 element = "scene"
 marker = "none"
 view = "issues"
@@ -520,6 +536,7 @@ label = "Target"
 help = "The axis files should have pointing up: +Y for Unity, +Z for Unreal."
 
 [rules.app]
+parts = "all"
 element = "scene"
 marker = "none"
 view = "issues"
@@ -543,6 +560,7 @@ severity = "error"
 severity = "warning"
 
 [rules.app]
+parts = "rendered"
 element = "node"
 marker = "object"
 view = "issues"
@@ -564,6 +582,7 @@ on = true
 severity = "info"
 
 [rules.app]
+parts = "rendered"
 element = "triangle"
 marker = "fill"
 view = "issues"
@@ -595,6 +614,7 @@ label = "Raster size"
 help = "The texture size the UV layout is checked at, in pixels. Bigger is more exact and slower."
 
 [rules.app]
+parts = "rendered"
 element = "triangle"
 marker = "fill"
 view = "issues"
@@ -616,6 +636,7 @@ on = true
 severity = "info"
 
 [rules.app]
+parts = "rendered"
 element = "triangle"
 marker = "fill"
 view = "issues"
@@ -651,6 +672,7 @@ label = "UV set"
 help = "Which UV set holds the lightmap UVs, counting from 0."
 
 [rules.app]
+parts = "rendered"
 element = "node"
 marker = "object"
 view = "issues"
@@ -693,6 +715,7 @@ label = "Raster size"
 help = "The texture size the UV layout is checked at, in pixels. Bigger is more exact and slower."
 
 [rules.app]
+parts = "rendered"
 element = "triangle"
 marker = "fill"
 view = "issues"
@@ -747,6 +770,7 @@ label = "Padding"
 help = "The smallest gap, in pixels at the raster size, allowed between two islands."
 
 [rules.app]
+parts = "rendered"
 element = "triangle"
 marker = "fill"
 view = "issues"
@@ -778,6 +802,7 @@ label = "UV set"
 help = "Which UV set holds the lightmap UVs, counting from 0."
 
 [rules.app]
+parts = "rendered"
 element = "triangle"
 marker = "fill"
 view = "issues"
@@ -813,6 +838,7 @@ label = "Maximum"
 help = "The largest value that still passes."
 
 [rules.app]
+parts = "all"
 element = "vertex"
 marker = "dot"
 view = "issues"
@@ -842,6 +868,7 @@ label = "Tolerance"
 help = "How far a value may be from what the check expects before it counts."
 
 [rules.app]
+parts = "all"
 element = "vertex"
 marker = "dot"
 view = "issues"
@@ -873,6 +900,7 @@ label = "Maximum"
 help = "The largest value that still passes."
 
 [rules.app]
+parts = "all"
 element = "node"
 marker = "object"
 view = "issues"
@@ -893,6 +921,7 @@ on = true
 severity = "info"
 
 [rules.app]
+parts = "all"
 element = "node"
 marker = "dot"
 view = "issues"
@@ -915,6 +944,7 @@ severity = "info"
 severity = "warning"
 
 [rules.app]
+parts = "all"
 element = "node"
 marker = "dot"
 view = "issues"
@@ -967,6 +997,7 @@ label = "Tolerance"
 help = "How far a value may be from what the check expects before it counts."
 
 [rules.app]
+parts = "rendered"
 element = "node"
 marker = "object"
 view = "texel_density"
@@ -978,9 +1009,9 @@ rule_set = "density"
 since = "0.9.0"
 title = "Needs a LOD"
 description = "Parts' triangles get too small on screen below some size, so the part needs a LOD."
-what = "Parts whose triangles get too small on screen below some size, worked out from their size and triangle count. While Too dense for its size is off, parts too dense even at full screen are listed here too, at a size above 1."
+what = "Parts whose triangles get too small on screen below some size, worked out from their size and triangle count. A part that already has a further LOD is not listed. While Too dense for its size is off, parts too dense even at full screen are listed here too, at a size above 1."
 why = "Tiny triangles make the GPU shade many pixels for nothing. A LOD that switches in below the listed screen size keeps them big enough."
-how = "Add a LOD that switches in at the listed screen size. The Opt workspace can generate one. Above 1, no LOD can help: reduce the mesh instead."
+how = "Add a LOD that switches in at the listed screen size; in the Opt workspace, Generate LODs makes one. Above 1, no LOD can help: reduce the mesh instead."
 
 [rules.default]
 on = true
@@ -1016,6 +1047,7 @@ label = "Smallest screen size"
 help = "Parts that would only need a LOD below this screen size are not reported."
 
 [rules.app]
+parts = "rendered"
 element = "node"
 marker = "object"
 view = "triangle_density"
@@ -1030,7 +1062,7 @@ title = "Too dense for its size"
 description = "Parts' triangles are too small on screen even when the part fills it."
 what = "Parts whose triangles are too small on screen even when the part fills the screen."
 why = "A LOD cannot help, because the full-detail mesh is already too dense. It costs draw time and memory for detail no one can see."
-how = "Reduce the mesh, or move the fine detail into a normal map. The Opt workspace can reduce it."
+how = "Reduce the mesh, or move the fine detail into a normal map. In the Opt workspace, Reduce does the first."
 
 [rules.default]
 on = true
@@ -1039,6 +1071,7 @@ severity = "warning"
 severity = "info"
 
 [rules.app]
+parts = "rendered"
 element = "node"
 marker = "object"
 view = "triangle_density"
@@ -1062,6 +1095,7 @@ severity = "info"
 severity = "warning"
 
 [rules.app]
+parts = "all"
 element = "node"
 marker = "object"
 view = "issues"
@@ -1125,6 +1159,7 @@ label = "Cameras"
 help = "Name patterns a camera must match. Leave empty for no rule."
 
 [rules.app]
+parts = "rendered"
 element = "node"
 marker = "object"
 view = "issues"
@@ -1151,6 +1186,7 @@ why = "Unreal builds a LOD group from these names on import; a broken chain impo
 severity = "info"
 
 [rules.app]
+parts = "all"
 element = "node"
 marker = "object"
 view = "issues"
@@ -1178,9 +1214,10 @@ key = "prefixes"
 kind = "patterns"
 default = ["UCX_*", "UBX_*", "USP_*", "UCP_*"]
 label = "Collision prefixes"
-help = "Name patterns that mark a collision mesh. The rest of the name must be a render mesh's name."
+help = "Name patterns that mark a collision mesh. The rest of the name must be a render mesh's name. Checks on UVs, shading and budgets leave these parts out."
 
 [rules.app]
+parts = "all"
 element = "node"
 marker = "object"
 view = "issues"
@@ -1219,6 +1256,7 @@ label = "Skinned meshes"
 help = "Name patterns a skinned mesh must match. Leave empty for no rule."
 
 [rules.app]
+parts = "rendered"
 element = "node"
 marker = "object"
 view = "issues"
@@ -1246,6 +1284,7 @@ label = "Ignore"
 help = "Name patterns of empties that are there on purpose, such as sockets."
 
 [rules.app]
+parts = "all"
 element = "node"
 marker = "dot"
 view = "issues"
@@ -1268,6 +1307,7 @@ severity = "warning"
 severity = "info"
 
 [rules.app]
+parts = "all"
 element = "node"
 marker = "object"
 view = "issues"
@@ -1279,7 +1319,7 @@ rule_set = "hierarchy"
 since = "0.9.0"
 title = "Several top-level objects"
 description = "The file has more than one object at the top of its hierarchy."
-what = "Files with more than one object at the top of the hierarchy."
+what = "Files with more than one object at the top of the hierarchy. The LODs of one object count as one, and collision meshes don't count."
 why = "An engine may import them as separate assets, or under a root it adds itself."
 how = "Parent everything under one root, unless the file is meant to hold several assets."
 
@@ -1288,6 +1328,7 @@ on = true
 severity = "info"
 
 [rules.app]
+parts = "rendered"
 element = "scene"
 marker = "object"
 view = "issues"
@@ -1310,6 +1351,7 @@ severity = "info"
 severity = "warning"
 
 [rules.app]
+parts = "all"
 element = "node"
 marker = "dot"
 view = "issues"
@@ -1341,6 +1383,7 @@ label = "Maximum"
 help = "The largest value that still passes."
 
 [rules.app]
+parts = "rendered"
 element = "node"
 marker = "object"
 view = "issues"
@@ -1355,7 +1398,7 @@ title = "UV stretch"
 description = "Faces' texture layout stretches them one way more than the other, past the limit."
 what = "Faces whose texture layout stretches them one way more than the other, past the limit."
 why = "A texture on a stretched face is smeared along one direction: lines go soft, circles go oval."
-how = "Unwrap the part again, or relax the stretched islands. The Opt workspace's Unwrap UVs can make fresh ones."
+how = "Unwrap the part again, or relax the stretched islands. In the Opt workspace, Unwrap UVs makes fresh UVs."
 
 [rules.default]
 on = false
@@ -1371,6 +1414,7 @@ label = "Limit"
 help = "The most a face's texture may be longer one way than the other: 2 lets one direction be twice the other."
 
 [rules.app]
+parts = "rendered"
 element = "face"
 marker = "fill"
 view = "uv_stretch"
@@ -1416,6 +1460,7 @@ label = "Painted in sRGB"
 help = "The index was painted as an sRGB color and stored linear, as Blender's byte color attributes export it: read it back through the sRGB curve."
 
 [rules.app]
+parts = "rendered"
 element = "face"
 marker = "fill"
 view = "issues"
@@ -1450,6 +1495,7 @@ label = "Keys"
 help = "Each extra an object must carry, as key or key:type, the type one of string, number, bool, array, object or null. An FBX vector or color property counts as an array."
 
 [rules.app]
+parts = "all"
 element = "node"
 marker = "object"
 view = "issues"
@@ -1463,7 +1509,7 @@ title = "Collider vertex limit"
 description = "Collision meshes have more vertices than allowed."
 what = "Collision meshes with more vertices than the limit."
 why = "A physics engine builds a convex hull from every vertex of a hull collider and limits how many it takes; past the limit it simplifies the shape itself, or refuses it."
-how = "Make the collider again from fewer points: the Opt workspace's Convex Hull operation builds one within a vertex limit."
+how = "Make the collider again from fewer points. In the Opt workspace, Convex Hull builds one within a vertex limit."
 
 [rules.default]
 on = false
@@ -1486,6 +1532,7 @@ label = "Most vertices"
 help = "The most vertices (distinct positions) a collision mesh may have."
 
 [rules.app]
+parts = "all"
 element = "node"
 marker = "object"
 view = "issues"
@@ -1499,7 +1546,7 @@ title = "LOD triangle budget"
 description = "Objects have more triangles than the budget for their LOD level."
 what = "Objects with more triangles than their LOD level's budget, the level read from a _LOD<n> name (no suffix is level 0)."
 why = "Each level of a chain exists to cost less than the one before; one over its budget spends what the chain was meant to save."
-how = "Generate the level again in the Opt workspace with a triangle target at or under its budget."
+how = "Make the level again with fewer triangles. In the Opt workspace, Generate LODs builds the levels again from _LOD0: give each one a triangle target at or under its budget."
 
 [rules.default]
 on = false
@@ -1542,6 +1589,28 @@ label = "LOD3"
 help = "The same for level 3 and every level after it."
 
 [rules.app]
+parts = "rendered"
 element = "node"
+marker = "object"
+view = "issues"
+
+[[rules]]
+id = "geometry.invalid_positions"
+category = "models"
+rule_set = "geometry"
+since = "0.12.0"
+title = "Broken points"
+description = "Points have a position that isn't a number."
+what = "Points whose position is not a number, or is infinite."
+why = "Nothing can draw them. The faces around them disappear or stretch across the screen, the size of the model can't be worked out, and some engines refuse the file."
+how = "Delete these points in your modelling program, or undo the edit that broke them, and export again."
+
+[rules.default]
+on = true
+severity = "error"
+
+[rules.app]
+parts = "all"
+element = "vertex"
 marker = "object"
 view = "issues"

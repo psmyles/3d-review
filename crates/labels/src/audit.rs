@@ -44,7 +44,9 @@ pub fn skip(skip: Skip) -> Key {
         Skip::Disabled => k::SKIP_DISABLED,
         Skip::SourcePropertiesUnavailable => k::SKIP_NO_PROPERTIES,
         Skip::NoSkin => k::SKIP_NO_SKIN,
+        Skip::SkinNotRead => k::SKIP_SKIN_NOT_READ,
         Skip::NoUvSet => k::SKIP_NO_UV_SET,
+        Skip::FixedByFormat => k::SKIP_FIXED_BY_FORMAT,
         Skip::InvalidPattern => k::SKIP_INVALID_PATTERN,
         Skip::EmptyModel => k::SKIP_EMPTY,
         Skip::Cancelled => k::SKIP_CANCELLED,
@@ -141,11 +143,12 @@ pub fn measured(value: &Measured) -> String {
             None => k::value_unit(number(*value, 4)),
         },
         Measured::Axis(value) => tr(axis(*value)).into_owned(),
-        Measured::Scale([x, y, z]) => k::value_scale(
-            number(f64::from(*x), 3),
-            number(f64::from(*y), 3),
-            number(f64::from(*z), 3),
-        ),
+        Measured::Scale([x, y, z]) => k::ValueScale {
+            x: number(f64::from(*x), 3),
+            y: number(f64::from(*y), 3),
+            z: number(f64::from(*z), 3),
+        }
+        .text(),
         Measured::Text(text) => text.clone(),
     }
 }
@@ -157,7 +160,13 @@ pub fn threshold(value: &Threshold) -> Option<String> {
         Threshold::None => None,
         Threshold::Max(limit) => Some(k::value_at_most(measured(limit))),
         Threshold::Min(limit) => Some(k::value_at_least(measured(limit))),
-        Threshold::Range { min, max } => Some(k::value_range(measured(max), measured(min))),
+        Threshold::Range { min, max } => Some(
+            k::ValueRange {
+                min: measured(min),
+                max: measured(max),
+            }
+            .text(),
+        ),
         Threshold::Equals(target) => Some(measured(target)),
         Threshold::Patterns(patterns) => Some(patterns.join(", ")),
     }
@@ -179,10 +188,10 @@ pub fn finding_what(result: &RuleResult) -> String {
     let count = result.total as f64;
     let found = match result.rule.element() {
         _ if in_objects == 0 => None,
-        ElementKind::Triangle => Some(k::found_triangles(count, objects)),
-        ElementKind::Face => Some(k::found_faces(count, objects)),
-        ElementKind::Edge => Some(k::found_edges(count, objects)),
-        ElementKind::Vertex => Some(k::found_vertices(count, objects)),
+        ElementKind::Triangle => Some(k::FoundTriangles { count, objects }.text()),
+        ElementKind::Face => Some(k::FoundFaces { count, objects }.text()),
+        ElementKind::Edge => Some(k::FoundEdges { count, objects }.text()),
+        ElementKind::Vertex => Some(k::FoundVertices { count, objects }.text()),
         ElementKind::Node => Some(k::found_objects(objects)),
         ElementKind::Scene => None,
     };
@@ -197,12 +206,35 @@ fn figure(result: &RuleResult) -> Option<String> {
         (Threshold::Patterns(patterns), _) => Some(k::figure_patterns(patterns.join(", "))),
         (_, None) => None,
         (Threshold::None, Some(value)) => Some(k::figure_measured(value)),
-        (Threshold::Max(limit), Some(value)) => Some(k::figure_max(measured(limit), value)),
-        (Threshold::Min(limit), Some(value)) => Some(k::figure_min(measured(limit), value)),
-        (Threshold::Range { min, max }, Some(value)) => {
-            Some(k::figure_range(measured(max), value, measured(min)))
-        }
-        (Threshold::Equals(target), Some(value)) => Some(k::figure_equals(value, measured(target))),
+        (Threshold::Max(limit), Some(value)) => Some(
+            k::FigureMax {
+                measured: value,
+                limit: measured(limit),
+            }
+            .text(),
+        ),
+        (Threshold::Min(limit), Some(value)) => Some(
+            k::FigureMin {
+                measured: value,
+                limit: measured(limit),
+            }
+            .text(),
+        ),
+        (Threshold::Range { min, max }, Some(value)) => Some(
+            k::FigureRange {
+                measured: value,
+                min: measured(min),
+                max: measured(max),
+            }
+            .text(),
+        ),
+        (Threshold::Equals(target), Some(value)) => Some(
+            k::FigureEquals {
+                measured: value,
+                target: measured(target),
+            }
+            .text(),
+        ),
     }
 }
 
@@ -224,7 +256,13 @@ pub fn profile_name(profile: &AuditProfile) -> String {
 /// The plain-text summary "Copy summary" puts on the clipboard: a heading, the
 /// counts, then one line per failing check, worst first.
 pub fn audit_summary_text(report: &AuditReport, profile: &AuditProfile, file: &str) -> String {
-    let mut lines = vec![k::text_heading(file.to_owned(), profile_name(profile))];
+    let mut lines = vec![
+        k::TextHeading {
+            file: file.to_owned(),
+            profile: profile_name(profile),
+        }
+        .text(),
+    ];
     lines.extend(summary_lines(report));
     lines.join("\n")
 }
@@ -233,12 +271,15 @@ pub fn audit_summary_text(report: &AuditReport, profile: &AuditProfile, file: &s
 /// failing check, worst first - what `review3d-cli audit` prints under each
 /// model's name.
 pub fn summary_lines(report: &AuditReport) -> Vec<String> {
-    let mut lines = vec![k::text_counts(
-        f64::from(report.summary.failed[Severity::Error.index()]),
-        f64::from(report.summary.failed[Severity::Info.index()]),
-        f64::from(report.summary.passed),
-        f64::from(report.summary.failed[Severity::Warning.index()]),
-    )];
+    let mut lines = vec![
+        k::TextCounts {
+            errors: f64::from(report.summary.failed[Severity::Error.index()]),
+            warnings: f64::from(report.summary.failed[Severity::Warning.index()]),
+            info: f64::from(report.summary.failed[Severity::Info.index()]),
+            passed: f64::from(report.summary.passed),
+        }
+        .text(),
+    ];
     let mut failing: Vec<_> = report
         .results
         .iter()
@@ -257,23 +298,28 @@ pub fn summary_lines(report: &AuditReport) -> Vec<String> {
 /// One failing check as [`summary_lines`] lists it: `Warning: Texel density
 /// (1)`, where the count is the triangles, edges, vertices or objects found.
 pub fn finding_line(rule: RuleId, level: Severity, count: u64) -> String {
-    k::text_finding(
-        count as f64,
-        rule_name(rule),
-        tr(severity(level)).into_owned(),
-    )
+    k::TextFinding {
+        severity: tr(severity(level)).into_owned(),
+        rule: rule_name(rule),
+        count: count as f64,
+    }
+    .text()
 }
 
 /// What to show the user for an audit error: a profile of another version says
 /// what to do about it; everything else keeps the library's own diagnostic.
 pub fn explain_audit_error(error: &AuditError) -> String {
     match error {
-        AuditError::ProfileVersion { found, supported } if found < supported => {
-            k::profile_older(f64::from(*found), f64::from(*supported))
+        AuditError::ProfileVersion { found, supported } if found < supported => k::ProfileOlder {
+            found: f64::from(*found),
+            supported: f64::from(*supported),
         }
-        AuditError::ProfileVersion { found, supported } => {
-            k::profile_newer(f64::from(*found), f64::from(*supported))
+        .text(),
+        AuditError::ProfileVersion { found, supported } => k::ProfileNewer {
+            found: f64::from(*found),
+            supported: f64::from(*supported),
         }
+        .text(),
         other => other.to_string(),
     }
 }
@@ -287,6 +333,22 @@ mod tests {
         assert_eq!(number(1.50, 2), "1.5");
         assert_eq!(number(2.0, 2), "2");
         assert_eq!(number(1024.0, 0), "1024");
+    }
+
+    #[test]
+    fn one_error_is_not_said_as_errors() {
+        let counts = |count: f64| {
+            k::TextCounts {
+                errors: count,
+                warnings: count,
+                info: count,
+                passed: count,
+            }
+            .text()
+        };
+        assert_eq!(counts(1.0), "1 error, 1 warning, 1 info, 1 passed");
+        assert_eq!(counts(2.0), "2 errors, 2 warnings, 2 info, 2 passed");
+        assert_eq!(counts(0.0), "0 errors, 0 warnings, 0 info, 0 passed");
     }
 
     #[test]

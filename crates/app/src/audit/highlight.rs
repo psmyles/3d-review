@@ -31,6 +31,10 @@ const PICK_ELEMENT_CAP: usize = 1 << 18;
 pub(crate) struct AuditHighlight {
     /// The report (by address) and focus this was built for.
     key: Option<(usize, AuditFocus)>,
+    /// The focus the camera was last brought to. The highlight of one goes and
+    /// comes back each time the model is checked again, and only another one may
+    /// move the view.
+    framed: Option<AuditFocus>,
     pub(crate) revision: u64,
     pub(crate) fills: [Vec<u32>; 3],
     pub(crate) edges: [Vec<[u32; 2]>; 3],
@@ -43,11 +47,23 @@ pub(crate) struct AuditHighlight {
 
 impl AuditHighlight {
     fn clear(&mut self) {
-        let revision = self.revision;
         *self = AuditHighlight {
-            revision,
+            revision: self.revision,
+            framed: self.framed,
             ..Default::default()
         };
+    }
+
+    /// The finding in focus is `focus` on the model about to be shown, which is
+    /// no reason to bring the camera to it again.
+    pub(super) fn follow(&mut self, focus: Option<AuditFocus>) {
+        self.framed = self.framed.and(focus);
+    }
+
+    /// Whether the view is to be brought to `focus`, which is once for each one
+    /// picked.
+    fn bring_view_to(&mut self, focus: AuditFocus) -> bool {
+        self.framed.replace(focus) != Some(focus)
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -68,14 +84,16 @@ impl AuditHighlight {
             }
             (ElementSet::Triangles(set), _) => self.fills[s].extend(set.iter()),
             (ElementSet::Edges(edges), _) => self.edges[s].extend_from_slice(edges),
-            (ElementSet::Vertices(corners), _) => self.corner_dots[s].extend_from_slice(corners),
+            (ElementSet::Vertices(corners), _) if !marks_object(rule, offender) => {
+                self.corner_dots[s].extend_from_slice(corners);
+            }
             (ElementSet::Points(points), _) => {
                 let node = offender.node.unwrap_or(0);
                 self.point_dots[s].extend(points.iter().map(|(position, _)| (*position, node)));
             }
-            (ElementSet::None, _) => {
-                // An object-level finding: the whole object, or a dot at its
-                // pivot when it draws nothing of its own.
+            (ElementSet::None | ElementSet::Vertices(_), _) => {
+                // The whole object, or a dot at its pivot when it draws nothing of
+                // its own.
                 let Some(node) = offender.node else {
                     return;
                 };
@@ -123,6 +141,16 @@ impl AuditHighlight {
             bounds.include_point(point);
         }
         self.bounds = (!bounds.is_empty()).then_some(bounds);
+    }
+}
+
+/// Whether `offender` tints its whole object: the finding is about the object, or
+/// about points with no place to put a dot.
+fn marks_object(rule: RuleId, offender: &Offender) -> bool {
+    match offender.elements {
+        ElementSet::None => true,
+        ElementSet::Vertices(_) => rule.marker() == Marker::Object,
+        _ => false,
     }
 }
 
@@ -210,7 +238,7 @@ pub(crate) fn offender_near(
                 }
                 budget = budget.saturating_sub(edges.len());
             }
-            (ElementSet::Vertices(corners), _) => {
+            (ElementSet::Vertices(corners), _) if !marks_object(rule, offender) => {
                 for &corner in corners.iter().take(budget) {
                     if let Some(at) = screen(corner) {
                         consider(pointer.distance(at), rule, node);
@@ -238,7 +266,7 @@ pub(crate) fn offender_near(
                 }
                 budget = budget.saturating_sub(points.len());
             }
-            (ElementSet::None, _) => {
+            (ElementSet::None | ElementSet::Vertices(_), _) => {
                 // An object drawing nothing of its own is marked at its pivot.
                 if !owns(node)
                     && let Some(scene_node) = model.nodes.get(node as usize)
@@ -268,24 +296,27 @@ impl App {
             .zip(report.as_ref())
             .map(|(focus, report)| (std::sync::Arc::as_ptr(report) as usize, focus));
         let highlight = &mut self.audit.highlight;
+        if focus.is_none() {
+            highlight.framed = None;
+        }
         if highlight.key == key {
             return;
         }
-        let focus_changed = highlight.key.map(|(_, focus)| focus) != key.map(|(_, focus)| focus);
         highlight.clear();
         highlight.revision = highlight.revision.wrapping_add(1);
         let (Some(key), Some(report)) = (key, report) else {
             self.redraw.requested = true;
             return;
         };
+        let picked = highlight.bring_view_to(key.1);
         highlight.key = Some(key);
-        let model = &self.scene_model;
+        let model = &self.scene.model;
         for (rule, severity, offender) in focused(&report, key.1) {
             highlight.add(model, rule, severity, offender);
         }
         highlight.measure(model);
         self.redraw.requested = true;
-        if focus_changed {
+        if picked {
             if self.ui.aud.split() {
                 self.fit_audit_uv_camera();
             }
@@ -329,7 +360,7 @@ impl App {
     /// Frame the Aud split's UV half on the focused offenders' UVs.
     fn fit_audit_uv_camera(&mut self) {
         let channel = self.audit_uv_channel() as usize;
-        let model = &self.scene_model;
+        let model = &self.scene.model;
         let mut min = Vec2::splat(f32::INFINITY);
         let mut max = Vec2::splat(f32::NEG_INFINITY);
         for fills in &self.audit.highlight.fills {
@@ -349,45 +380,6 @@ impl App {
             && let Some(renderer) = self.renderer.as_mut()
         {
             renderer.fit_aud_uv_camera(min, max);
-        }
-    }
-
-    /// The density view on screen (Aud's or Opt's — `UiState::shown_diagnostic`),
-    /// as the renderer's heat map, parameterised by the checks it mirrors.
-    pub(crate) fn audit_heat_map(&self) -> review_render::HeatMap {
-        let profile = &self.ui.aud.profile;
-        let number = |rule: RuleId, key: &str, fallback: f64| {
-            profile.rule(rule).number(key).unwrap_or(fallback) as f32
-        };
-        match self.ui.shown_diagnostic() {
-            Some(review_audit::DiagnosticView::TexelDensity) => {
-                review_render::HeatMap::TexelDensity {
-                    texture_size: number(RuleId::TexelDensity, "texture_size", 1024.0),
-                    target: number(RuleId::TexelDensity, "target", 1024.0),
-                    tolerance: number(RuleId::TexelDensity, "tolerance", 2.0),
-                }
-            }
-            Some(review_audit::DiagnosticView::TriangleDensity) => {
-                review_render::HeatMap::TriangleDensity {
-                    min_pixel_area: number(RuleId::TriangleLod, "min_pixel_area", 10.0),
-                    screen_height: number(RuleId::TriangleLod, "screen_height", 1080.0),
-                }
-            }
-            Some(review_audit::DiagnosticView::UvStretch) => review_render::HeatMap::UvStretch {
-                limit: review_render::UV_STRETCH_LIMIT,
-            },
-            _ => review_render::HeatMap::None,
-        }
-    }
-
-    /// The overdraw view on screen (Aud's or Opt's), as the renderer's.
-    /// `shown_diagnostic` already leaves out one the adapter cannot draw
-    /// (invariant 4), whatever the state says.
-    pub(crate) fn audit_overdraw_view(&self) -> review_render::OverdrawView {
-        match self.ui.shown_diagnostic() {
-            Some(review_audit::DiagnosticView::Overdraw) => review_render::OverdrawView::Layered,
-            Some(review_audit::DiagnosticView::QuadOverdraw) => review_render::OverdrawView::Quad,
-            _ => review_render::OverdrawView::None,
         }
     }
 
@@ -426,7 +418,8 @@ impl App {
             return false;
         };
         let minimum = self
-            .scene_model
+            .scene
+            .model
             .bounds
             .map_or(0.1, |model| model.radius() * 0.1);
         let half = (bounds.size() * 0.5).max(Vec3::splat(minimum));
@@ -452,8 +445,8 @@ impl App {
                 ElementSet::Triangles(set) => {
                     rule.marker() != Marker::Dot && set.contains(triangle)
                 }
-                ElementSet::None => {
-                    let owner = self.scene_model.triangles.node.get(triangle as usize);
+                _ if marks_object(*rule, offender) => {
+                    let owner = self.scene.model.triangles.node.get(triangle as usize);
                     offender.node.is_some() && owner.copied() == offender.node
                 }
                 _ => false,
@@ -474,7 +467,7 @@ mod tests {
     };
     use review_ui::AuditFocus;
 
-    use super::offender_near;
+    use super::{AuditHighlight, offender_near};
 
     fn failing(rule: RuleId, offenders: Vec<Offender>) -> RuleResult {
         RuleResult {
@@ -488,6 +481,22 @@ mod tests {
             truncated: false,
             measure_key: 0,
         }
+    }
+
+    /// Checking the model again takes the highlight down and puts it back, and so
+    /// does opening its file again. Neither is a reason to move the view.
+    #[test]
+    fn the_view_is_brought_to_a_finding_once() {
+        let finding = |node| AuditFocus::Offender(RuleId::NonManifoldEdges, node);
+        let mut highlight = AuditHighlight::default();
+        assert!(highlight.bring_view_to(finding(3)));
+        highlight.clear();
+        assert!(!highlight.bring_view_to(finding(3)), "checked again");
+        // Its object has another index in the next version of the file.
+        highlight.follow(Some(finding(4)));
+        highlight.clear();
+        assert!(!highlight.bring_view_to(finding(4)), "opened again");
+        assert!(highlight.bring_view_to(finding(3)), "another one");
     }
 
     /// A click near a drawn edge or dot picks its offender, the nearer of two
@@ -546,5 +555,33 @@ mod tests {
             pick(object, Vec2::new(20.0, 3.0)),
             Some(AuditFocus::Offender(RuleId::NonManifoldEdges, 0)),
         );
+    }
+
+    /// A point that is not a number has nowhere to draw a dot, so its whole object
+    /// is tinted, and framed by the points it still has.
+    #[test]
+    fn a_broken_point_tints_its_object() {
+        let mut model = review_model::demo_cube_model();
+        model.vertices[0].position.x = f32::NAN;
+        let offender = Offender::elements(Some(0), ElementSet::Vertices(vec![0]));
+        let mut highlight = AuditHighlight::default();
+        highlight.add(&model, RuleId::InvalidPositions, Severity::Error, &offender);
+        let error = Severity::Error.index();
+        assert_eq!(highlight.fills[error].len(), model.indices.len() / 3);
+        assert!(highlight.corner_dots[error].is_empty());
+        highlight.measure(&model);
+        let bounds = highlight.bounds.expect("the rest of the cube is there");
+        assert!(bounds.min.is_finite() && bounds.max.is_finite());
+
+        // Points that do have a place keep their dots.
+        let mut dots = AuditHighlight::default();
+        dots.add(
+            &model,
+            RuleId::DuplicateVertices,
+            Severity::Error,
+            &offender,
+        );
+        assert_eq!(dots.corner_dots[error], [0]);
+        assert!(dots.fills[error].is_empty());
     }
 }

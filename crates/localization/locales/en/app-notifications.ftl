@@ -12,6 +12,22 @@ app-notifications-loading-files = Loading { $count } files...
 app-notifications-loaded = Loaded { $file } in { $seconds }s
 app-notifications-reloaded = Reloaded { $file } in { $seconds }s, as it changed on disk
 app-notifications-couldnt-load = Couldn't load { $file }: { $detail }
+# The model's file changed on disk (Reload Changed Files), and what is in it now is
+# not a model.
+app-notifications-couldnt-reload =
+    { $file } changed, but the new version could not be read. The model on screen is
+    still the one from before. { $detail }
+
+# The loading card's Cancel was clicked while the file was still being read...
+app-notifications-load-cancelled = Loading cancelled
+# ...and once the model was on screen, while the viewer was still measuring it.
+app-notifications-measuring-cancelled =
+    Stopped measuring the model. It is open, but some numbers in the stats stay empty until
+    you open it again.
+app-notifications-couldnt-measure =
+    Couldn't finish measuring the model: { $detail }
+    It is open, but until you open it again some numbers stay empty and clicking its parts
+    may not select them.
 
 # Animation files attached to the model on screen, so their clips play on it.
 app-notifications-attached = { $clips ->
@@ -32,6 +48,17 @@ app-notifications-not-loaded-second-model =
     { $file } is a second model. Only one model is shown at a time, so open it on its own
     to look at it.
 app-notifications-not-loaded-no-match = Nothing in { $file } matches { $model }.
+# A model exported again while it is open keeps what the user did to it here. The
+# title of a card listing what could not be kept, one line per part or material.
+app-notifications-changes-dropped =
+    Some of your changes could not be kept. { $file } no longer has these, or has them
+    under another name:
+app-notifications-changes-dropped-material = Material { $name }: your edits and textures
+app-notifications-changes-dropped-opt = { $name }: its optimize settings
+app-notifications-changes-dropped-hidden = { $name }: was hidden
+app-notifications-changes-dropped-selected = { $name }: was selected
+# A part the file gives no name, as the Outliner calls it.
+app-notifications-unnamed-node = Node { $index }
 # The model itself is fine and already on screen; what failed is the capture the
 # exporter writes back, so the notice has to say that rather than read as a load
 # failure.
@@ -42,10 +69,9 @@ app-notifications-couldnt-read-properties =
     lost.
 # A file that loaded with parts the importer could not read left out - a malformed
 # animation key, blend shape or skin binding is dropped on its own rather than
-# failing the file. Each line under it is the importer's own description of one.
+# failing the file. Each line under it says what one of them was (labels-import).
 app-notifications-loaded-with-repairs =
     { $file } loaded, but some of it could not be read and was left out.
-app-notifications-import-repair-line = { $detail }
 
 # Import stages, shown on the loading card as the worker moves through them.
 # `import` keeps its own English `label()` for the profiling channel; these are
@@ -68,9 +94,13 @@ app-notifications-reloading = Reloading { $file }...
 app-notifications-texture-loaded = Loaded { $file }
 app-notifications-texture-reloaded = Reloaded { $file }
 app-notifications-texture-failed = Couldn't load { $file }
+app-notifications-texture-cancelled = Loading the texture was cancelled
 # The textures the model's own materials name, found where the file says they are
 # (or beside it) or embedded in it, and bound as the model loads.
 app-notifications-loading-textures = Loading the model's textures...
+app-notifications-model-textures-cancelled =
+    Loading the model's textures was cancelled. Open the model again to load them.
+app-notifications-model-textures-failed = Couldn't load the model's textures: { $detail }
 # A card listing the textures the model names that could not be loaded, one per
 # line under it.
 app-notifications-textures-not-loaded = { $count ->
@@ -120,11 +150,11 @@ app-notifications-update-check-failed = Couldn't check for updates: { $detail }
 
 ## The command-line tool (macOS)
 
-# At launch, while no review3d-cli is on the PATH. The menu path is the
+# Once, at the first launch without a review3d-cli on the PATH. The menu path is the
 # application menu's own item (menu-install-command-line-tool).
 app-notifications-cli-not-on-path =
-    The { $command } command is not on your PATH. Choose { $product } > Install
-    Command Line Tool... to add it.
+    To use { $product } from a terminal or a script, choose { $product } > Install
+    Command Line Tool... It adds the { $command } command.
 app-notifications-cli-installed =
     Installed the { $command } command at { $link }. Open a new terminal window to use it.
 app-notifications-cli-install-not-bundled =
@@ -143,11 +173,13 @@ app-notifications-tracy-off-next-launch = Tracy profiling will be off from the n
 
 ## The graphics device
 
-app-notifications-gpu-scene-failed = Scene render failed: { $detail }
+app-notifications-gpu-scene-failed = Some of the view could not be drawn: { $detail }
 app-notifications-gpu-ui-failed = UI render failed: { $detail }
-# `$detail` is the device's own reason code.
-app-notifications-gpu-device-lost = Graphics device lost ({ $detail }) - restart the viewer
-app-notifications-device-lost-startup = The GPU stopped responding while starting up ({ $reason }). The view may stay blank, so please restart the viewer.
+# The title of a card listing the textures the device had no room for, one per line.
+app-notifications-gpu-textures-refused = { $count ->
+        [one] One texture did not fit in graphics memory, so it is not shown
+       *[other] { $count } textures did not fit in graphics memory, so they are not shown
+    }
 
 ## Mode notices
 
@@ -169,10 +201,11 @@ app-notifications-export-replaced = These files were replaced by this export:
 ## The rest of the notices
 
 app-notifications-dialog-failed = Couldn't open the file dialog
+# After Copy review3d-cli command in Opt or Aud.
+app-notifications-command-copied = Command copied. Paste it into a terminal to run it.
 # Asked for a second file dialog while one is still open, which may be behind
 # another window.
 app-notifications-dialog-already-open = A file dialog is already open. Finish or cancel it first.
-app-notifications-opt-start-failed = Couldn't start mesh optimization
 app-notifications-optimization-failed = Optimization failed: { $detail }
 # The optimizing card's Cancel was clicked; the view goes back to the last result
 # that finished, and nothing runs again on its own.
@@ -181,10 +214,14 @@ app-notifications-optimization-cancelled = Optimization cancelled. Change anythi
 # any file.
 app-notifications-export-cancelled = Export cancelled. Nothing on disk was changed.
 app-notifications-nothing-to-export = Nothing to export yet - add an operation to the list first.
-app-notifications-export-start-failed = Couldn't start the export
 app-notifications-preset-build-failed = Couldn't build the preset: { $detail }
 app-notifications-preset-saved = Saved { $file }
 app-notifications-preset-load-failed = Couldn't load that preset: { $detail }
+app-notifications-last-stack-reset = The Opt operations you used last couldn't be read, so
+    the list starts empty: { $detail }
+# `$operations` holds the names as the kept list spells them.
+app-notifications-last-stack-shortened = The Opt operations you used last include some this
+    version doesn't have, so they were left out: { $operations }
 app-notifications-watcher-unavailable = Files will not reload on their own (the file watcher could not start)
     .description = Normally a texture refreshes by itself when you save it in your paint
         program, and the model when you export it again. That will not happen this time;

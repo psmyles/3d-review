@@ -295,24 +295,20 @@ pub(crate) fn simplify_submeshes(
             };
             held = breaks(&pieces);
             if held.is_some() {
-                // The fewest triangles between the target and all of them that
-                // keep to the limits, found by halving: fewer triangles never
-                // change an object less, near enough to search on. Each candidate
-                // starts again from the object as it came.
-                let (mut low, mut high) = (triangles, before);
-                while high - low > (before / 256).max(1) {
-                    let middle = low + (high - low) / 2;
+                // Each candidate starts again from the object as it came.
+                let Some(fewest) = fewest_kept(triangles, before, cancel, |middle| {
                     let mut attempt = restore(submeshes, node, original);
                     ops::simplify_object(&mut attempt, &settings, middle, error_limit);
-                    if breaks(&attempt).is_none() {
-                        high = middle;
-                    } else {
-                        low = middle;
-                    }
-                }
+                    breaks(&attempt).is_none()
+                }) else {
+                    return SimplifyRun {
+                        error: worst_error,
+                        aim,
+                    };
+                };
                 pieces = restore(submeshes, node, original);
-                outcome = if high < before {
-                    ops::simplify_object(&mut pieces, &settings, high, error_limit)
+                outcome = if fewest < before {
+                    ops::simplify_object(&mut pieces, &settings, fewest, error_limit)
                 } else {
                     ops::ObjectSimplified::default()
                 };
@@ -389,6 +385,32 @@ pub(crate) fn simplify_submeshes(
     }
 }
 
+/// The fewest triangles between `target` and `all` that `keeps` to the limits,
+/// to within a 256th of them all. Found by halving: fewer triangles never change
+/// an object less, near enough to search on. `None` once the run is superseded,
+/// asked before each candidate, as each one simplifies and measures the object
+/// all over again.
+fn fewest_kept(
+    target: usize,
+    all: usize,
+    cancel: Option<&CancelToken>,
+    mut keeps: impl FnMut(usize) -> bool,
+) -> Option<usize> {
+    let (mut low, mut high) = (target, all);
+    while high - low > (all / 256).max(1) {
+        if cancelled(cancel) {
+            return None;
+        }
+        let middle = low + (high - low) / 2;
+        if keeps(middle) {
+            high = middle;
+        } else {
+            low = middle;
+        }
+    }
+    Some(high)
+}
+
 /// An object's pieces, with their contents put back as they were in `original`:
 /// the starting point of each candidate a quality limit's search tries.
 fn restore<'s>(
@@ -463,49 +485,61 @@ pub(crate) fn apply_op(
     // report which object through the same sink.
     run.report(OptProgress::operation(&op.kind));
 
-    // Reduce runs the simplifier, whose stall diagnosis reads the whole mesh
-    // rather than one submesh at a time — so it goes through the same helper the
-    // LOD fan-out uses instead of the per-piece loop below. Unlike the fan-out it
-    // rewrites the submeshes in place, which is the whole difference between the
-    // two: what it leaves behind is what every later operation sees, what each LOD
-    // level starts from, and what the export writes in the source mesh's place.
-    if let OpKind::Reduce(params) = &op.kind {
-        return simplify_submeshes(
-            submeshes,
-            model,
-            stack,
-            &op.kind,
-            warnings,
-            run.token(),
-            |piece| {
-                let resolved = resolve_op(stack, op, piece.node);
-                let (params, overridden) = match resolved {
-                    OpKind::Reduce(own) => (own, !std::ptr::eq(resolved, &op.kind)),
-                    // An override can only ever hold the same kind as the operation
-                    // it overrides; fall back to the global settings if one somehow
-                    // doesn't.
-                    _ => (params, false),
-                };
-                ObjectSettings {
-                    simplify: params.simplify,
-                    target: params.target,
-                    overridden,
-                }
-            },
-        );
-    }
+    // What is hidden reaches only an operation that says it reads it, so what a
+    // run does with a hidden object and when a caller has to run again for one
+    // are one answer.
+    let hidden_nodes = if op.kind.reads_visibility() {
+        hidden_nodes
+    } else {
+        &[]
+    };
 
-    // The AO bake needs the whole scene as occluders — excluded pieces still
-    // occlude, they just aren't written — so like Reduce it takes every submesh
-    // at once rather than the per-piece loop below. Outliner-hidden nodes are
-    // out of the scene entirely (see [`ProcessInput::hidden_nodes`]), and the
-    // scene partitions by `_LOD<n>` name suffix so co-located LOD copies never
-    // shadow each other; `model` supplies the node names for that.
-    //
-    // Either bake may measure the model as it came in instead of the level, and
-    // carry the values across (`transfer`).
-    if matches!(op.kind, OpKind::BakeAo(_)) {
-        crate::transfer::bake(
+    // For the operations that edit one submesh at a time: each is given the
+    // settings of the object the submesh belongs to.
+    let mut each = |edit: &SubmeshEdit<'_>| each_submesh(submeshes, op, stack, warnings, run, edit);
+
+    match &op.kind {
+        // The simplifier's stall diagnosis reads the whole mesh rather than one
+        // submesh at a time, so Reduce goes through the same helper the LOD
+        // fan-out uses. Unlike the fan-out it rewrites the submeshes in place,
+        // which is the whole difference between the two: what it leaves behind is
+        // what every later operation sees, what each LOD level starts from, and
+        // what the export writes in the source mesh's place.
+        OpKind::Reduce(params) => {
+            return simplify_submeshes(
+                submeshes,
+                model,
+                stack,
+                &op.kind,
+                warnings,
+                run.token(),
+                |piece| {
+                    let resolved = resolve_op(stack, op, piece.node);
+                    let (params, overridden) = match resolved {
+                        OpKind::Reduce(own) => (own, !std::ptr::eq(resolved, &op.kind)),
+                        // An override can only ever hold the same kind as the
+                        // operation it overrides; fall back to the global settings
+                        // if one somehow doesn't.
+                        _ => (params, false),
+                    };
+                    ObjectSettings {
+                        simplify: params.simplify,
+                        target: params.target,
+                        overridden,
+                    }
+                },
+            );
+        }
+
+        // The AO bake needs the whole scene as occluders — excluded pieces still
+        // occlude, they just aren't written. Outliner-hidden nodes are out of the
+        // scene entirely (see [`ProcessInput::hidden_nodes`]), and the scene
+        // partitions by `_LOD<n>` name suffix so co-located LOD copies never
+        // shadow each other; `model` supplies the node names for that.
+        //
+        // Either bake may measure the model as it came in instead of the level,
+        // and carry the values across (`transfer`).
+        OpKind::BakeAo(_) => crate::transfer::bake(
             submeshes,
             op,
             stack,
@@ -515,96 +549,130 @@ pub(crate) fn apply_op(
             |pieces, op, stack| {
                 crate::ao::bake_submeshes(pieces, op, stack, model, hidden_nodes, run.token());
             },
-        );
-        return SimplifyRun::NONE;
-    }
-
-    // Edge wear is per object, so a material border is no edge.
-    if matches!(op.kind, OpKind::BakeWear(_)) {
-        crate::transfer::bake(
+        ),
+        // Edge wear is per object, so a material border is no edge.
+        OpKind::BakeWear(_) => crate::transfer::bake(
             submeshes,
             op,
             stack,
             model,
             hidden_nodes,
             run,
-            |pieces, op, stack| {
-                crate::wear::bake_wear_submeshes(pieces, op, stack, model, run);
-            },
-        );
-        return SimplifyRun::NONE;
-    }
+            |pieces, op, stack| crate::wear::bake_wear_submeshes(pieces, op, stack, model, run),
+        ),
 
-    // Remesh does not edit pieces, it *replaces* them: a node's materials share
-    // one surface, and the regenerated mesh may use a different set of them. So
-    // like the two above it takes the whole scene at once — and unlike them it
-    // takes the `Vec` itself, which is why `apply_op` does.
-    if matches!(op.kind, OpKind::Remesh(_)) {
-        crate::remesh::remesh_submeshes(submeshes, op, stack, model, warnings, run);
-        return SimplifyRun::NONE;
-    }
+        // These two do not edit pieces, they *replace* them: a node's materials
+        // share one surface, a hull of one material's half of an object is not a
+        // hull of anything, and the new mesh may use a different set of materials.
+        // That is why they take the `Vec` itself.
+        OpKind::Remesh(_) => {
+            crate::remesh::remesh_submeshes(submeshes, op, stack, model, warnings, run);
+        }
+        OpKind::ConvexHull(_) => {
+            crate::hull::hull_submeshes(submeshes, op, stack, model, warnings, run);
+        }
 
-    // Shrinkwrap replaces a node's pieces the same way, and for the same reason:
-    // a wrap of one material's half of an object is not a shell of anything.
-    if matches!(op.kind, OpKind::Shrinkwrap(_)) {
-        crate::shrinkwrap::shrinkwrap_submeshes(submeshes, op, stack, model, warnings, run);
-        return SimplifyRun::NONE;
-    }
+        // Normals are generated per object, not per piece: a node's material
+        // pieces share one surface, and each alone would come out hard along the
+        // border.
+        OpKind::RecalculateNormals(_) => {
+            crate::shading::recalculate_normals_submeshes(
+                submeshes, op, stack, model, warnings, run,
+            );
+        }
 
-    // A hull is of a whole object, whatever materials it is in.
-    if matches!(op.kind, OpKind::ConvexHull(_)) {
-        crate::hull::hull_submeshes(submeshes, op, stack, model, warnings, run);
-        return SimplifyRun::NONE;
-    }
+        // Unwrap reads the model's custom attribute layout (its seam attribute)
+        // and runs its pieces in parallel, each in an atlas of its own.
+        OpKind::Unwrap(_) => {
+            crate::unwrap::unwrap_submeshes(submeshes, op, stack, model, warnings, run);
+        }
 
-    // Normals are generated per object, not per piece: a node's material pieces
-    // share one surface, and each alone would come out hard along the border.
-    if matches!(op.kind, OpKind::RecalculateNormals(_)) {
-        crate::shading::recalculate_normals_submeshes(submeshes, op, stack, model, warnings, run);
-        return SimplifyRun::NONE;
-    }
+        OpKind::Weld(params) => each(&|piece, own| match own {
+            OpKind::Weld(own) => ops::weld(piece, own),
+            _ => ops::weld(piece, params),
+        }),
+        OpKind::PruneComponents { error } => each(&|piece, own| match own {
+            OpKind::PruneComponents { error } => ops::prune_components(piece, *error),
+            _ => ops::prune_components(piece, *error),
+        }),
+        OpKind::Overdraw { threshold } => each(&|piece, own| match own {
+            OpKind::Overdraw { threshold } => ops::optimize_overdraw(piece, *threshold),
+            _ => ops::optimize_overdraw(piece, *threshold),
+        }),
+        OpKind::FilterTriangles => each(&|piece, _| ops::filter_triangles(piece)),
+        OpKind::VertexCache => each(&|piece, _| ops::optimize_vertex_cache(piece)),
+        OpKind::VertexFetch => each(&|piece, _| ops::optimize_vertex_fetch(piece)),
 
-    // Unwrap reads the model's custom attribute layout (its seam attribute)
-    // and runs its pieces in parallel, each in an atlas of its own.
-    if matches!(op.kind, OpKind::Unwrap(_)) {
-        crate::unwrap::unwrap_submeshes(submeshes, op, stack, model, warnings, run);
-        return SimplifyRun::NONE;
+        // Returned at the top.
+        OpKind::SimplifyLod(_) => {}
     }
+    SimplifyRun::NONE
+}
 
-    for piece in submeshes.iter_mut() {
+/// What an operation does to one submesh, given the settings of the object it
+/// belongs to.
+type SubmeshEdit<'a> = dyn Fn(&mut Submesh, &OpKind) -> Result<(), OptError> + 'a;
+
+/// Run `edit` on every submesh the operation covers, and report each one it fails
+/// on.
+fn each_submesh(
+    submeshes: &mut [Submesh],
+    op: &OpInstance,
+    stack: &OptStack,
+    warnings: &mut Warnings,
+    run: &RunContext<'_>,
+    edit: &SubmeshEdit<'_>,
+) {
+    for piece in submeshes {
         if run.cancelled() {
-            return SimplifyRun::NONE;
+            return;
         }
         if is_excluded(stack, piece.node) {
             continue;
         }
-        let kind = resolve_op(stack, op, piece.node);
-        let outcome = match kind {
-            OpKind::Weld(params) => ops::weld(piece, params),
-            OpKind::FilterTriangles => ops::filter_triangles(piece),
-            OpKind::PruneComponents { error } => ops::prune_components(piece, *error),
-            OpKind::VertexCache => ops::optimize_vertex_cache(piece),
-            OpKind::Overdraw { threshold } => ops::optimize_overdraw(piece, *threshold),
-            OpKind::VertexFetch => ops::optimize_vertex_fetch(piece),
-            // The LOD operation is refused above; Reduce, the AO bake, Remesh,
-            // Shrinkwrap, Recalculate Normals and Unwrap are handled above. None
-            // reaches this path.
-            OpKind::Reduce(_)
-            | OpKind::SimplifyLod(_)
-            | OpKind::BakeAo(_)
-            | OpKind::BakeWear(_)
-            | OpKind::Remesh(_)
-            | OpKind::Shrinkwrap(_)
-            | OpKind::ConvexHull(_)
-            | OpKind::RecalculateNormals(_)
-            | OpKind::Unwrap(_) => Ok(()),
-        };
-        if let Err(error) = outcome {
+        let own = resolve_op(stack, op, piece.node);
+        if let Err(error) = edit(piece, own) {
             warnings.push(OptWarning::OperationFailed {
-                operation: kind.clone(),
+                operation: own.clone(),
                 detail: error.to_string(),
             });
         }
     }
-    SimplifyRun::NONE
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use super::*;
+
+    /// The search a quality limit makes ends near the fewest triangles that keep to
+    /// it, whatever that number is.
+    #[test]
+    fn the_fewest_triangles_that_keep_to_a_limit_are_found() {
+        for needed in [101, 250, 999, 1000] {
+            let fewest = fewest_kept(100, 1000, None, |triangles| triangles >= needed)
+                .expect("nobody cancels it");
+            assert!(
+                (needed..=needed + 3).contains(&fewest),
+                "{fewest} found, {needed} needed"
+            );
+        }
+    }
+
+    /// A superseded run stops at the candidate it is on: each one simplifies and
+    /// measures the whole object again.
+    #[test]
+    fn a_superseded_search_tries_no_more_candidates() {
+        let current = Arc::new(AtomicU64::new(1));
+        let token = CancelToken::new(Arc::clone(&current), 1);
+        let mut tried = 0;
+        let found = fewest_kept(100, 100_000, Some(&token), |_| {
+            tried += 1;
+            current.store(2, Ordering::Relaxed);
+            true
+        });
+        assert_eq!((found, tried), (None, 1));
+    }
 }

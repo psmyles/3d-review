@@ -11,7 +11,7 @@
 use glam::{Mat4, Vec2, Vec3};
 use review_model::Bounds;
 
-use crate::{CameraProjection, GRID_BOUNDS, GRID_FAR_RADIUS};
+use crate::{CameraProjection, HOME_BOUNDS, MIN_CONTENT_REACH};
 
 /// The 3D cameras' vertical field of view until the user picks another, in
 /// degrees. Public because the chrome's Camera options panel resets to it, and a
@@ -251,7 +251,7 @@ pub struct OrbitCamera {
 impl Default for OrbitCamera {
     fn default() -> Self {
         // A neutral "review" home view: a front-right isometric angle, framed so
-        // the whole 2 m reference grid is visible when the scene is empty.
+        // a 2 m patch of the floor is in view when the scene is empty.
         let base = Self {
             target: Vec3::ZERO,
             // +45° yaw parks the eye in the +X/+Y/+Z octant (front-right iso): +X
@@ -267,7 +267,7 @@ impl Default for OrbitCamera {
             scene_center: Vec3::ZERO,
         };
         base.framed_to_bounds(
-            GRID_BOUNDS,
+            HOME_BOUNDS,
             FramingArea::whole(base.aspect_ratio),
             CameraProjection::Perspective,
         )
@@ -530,10 +530,9 @@ impl OrbitCamera {
     }
 
     /// The radius the depth range clears around the framed content: the content's
-    /// own, or the reference grid's when that is larger, so the floor is not
-    /// clipped behind a small model ([`Self::near_far`] has always cleared it).
+    /// own, or [`MIN_CONTENT_REACH`] when that is larger.
     fn content_reach(self) -> f32 {
-        self.scene_radius.max(GRID_FAR_RADIUS)
+        self.scene_radius.max(MIN_CONTENT_REACH)
     }
 
     pub fn forward_dir(self) -> Vec3 {
@@ -559,7 +558,7 @@ impl OrbitCamera {
     }
 
     /// Near / far planes fit to the current view each frame. The far plane
-    /// reaches past the content (model *and* the reference grid); the near plane
+    /// reaches past the content; the near plane
     /// is pushed as far forward as a bounded far/near ratio allows so the depth
     /// buffer keeps its precision across the model regardless of zoom. This is
     /// what prevents close / intersecting faces from flickering and swapping
@@ -577,7 +576,6 @@ impl OrbitCamera {
     /// draws from an eye that may sit further back and needs a far plane that
     /// follows the content: [`Self::near_far_for`].
     pub fn near_far(self) -> (f32, f32) {
-        // Far must clear the grid even when the model is tiny.
         let z_far = (self.distance + self.content_reach()).max(MIN_Z_NEAR * 2.0);
         let z_near = (z_far / MAX_DEPTH_RATIO)
             .min(self.distance * NEAR_PIVOT_FRACTION)
@@ -595,8 +593,8 @@ impl OrbitCamera {
     /// the back of that sphere when the content reaches beyond it — which a
     /// flight away from the model, or an orbit about a pivot panned off its
     /// centre, can do. Between the two the whole sphere is always inside, so no
-    /// zoom, pan, orbit or flight clips the model (or the grid round a small one,
-    /// which the sphere is widened to as `near_far` always was). Wherever the
+    /// zoom, pan, orbit or flight clips the model. (The floor grid needs no
+    /// room here: its shader keeps it inside the range.) Wherever the
     /// sphere already sat inside the orbit fit, this is that fit from the orbit
     /// eye, so the picture is the one it always was.
     pub fn near_far_for(self, projection: CameraProjection) -> (f32, f32) {
@@ -840,7 +838,7 @@ fn fit_distance(points: &[(f32, f32)], [lo, hi]: [f32; 2]) -> f32 {
 /// centre times the distance (`offset`, in the spans' tangent units), so every
 /// corner is within `radius + offset · distance` of it. The near plane is never
 /// further out than `far / MAX_DEPTH_RATIO`, with `far = distance + max(radius,
-/// GRID_FAR_RADIUS)` (`near_far`), and solving `distance - radius - offset ·
+/// MIN_CONTENT_REACH)` (`near_far`), and solving `distance - radius - offset ·
 /// distance >= far / ratio` for the distance gives this. Clearing only the
 /// corners in front of the eye framed tighter and sliced the model on the first
 /// orbit; clearing the box's centre rather than the pivot did the same in an
@@ -848,7 +846,7 @@ fn fit_distance(points: &[(f32, f32)], [lo, hi]: [f32; 2]) -> f32 {
 fn orthographic_clearance(radius: f32, [left, right]: [f32; 2], [bottom, top]: [f32; 2]) -> f32 {
     let offset = Vec2::new(left + right, bottom + top).length() * 0.5;
     let ratio = 1.0 / MAX_DEPTH_RATIO;
-    let reach = radius.max(GRID_FAR_RADIUS);
+    let reach = radius.max(MIN_CONTENT_REACH);
     (radius + reach * ratio) / (1.0 - offset - ratio).max(MIN_CLEARANCE_SHARE)
 }
 

@@ -6,9 +6,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use glam::Vec2;
 use review_render::{
-    AntiAliasing, CameraProjection, EnvironmentSettings, FramingArea, Gpu, GpuError, GpuResult,
-    GtaoSettings, MsaaSamples, OrbitCamera, Renderer, RendererConfig, SceneDebugOptions,
-    SceneFrame, SelectionView, TonemapSettings, ViewportBackground,
+    AntiAliasing, CameraProjection, FramingArea, Gpu, GpuError, GpuResult, MsaaSamples,
+    OrbitCamera, PresentStatus, Renderer, RendererConfig, SceneDebugOptions, SceneFrame, SceneLook,
+    ViewportBackground,
 };
 
 use crate::PreviewScene;
@@ -121,6 +121,8 @@ pub struct Host {
     /// The viewport thumbnails are drawn through, made on first use.
     thumbnails: Option<Viewport>,
     gpu: Gpu,
+    /// See [`Self::is_lost`].
+    lost: bool,
 }
 
 impl Host {
@@ -130,6 +132,7 @@ impl Host {
             viewports: HashMap::new(),
             thumbnails: None,
             gpu: Gpu::headless(1, 1)?,
+            lost: false,
         })
     }
 
@@ -156,12 +159,20 @@ impl Host {
         self.viewports.is_empty()
     }
 
+    /// Whether a draw found the device gone (a driver crash or update, an adapter
+    /// change). Nothing is drawn on it again, so a shell drops the host, open
+    /// viewports and all, and brings up another.
+    pub fn is_lost(&self) -> bool {
+        self.lost
+    }
+
     /// The viewport `id`, with the GPU it draws through. `None` for an id this
     /// host never opened (or has closed).
     pub fn viewport(&mut self, id: ViewportId) -> Option<HostedViewport<'_>> {
         let viewport = self.viewports.get_mut(&id)?;
         Some(HostedViewport {
             gpu: &mut self.gpu,
+            lost: &mut self.lost,
             viewport,
         })
     }
@@ -170,6 +181,7 @@ impl Host {
     pub(crate) fn thumbnails(&mut self) -> HostedViewport<'_> {
         HostedViewport {
             gpu: &mut self.gpu,
+            lost: &mut self.lost,
             viewport: self.thumbnails.get_or_insert_with(Viewport::new),
         }
     }
@@ -178,6 +190,7 @@ impl Host {
 /// A viewport and the GPU it draws through, borrowed from its [`Host`].
 pub struct HostedViewport<'a> {
     gpu: &'a mut Gpu,
+    lost: &'a mut bool,
     viewport: &'a mut Viewport,
 }
 
@@ -191,17 +204,25 @@ impl HostedViewport<'_> {
     /// Draw one frame of `scene` into a `size` view. [`Self::read_back`] returns
     /// it.
     pub fn render(&mut self, scene: &PreviewScene, size: (u32, u32)) -> GpuResult<()> {
-        self.viewport.render(self.gpu, scene, size)
+        let drawn = self.viewport.render(self.gpu, scene, size);
+        self.note(drawn)
     }
 
     /// The last frame [`Self::render`] drew.
     pub fn read_back(&mut self) -> GpuResult<Image> {
         let (width, height) = self.gpu.size();
+        let read = self.gpu.read_back();
         Ok(Image {
             width,
             height,
-            rgba: self.gpu.read_back()?,
+            rgba: self.note(read)?,
         })
+    }
+
+    /// Hand `answer` on, telling the host when it says that the device is gone.
+    pub(crate) fn note<T>(&mut self, answer: GpuResult<T>) -> GpuResult<T> {
+        *self.lost |= matches!(answer, Err(GpuError::DeviceLost { .. }));
+        answer
     }
 }
 
@@ -285,47 +306,19 @@ impl Viewport {
             self.renderer.bind_imported_textures(&scene.textures);
             self.bound = Some(scene.id);
         }
-        let frame = SceneFrame {
-            model: &scene.model,
-            model_revision: scene.id,
-            debug: SceneDebugOptions {
-                // A model alone: no floor under it in a tile or a pane.
-                show_grid: false,
-                ..SceneDebugOptions::default()
-            },
-            projection: CameraProjection::Perspective,
-            environment: EnvironmentSettings::default(),
-            gtao: GtaoSettings::default(),
-            tonemap: TonemapSettings::default(),
-            anti_aliasing: AntiAliasing {
-                enabled: true,
-                msaa: MsaaSamples::X4,
-            },
-            selection: SelectionView::default(),
-            hidden_meshes: &[],
-            wire_meshes: &[],
-            palette: &[],
-            selected_bones: &[],
-            selected_nodes: &[],
-            hover: None,
-            hover_bone: None,
-            background: ViewportBackground::Black,
-            transparent_background: true,
-            pose: scene.pose.as_ref(),
-            // One pose per scene, so its id identifies it.
-            pose_revision: scene.id,
-            scene_bounds: scene.bounds(),
-            pixels_per_point: 1.0,
-            audit: None,
-            trajectories: None,
-        };
+        let look = preview_look();
+        let frame = scene_frame(scene, &look);
         let mut gpu_frame = gpu
-            .begin_frame()
+            .begin_frame()?
             .ok_or_else(|| GpuError::Backend("the offscreen target refused a frame".into()))?;
-        self.renderer.render_scene(&mut gpu_frame, &frame)?;
+        let drawn = self.renderer.render_scene(&mut gpu_frame, &frame);
         gpu_frame.begin_swapchain_pass();
-        let _ = gpu_frame.finish(false);
-        Ok(())
+        // First, because a device that is gone refuses everything the scene asks of it,
+        // and would be taken for one that is only full.
+        if let PresentStatus::DeviceLost { reason } = gpu_frame.finish(false) {
+            return Err(GpuError::DeviceLost { reason });
+        }
+        drawn
     }
 
     /// Size the camera and the framing to a `size` view.
@@ -333,6 +326,40 @@ impl Viewport {
         self.renderer.set_camera_aspect_ratio(aspect(size));
         self.renderer
             .set_framing_area(framing_area(size), CameraProjection::Perspective);
+    }
+}
+
+/// `scene` as the viewer shows a model it has just opened: at rest, its collision
+/// meshes as their edges.
+fn scene_frame<'a>(scene: &'a PreviewScene, look: &'a SceneLook) -> SceneFrame<'a> {
+    SceneFrame {
+        pose: scene.pose.as_ref(),
+        // One pose per scene, so its id identifies it.
+        pose_revision: scene.id,
+        // The edges take the place of the surfaces.
+        hidden_meshes: &scene.colliders,
+        wire_meshes: &scene.colliders,
+        scene_bounds: scene.bounds(),
+        ..SceneFrame::new(&scene.model, scene.id, look)
+    }
+}
+
+/// The viewer's own look, less what only makes sense in the viewer.
+fn preview_look() -> SceneLook {
+    SceneLook {
+        debug: SceneDebugOptions {
+            // A model alone: no floor under it in a tile or a pane.
+            show_grid: false,
+            ..SceneDebugOptions::default()
+        },
+        // A tile is small, and drawn once: its edges are worth more than its cost.
+        anti_aliasing: AntiAliasing {
+            enabled: true,
+            msaa: MsaaSamples::X4,
+        },
+        background: ViewportBackground::Black,
+        transparent_background: true,
+        ..SceneLook::default()
     }
 }
 
@@ -347,6 +374,35 @@ fn framing_area(size: (u32, u32)) -> FramingArea {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use glam::Vec3;
+    use review_model::{demo_cube_model, demo_skinned_cube_model};
+    use review_render::LoadedTextures;
+
+    /// A hull drawn solid would hide the model inside it, in a tile as in the viewer.
+    #[test]
+    fn a_collision_mesh_is_drawn_as_its_edges() {
+        let look = preview_look();
+        for (name, drawn_as_edges) in [("UCX_Crate_01", &[0][..]), ("Crate_01", &[])] {
+            let mut model = demo_cube_model();
+            model.nodes[0].name = name.to_owned();
+            let scene = PreviewScene::new(model, LoadedTextures::default());
+            let frame = scene_frame(&scene, &look);
+            assert_eq!(frame.wire_meshes, drawn_as_edges, "{name}");
+            assert_eq!(frame.hidden_meshes, drawn_as_edges, "{name}");
+        }
+    }
+
+    /// A skinned model's buffers hold the pose it was bound in, which is not the one
+    /// the file leaves it in.
+    #[test]
+    fn a_skinned_model_is_drawn_in_the_pose_it_rests_in() {
+        let scene = PreviewScene::new(demo_skinned_cube_model(), LoadedTextures::default());
+        let look = preview_look();
+        let pose = scene_frame(&scene, &look).pose.expect("a pose");
+        // The palette ends with what the skin moves by.
+        let skin = pose.palette.last().expect("a skinned model has a palette");
+        assert_eq!(skin.w_axis.truncate(), Vec3::X * 10.0);
+    }
 
     /// A shell keeps the one host behind a lock that any of its threads can
     /// take, and loads scenes on workers.

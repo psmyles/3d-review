@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use glam::{Vec2, Vec4};
-use review_model::Vertex;
+use review_model::{ModelData, Vertex};
 
 use crate::meshopt::POSITION_COMPONENTS;
 
@@ -468,6 +468,20 @@ impl Submesh {
     pub fn clear_polygons(&mut self) {
         self.polygons = None;
     }
+}
+
+/// Some pieces as one mesh, their vertices and triangles in the order given and
+/// nothing else about them: enough to search, to measure or to cast rays against.
+pub(crate) fn joined<'p>(pieces: impl IntoIterator<Item = &'p Submesh>) -> ModelData {
+    let mut model = ModelData::default();
+    for piece in pieces {
+        let base = model.vertices.len() as u32;
+        model.vertices.extend_from_slice(&piece.vertices);
+        model
+            .indices
+            .extend(piece.indices.iter().map(|&index| index + base));
+    }
+    model
 }
 
 /// `values[representative[slot]]` for every new slot, `fallback` where a slot

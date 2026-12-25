@@ -19,10 +19,11 @@ There are four ways to open a file:
 - Press the open shortcut (see [Keyboard and mouse](keyboard.md)), or choose
   **Open File...** from [the menu](menu.md), to get a file dialog. You can
   pick more than one file in it.
-- Double-click the empty view.
+- Double-click the view before any model is open.
 - Open the file from your desktop. On Windows the installer teaches the system
-  that `.fbx` files belong to 3D Review (a `.glb` you can open with it); on macOS the app offers itself in
-  Finder's Open With menu. You can also give the file path on the command line.
+  that 3D Review opens `.fbx`, `.glb` and `.gltf` files; on macOS the app offers
+  itself in Finder's Open With menu. You can also give the file path on the command
+  line, which works on Linux too.
 
 ## What happens while a file loads
 
@@ -80,7 +81,7 @@ position, and every panel as it was.
 
 ## What is not supported on purpose
 
-Texture files that a game engine has already compressed for itself (KTX2 and
-DDS files) are not read. This tool is for looking at the original artwork, the
-files an artist actually paints and saves. Engine-compressed files are made by
-the engine, not by people, so you will not normally have one to look at.
+KTX2 textures, which are made for a game engine to load, are not read. This tool
+is for looking at the original artwork, the files an artist actually paints and
+saves. A DDS texture is read, because models exported from an engine's own folders
+often name one, and is shown like any other image.

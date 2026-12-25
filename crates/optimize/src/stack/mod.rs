@@ -16,6 +16,8 @@
 use review_model::SceneNode;
 use serde::{Deserialize, Serialize};
 
+use crate::quality::QualityLimits;
+
 mod ao;
 mod export;
 mod hull;
@@ -23,7 +25,6 @@ pub mod limits;
 mod normals;
 mod params;
 mod remesh;
-mod shrinkwrap;
 mod unwrap;
 
 pub use ao::*;
@@ -32,7 +33,6 @@ pub use hull::*;
 pub use normals::*;
 pub use params::*;
 pub use remesh::*;
-pub use shrinkwrap::*;
 pub use unwrap::*;
 
 /// What [`OptStack::rebind_to_model`] did with a loaded preset's per-object
@@ -47,15 +47,31 @@ pub struct RebindReport {
     pub dropped: usize,
 }
 
-/// What [`OptStack::enforce_rules`] had to remove from a stack that broke the
-/// rules the chrome keeps. All zero for any stack the chrome built.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// What loading a preset left out: what [`OptStack::enforce_rules`] had to
+/// remove from a stack that broke the rules the chrome keeps, and the settings
+/// the file has that this version does not. Empty for any stack the chrome built.
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct StackRepairs {
     /// Generate LODs operations beyond the one a stack may carry.
     pub lods_removed: usize,
     /// Per-object settings that held another kind of operation than the one
     /// they named, or repeated an object or an operation already overridden.
     pub overrides_dropped: usize,
+    /// Operations this version does not have, removed or from a newer one, each once
+    /// and as the file spells it. The rest of the stack is there without them.
+    pub unknown_operations: Vec<String>,
+    /// Settings nothing read, each once.
+    pub unknown_settings: Vec<UnknownSetting>,
+}
+
+/// A setting a preset gives that this version does not know: misspelt, or from a
+/// newer version.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UnknownSetting {
+    /// The operation it was given for, or `None` for one of the preset's own.
+    pub op: Option<OpKind>,
+    /// As the file writes it, with the group it is in: `limits.max_volume`.
+    pub name: String,
 }
 
 impl StackRepairs {
@@ -163,6 +179,14 @@ impl OptStack {
             OpKind::SimplifyLod(params) if op.enabled => Some(params),
             _ => None,
         })
+    }
+
+    /// Whether hiding or showing an object changes what this stack makes, so a
+    /// caller whose user just did has to run it again.
+    pub fn reads_visibility(&self) -> bool {
+        self.ops
+            .iter()
+            .any(|op| op.enabled && op.kind.reads_visibility())
     }
 
     /// How many mesh levels processing will produce: the base mesh plus one per
@@ -484,9 +508,6 @@ pub enum OpKind {
     /// Regenerate each object's surface as evenly sized triangles or quads, with
     /// the materials, UVs and colors projected back on.
     Remesh(RemeshParams),
-    /// Replace each object with one closed shell that hugs it, fusing
-    /// interpenetrating parts into a single watertight surface.
-    Shrinkwrap(ShrinkwrapParams),
     /// Replace each selected object (by name) with its convex hull, limited
     /// to a number of vertices: a convex collision mesh.
     ConvexHull(HullParams),
@@ -514,24 +535,42 @@ pub enum OpKind {
 impl OpKind {
     /// Clamp this operation's settings into [`limits`]; see
     /// [`OptStack::sanitize`].
+    ///
+    /// The patterns name every setting, so a new one does not compile until it
+    /// says here what keeps it in range, or that any value is.
     pub fn sanitize(&mut self) {
         use limits::*;
         fn normals(params: &mut NormalParams) {
+            let NormalParams {
+                crease_angle,
+                smoothing,
+                weighting: _,
+            } = params;
             let default = NormalParams::default();
             fit(
-                &mut params.crease_angle,
+                crease_angle,
                 NORMAL_CREASE_MIN,
                 NORMAL_CREASE_MAX,
                 default.crease_angle,
             );
             fit(
-                &mut params.smoothing,
+                smoothing,
                 NORMAL_SMOOTHING_MIN,
                 NORMAL_SMOOTHING_MAX,
                 default.smoothing,
             );
         }
         fn simplify(settings: &mut SimplifySettings) {
+            let SimplifySettings {
+                algorithm: _,
+                attribute_weights: AttributeWeights { normal, uv, color },
+                flags: _,
+                limits:
+                    QualityLimits {
+                        max_volume_change,
+                        max_distance,
+                    },
+            } = settings;
             // A limit that is not a number is no limit; any other is brought into
             // the Inspector's range.
             let limit = |value: &mut Option<f32>, min: f32, max: f32| {
@@ -539,210 +578,206 @@ impl OpKind {
                     .filter(|limit| limit.is_finite())
                     .map(|limit| limit.clamp(min, max));
             };
-            limit(
-                &mut settings.limits.max_volume_change,
-                VOLUME_CHANGE_MIN,
-                VOLUME_CHANGE_MAX,
-            );
-            limit(
-                &mut settings.limits.max_distance,
-                DISTANCE_LIMIT_MIN,
-                DISTANCE_LIMIT_MAX,
-            );
+            limit(max_volume_change, VOLUME_CHANGE_MIN, VOLUME_CHANGE_MAX);
+            limit(max_distance, DISTANCE_LIMIT_MIN, DISTANCE_LIMIT_MAX);
             let default = AttributeWeights::default();
-            let weights = &mut settings.attribute_weights;
-            fit(
-                &mut weights.normal,
-                ATTRIBUTE_WEIGHT_MIN,
-                ATTRIBUTE_WEIGHT_MAX,
-                default.normal,
-            );
-            fit(
-                &mut weights.uv,
-                ATTRIBUTE_WEIGHT_MIN,
-                ATTRIBUTE_WEIGHT_MAX,
-                default.uv,
-            );
-            fit(
-                &mut weights.color,
-                ATTRIBUTE_WEIGHT_MIN,
-                ATTRIBUTE_WEIGHT_MAX,
-                default.color,
-            );
+            for (weight, default) in [
+                (normal, default.normal),
+                (uv, default.uv),
+                (color, default.color),
+            ] {
+                fit(weight, ATTRIBUTE_WEIGHT_MIN, ATTRIBUTE_WEIGHT_MAX, default);
+            }
         }
         fn level(level: &mut LodLevel) {
+            let LodLevel {
+                target_ratio,
+                target_error,
+                target_mode: _,
+                target_triangles,
+            } = level;
             let default = LodLevel::default();
             fit(
-                &mut level.target_ratio,
+                target_ratio,
                 LOD_RATIO_MIN,
                 LOD_RATIO_MAX,
                 default.target_ratio,
             );
             fit(
-                &mut level.target_error,
+                target_error,
                 LOD_ERROR_MIN,
                 LOD_ERROR_MAX,
                 default.target_error,
             );
-            level.target_triangles = level
-                .target_triangles
-                .clamp(LOD_TRIANGLES_MIN, LOD_TRIANGLES_MAX);
+            *target_triangles = (*target_triangles).clamp(LOD_TRIANGLES_MIN, LOD_TRIANGLES_MAX);
         }
         match self {
-            OpKind::Weld(params) => fit(
-                &mut params.attribute_tolerance,
+            OpKind::Weld(WeldParams {
+                attribute_tolerance,
+                compare_normals: _,
+                compare_uvs: _,
+                compare_colors: _,
+            }) => fit(
+                attribute_tolerance,
                 WELD_TOLERANCE_MIN,
                 WELD_TOLERANCE_MAX,
                 WeldParams::default().attribute_tolerance,
             ),
-            OpKind::PruneComponents { error } => {
-                fit(
-                    error,
-                    PRUNE_THRESHOLD_MIN,
-                    PRUNE_THRESHOLD_MAX,
-                    PRUNE_THRESHOLD_MIN,
-                );
+            OpKind::PruneComponents { error } => fit(
+                error,
+                PRUNE_THRESHOLD_MIN,
+                PRUNE_THRESHOLD_MAX,
+                PRUNE_THRESHOLD_MIN,
+            ),
+            OpKind::Reduce(ReduceParams {
+                simplify: settings,
+                target,
+            }) => {
+                simplify(settings);
+                level(target);
             }
-            OpKind::Reduce(params) => {
-                simplify(&mut params.simplify);
-                level(&mut params.target);
-            }
-            OpKind::Remesh(params) => {
+            OpKind::Remesh(RemeshParams {
+                topology: _,
+                density: _,
+                ratio,
+                faces,
+                sharp_edges: _,
+                crease_angle,
+                align_to_boundaries: _,
+                smooth_iterations,
+                adaptive_strength,
+                normals: _,
+                normal_params,
+            }) => {
                 let default = RemeshParams::default();
+                fit(ratio, REMESH_RATIO_MIN, REMESH_RATIO_MAX, default.ratio);
+                *faces = (*faces).clamp(REMESH_FACES_MIN, REMESH_FACES_MAX);
                 fit(
-                    &mut params.ratio,
-                    REMESH_RATIO_MIN,
-                    REMESH_RATIO_MAX,
-                    default.ratio,
-                );
-                params.faces = params.faces.clamp(REMESH_FACES_MIN, REMESH_FACES_MAX);
-                fit(
-                    &mut params.crease_angle,
+                    crease_angle,
                     REMESH_CREASE_MIN,
                     REMESH_CREASE_MAX,
                     default.crease_angle,
                 );
-                params.smooth_iterations = params.smooth_iterations.min(REMESH_SMOOTH_MAX);
+                *smooth_iterations = (*smooth_iterations).min(REMESH_SMOOTH_MAX);
                 fit(
-                    &mut params.adaptive_strength,
+                    adaptive_strength,
                     REMESH_ADAPTIVE_MIN,
                     REMESH_ADAPTIVE_MAX,
                     default.adaptive_strength,
                 );
-                normals(&mut params.normal_params);
-            }
-            OpKind::Shrinkwrap(params) => {
-                let default = ShrinkwrapParams::default();
-                params.resolution = params
-                    .resolution
-                    .clamp(SHRINKWRAP_RESOLUTION_MIN, SHRINKWRAP_RESOLUTION_MAX);
-                fit(
-                    &mut params.offset,
-                    SHRINKWRAP_OFFSET_MIN,
-                    SHRINKWRAP_OFFSET_MAX,
-                    default.offset,
-                );
-                params.voxel_resolution = params.voxel_resolution.clamp(
-                    SHRINKWRAP_VOXEL_RESOLUTION_MIN,
-                    SHRINKWRAP_VOXEL_RESOLUTION_MAX,
-                );
-                fit(
-                    &mut params.voxel_ratio,
-                    SHRINKWRAP_TARGET_RATIO_MIN,
-                    SHRINKWRAP_TARGET_RATIO_MAX,
-                    default.voxel_ratio,
-                );
-                params.voxel_triangles = params.voxel_triangles.clamp(
-                    SHRINKWRAP_TARGET_TRIANGLES_MIN,
-                    SHRINKWRAP_TARGET_TRIANGLES_MAX,
-                );
-                normals(&mut params.normal_params);
+                normals(normal_params);
             }
             OpKind::RecalculateNormals(params) => normals(params),
-            OpKind::SimplifyLod(params) => {
-                simplify(&mut params.simplify);
-                params.levels.truncate(MAX_LOD_LEVELS);
-                params.levels.iter_mut().for_each(level);
+            OpKind::SimplifyLod(LodParams {
+                simplify: settings,
+                levels,
+            }) => {
+                simplify(settings);
+                levels.truncate(MAX_LOD_LEVELS);
+                levels.iter_mut().for_each(level);
             }
-            OpKind::Unwrap(params) => {
+            OpKind::Unwrap(UnwrapParams {
+                layout: _,
+                target_set,
+                reference_set,
+                seams,
+                existing_seams: _,
+                split_at_creases: _,
+                crease_angle,
+                flattening: _,
+                max_stretch,
+                density,
+                align_to_reference: _,
+                keep_better: _,
+                resolution,
+                padding,
+                rotate: _,
+            }) => {
                 let default = UnwrapParams::default();
-                params.target_set = params.target_set.min(UV_SET_MAX);
-                params.reference_set = params.reference_set.map(|set| set.min(UV_SET_MAX));
-                if let SeamSource::UvSetU(set) = &mut params.seams {
+                *target_set = (*target_set).min(UV_SET_MAX);
+                *reference_set = reference_set.map(|set| set.min(UV_SET_MAX));
+                if let SeamSource::UvSetU(set) = seams {
                     *set = (*set).min(UV_SET_MAX);
                 }
                 fit(
-                    &mut params.density,
+                    density,
                     UNWRAP_DENSITY_MIN,
                     UNWRAP_DENSITY_MAX,
                     default.density,
                 );
                 fit(
-                    &mut params.crease_angle,
+                    crease_angle,
                     UNWRAP_CREASE_MIN,
                     UNWRAP_CREASE_MAX,
                     default.crease_angle,
                 );
-                params.resolution = params
-                    .resolution
-                    .clamp(UNWRAP_RESOLUTION_MIN, UNWRAP_RESOLUTION_MAX);
-                params.padding = params.padding.min(UNWRAP_PADDING_MAX);
+                *resolution = (*resolution).clamp(UNWRAP_RESOLUTION_MIN, UNWRAP_RESOLUTION_MAX);
+                *padding = (*padding).min(UNWRAP_PADDING_MAX);
                 fit(
-                    &mut params.max_stretch,
+                    max_stretch,
                     UNWRAP_MAX_STRETCH_MIN,
                     UNWRAP_MAX_STRETCH_MAX,
                     default.max_stretch,
                 );
             }
-            OpKind::BakeAo(params) => {
+            OpKind::BakeAo(BakeAoParams {
+                quality: _,
+                max_distance,
+                intensity,
+                target: _,
+                srgb: _,
+                source: _,
+            }) => {
                 let default = BakeAoParams::default();
                 fit(
-                    &mut params.max_distance,
+                    max_distance,
                     AO_BAKE_DISTANCE_MIN,
                     AO_BAKE_DISTANCE_MAX,
                     default.max_distance,
                 );
                 fit(
-                    &mut params.intensity,
+                    intensity,
                     AO_BAKE_INTENSITY_MIN,
                     AO_BAKE_INTENSITY_MAX,
                     default.intensity,
                 );
             }
-            OpKind::BakeWear(params) => {
+            OpKind::BakeWear(BakeWearParams {
+                angle_start,
+                angle_full,
+                falloff,
+                concave: _,
+                target: _,
+                srgb: _,
+                source: _,
+            }) => {
                 let default = BakeWearParams::default();
                 fit(
-                    &mut params.angle_start,
+                    angle_start,
                     WEAR_ANGLE_MIN,
                     WEAR_ANGLE_MAX,
                     default.angle_start,
                 );
                 fit(
-                    &mut params.angle_full,
+                    angle_full,
                     WEAR_ANGLE_MIN,
                     WEAR_ANGLE_MAX,
                     default.angle_full,
                 );
-                fit(
-                    &mut params.falloff,
-                    WEAR_FALLOFF_MIN,
-                    WEAR_FALLOFF_MAX,
-                    default.falloff,
-                );
+                fit(falloff, WEAR_FALLOFF_MIN, WEAR_FALLOFF_MAX, default.falloff);
             }
-            OpKind::Overdraw { threshold } => {
-                fit(
-                    threshold,
-                    OVERDRAW_THRESHOLD_MIN,
-                    OVERDRAW_THRESHOLD_MAX,
-                    OVERDRAW_THRESHOLD_MIN,
-                );
-            }
-            OpKind::ConvexHull(params) => {
-                params.max_vertices = params
-                    .max_vertices
-                    .clamp(HULL_VERTICES_MIN, HULL_VERTICES_MAX);
-                params.objects.retain(|pattern| !pattern.trim().is_empty());
+            OpKind::Overdraw { threshold } => fit(
+                threshold,
+                OVERDRAW_THRESHOLD_MIN,
+                OVERDRAW_THRESHOLD_MAX,
+                OVERDRAW_THRESHOLD_MIN,
+            ),
+            OpKind::ConvexHull(HullParams {
+                objects,
+                max_vertices,
+            }) => {
+                *max_vertices = (*max_vertices).clamp(HULL_VERTICES_MIN, HULL_VERTICES_MAX);
+                objects.retain(|pattern| !pattern.trim().is_empty());
             }
             OpKind::FilterTriangles | OpKind::VertexCache | OpKind::VertexFetch => {}
         }
@@ -751,11 +786,10 @@ impl OpKind {
     /// Every operation the "Add" menu offers, in menu order — cleanup first
     /// (what you almost always want before anything else), then the LOD
     /// generator, then the GPU reorder passes that belong at the end.
-    pub const ALL: [fn() -> OpKind; 15] = [
+    pub const ALL: [fn() -> OpKind; 14] = [
         || OpKind::Weld(WeldParams::default()),
         || OpKind::FilterTriangles,
         || OpKind::PruneComponents { error: 0.01 },
-        || OpKind::Shrinkwrap(ShrinkwrapParams::default()),
         || OpKind::ConvexHull(HullParams::default()),
         || OpKind::Reduce(ReduceParams::default()),
         || OpKind::Remesh(RemeshParams::default()),
@@ -777,7 +811,6 @@ impl OpKind {
             OpKind::PruneComponents { .. } => "Prune Components",
             OpKind::Reduce(_) => "Reduce",
             OpKind::Remesh(_) => "Remesh",
-            OpKind::Shrinkwrap(_) => "Shrinkwrap",
             OpKind::ConvexHull(_) => "Convex Hull",
             OpKind::RecalculateNormals(_) => "Recalculate Normals",
             OpKind::SimplifyLod(_) => "Generate LODs",
@@ -800,7 +833,6 @@ impl OpKind {
             | OpKind::PruneComponents { .. }
             | OpKind::Reduce(_)
             | OpKind::Remesh(_)
-            | OpKind::Shrinkwrap(_)
             | OpKind::ConvexHull(_)
             | OpKind::SimplifyLod(_) => true,
             OpKind::BakeAo(_)
@@ -813,11 +845,72 @@ impl OpKind {
         }
     }
 
+    /// Whether which objects are hidden in the Outliner is part of what this
+    /// operation reads. A run hands the hidden set to no other, so an operation
+    /// cannot start reading it without answering here — which is also what tells
+    /// a caller to run again when an object is hidden or shown
+    /// ([`OptStack::reads_visibility`]).
+    pub fn reads_visibility(&self) -> bool {
+        match self {
+            // A hidden object neither casts a shadow nor receives one.
+            OpKind::BakeAo(_) => true,
+            // Everything else treats a hidden object like any other, since it is
+            // exported like any other.
+            OpKind::Weld(_)
+            | OpKind::FilterTriangles
+            | OpKind::PruneComponents { .. }
+            | OpKind::Reduce(_)
+            | OpKind::Remesh(_)
+            | OpKind::ConvexHull(_)
+            | OpKind::RecalculateNormals(_)
+            | OpKind::SimplifyLod(_)
+            | OpKind::Unwrap(_)
+            | OpKind::BakeWear(_)
+            | OpKind::VertexCache
+            | OpKind::Overdraw { .. }
+            | OpKind::VertexFetch => false,
+        }
+    }
+
+    /// Whether this operation runs the simplifier, which rebuilds the triangles
+    /// with no correspondence to the ones it was given.
+    pub fn simplifies(&self) -> bool {
+        match self {
+            OpKind::Reduce(_) | OpKind::SimplifyLod(_) => true,
+            OpKind::Weld(_)
+            | OpKind::FilterTriangles
+            | OpKind::PruneComponents { .. }
+            | OpKind::Remesh(_)
+            | OpKind::ConvexHull(_)
+            | OpKind::RecalculateNormals(_)
+            | OpKind::Unwrap(_)
+            | OpKind::BakeAo(_)
+            | OpKind::BakeWear(_)
+            | OpKind::VertexCache
+            | OpKind::Overdraw { .. }
+            | OpKind::VertexFetch => false,
+        }
+    }
+
     /// Whether this operation leaves the tangents stale, so processing has to
     /// rebuild them: anything that changes the shape, and anything that rewrites
     /// the normals they are built perpendicular to.
     pub fn invalidates_tangents(&self) -> bool {
-        self.alters_geometry() || matches!(self, OpKind::RecalculateNormals(_) | OpKind::Unwrap(_))
+        match self {
+            OpKind::RecalculateNormals(_) | OpKind::Unwrap(_) => true,
+            OpKind::Weld(_)
+            | OpKind::FilterTriangles
+            | OpKind::PruneComponents { .. }
+            | OpKind::Reduce(_)
+            | OpKind::Remesh(_)
+            | OpKind::ConvexHull(_)
+            | OpKind::SimplifyLod(_)
+            | OpKind::BakeAo(_)
+            | OpKind::BakeWear(_)
+            | OpKind::VertexCache
+            | OpKind::Overdraw { .. }
+            | OpKind::VertexFetch => self.alters_geometry(),
+        }
     }
 }
 
@@ -853,6 +946,24 @@ mod tests {
             stack.overrides.is_empty(),
             "an override with nothing left to say should not persist"
         );
+    }
+
+    /// Hiding an object is worth a run only while an operation that looks at it
+    /// is switched on.
+    #[test]
+    fn only_an_enabled_ao_bake_reads_visibility() {
+        for make in OpKind::ALL {
+            let mut stack = OptStack::default();
+            stack.push_op(make());
+            assert_eq!(
+                stack.reads_visibility(),
+                matches!(stack.ops[0].kind, OpKind::BakeAo(_)),
+                "{}",
+                stack.ops[0].kind.label()
+            );
+            stack.ops[0].enabled = false;
+            assert!(!stack.reads_visibility());
+        }
     }
 
     #[test]
@@ -952,9 +1063,8 @@ mod tests {
     }
 
     #[test]
-    fn the_add_menu_offers_fifteen_distinct_operations() {
+    fn the_add_menu_offers_each_operation_once() {
         let labels: Vec<&str> = OpKind::ALL.iter().map(|build| build().label()).collect();
-        assert_eq!(labels.len(), 15);
         for (index, label) in labels.iter().enumerate() {
             assert!(
                 !labels[index + 1..].contains(label),

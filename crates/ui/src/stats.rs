@@ -10,7 +10,7 @@ use crate::docs::Page;
 use crate::keys;
 use crate::state::{ScopedStats, TexturePoolEntry, UiState};
 use crate::theme::{color, font, motion, size};
-use crate::widgets::{Tip, mono_label, tip};
+use crate::widgets::{Tip, focus_ring, mono_label, tip};
 
 /// A row of the model-stats card, or of the Opt workspace's second card.
 ///
@@ -235,7 +235,11 @@ pub(crate) fn texture_stat_rows(entry: &TexturePoolEntry) -> [(Tip, String); 5] 
         row(TexStatRow::Format, entry.format_label()),
         row(
             TexStatRow::Dimension,
-            keys::ui_stats::tex_dimension_value(f64::from(image.width), f64::from(image.height)),
+            keys::ui_stats::TexDimensionValue {
+                width: f64::from(image.width),
+                height: f64::from(image.height),
+            }
+            .text(),
         ),
         row(TexStatRow::Channels, channel_label(image.source_channels)),
         row(TexStatRow::BitDepth, bits.to_string()),
@@ -594,8 +598,8 @@ pub(crate) fn processed_stats_grid(ui: &mut egui::Ui, state: &UiState) {
     // Against itself, the source's every change is zero, so the baseline card
     // shows plain values; a column of "0%" would be noise.
     let baseline = level.map(|_| source);
-    let stats = level.map_or_else(
-        || (source.triangles, source.vertices, state.stats.draw_count),
+    let stats = level.map_or(
+        (source.triangles, source.vertices, state.stats.draw_count),
         |level| {
             (
                 level.stats.triangle_count,
@@ -805,6 +809,9 @@ fn row_interaction(
     // copied-feedback state to a different row.
     let id = ui.id().with(("stat_row", row_id));
     let response = ui.interact(rect, id, egui::Sense::click());
+    // Clear of the words at its two ends.
+    let ring = rect.expand2(egui::vec2(2.0 * size::FOCUS_RING_GAP, size::FOCUS_RING_GAP));
+    focus_ring(ui, &response, ring, size::OUTLINER_ROW_ROUNDING);
     let now = ui.input(|input| input.time);
     if response.clicked() {
         ui.ctx().copy_text(copy_text);

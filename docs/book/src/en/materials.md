@@ -83,6 +83,7 @@ the others.
 
 A texture that is in use is watched on disk. When you save it in Photoshop or
 Substance, the viewer notices and reloads it, so the change appears without
-reopening anything.
+reopening anything. That is not an edit of yours, so Undo does not step through
+it: it always shows a texture as its file is now.
 
 The [Texture workspace](tex.md) shows any image in the pool full-screen.

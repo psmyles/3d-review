@@ -6,8 +6,9 @@
 //! flows one way: these mutate `App`'s UI / camera state and request redraws, never
 //! the renderer's internals beyond its public camera API (invariant 2).
 
+use review_model::Bounds;
 use review_render::{ShadingMode, selection_bounds};
-use review_ui::{Selection, TexViewRequest, ViewControl, WorkspaceMode};
+use review_ui::{KeyboardUse, Selection, TexViewRequest, ViewControl, WorkspaceMode, shortcut};
 use winit::event::{ElementState, KeyEvent};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 
@@ -25,7 +26,7 @@ use crate::flycam::FlyDirection;
 /// (`Option` on a Mac), which is the DCC convention rather than an OS one.
 ///
 /// The user-facing name for this key in the chrome is `review_ui`'s
-/// `primary_key!`.
+/// `primary_modifier`.
 pub(crate) fn primary_held(modifiers: ModifiersState) -> bool {
     if cfg!(target_os = "macos") {
         modifiers.super_key()
@@ -50,7 +51,31 @@ fn repeats(key: &str, primary: bool) -> bool {
     if primary {
         matches!(key, "z" | "y")
     } else {
-        matches!(key, "," | ".")
+        matches!(key, shortcut::PREVIOUS_FRAME | shortcut::NEXT_FRAME)
+    }
+}
+
+/// Whether `key` puts a flat view back to showing all of its picture, as both of
+/// the camera's own keys do in the UV and Tex workspaces.
+fn refits(key: &str) -> bool {
+    matches!(key, shortcut::FRAME | shortcut::RESET_VIEW)
+}
+
+/// The workspace `key` switches to while the primary modifier is held.
+fn workspace_for(key: &str) -> Option<WorkspaceMode> {
+    WorkspaceMode::numbered(key.parse().ok()?)
+}
+
+/// Whether a press of `key` is the interface's rather than a shortcut, given
+/// what the interface is using the keyboard for.
+fn is_the_interfaces(key: &Key, keyboard: KeyboardUse) -> bool {
+    match keyboard {
+        KeyboardUse::Free => false,
+        KeyboardUse::Control => matches!(
+            key,
+            Key::Named(NamedKey::Space | NamedKey::Enter | NamedKey::Escape)
+        ),
+        KeyboardUse::Taken => true,
     }
 }
 
@@ -61,11 +86,19 @@ impl App {
     /// combination stays free). Everything here acts on key-down except the six
     /// flycam movement keys, which are *held* rather than pressed, and only the
     /// bindings [`repeats`] names act on the OS's key repeat as well.
-    /// Keyboard events egui has already consumed are filtered out by the caller.
     pub(crate) fn handle_keyboard_shortcut(&mut self, event: &KeyEvent) {
-        // Escape clears the whole selection — the primary, both multi-selection
-        // sets and the range anchor — whether it was made in the Outliner or by
-        // clicking the viewport — and, in UV, the texture behind the layout.
+        // Presses only. A release is always the viewer's too: it is what stops a
+        // held flight key, wherever the keyboard has gone since the press.
+        let keyboard = self
+            .egui_ctx
+            .as_ref()
+            .map_or(KeyboardUse::Free, review_ui::keyboard_use);
+        if event.state == ElementState::Pressed && is_the_interfaces(&event.logical_key, keyboard) {
+            return;
+        }
+
+        // Escape lets go of whatever is picked, wherever it was picked: the
+        // whole selection, an audit finding, the texture behind the UV layout.
         // It's a Named key, so handle it before the Character extraction below.
         // None of the three Named keys repeats: Space would flicker playback on
         // and off, and the other two have done their whole job on the press.
@@ -75,13 +108,7 @@ impl App {
             if event.repeat {
                 return;
             }
-            if self.ui.has_selection() {
-                self.ui.clear_selection();
-                self.redraw.requested = true;
-            }
-            // In UV it also takes away the texture drawn behind the layout,
-            // which no selection can.
-            if self.ui.mode == WorkspaceMode::Uv && self.ui.uv_texture.take().is_some() {
+            if self.ui.let_go() {
                 self.redraw.requested = true;
             }
             return;
@@ -141,7 +168,12 @@ impl App {
                 "z" if self.modifiers.shift_key() => self.redo(),
                 "z" => self.undo(),
                 "y" => self.redo(),
-                _ => {}
+                key => {
+                    if let Some(workspace) = workspace_for(key) {
+                        self.ui.mode = workspace;
+                        self.redraw.requested = true;
+                    }
+                }
             }
             return;
         }
@@ -173,22 +205,17 @@ impl App {
         // In the UV workspace the 3D display shortcuts (shading / grid) don't
         // apply; only F / R, which reframe the 2D UV view.
         if self.ui.mode == WorkspaceMode::Uv {
-            if event.state == ElementState::Pressed && matches!(key.as_str(), "f" | "r") {
-                if let Some(renderer) = self.renderer.as_mut() {
-                    renderer.reset_uv_camera();
-                }
-                self.redraw.requested = true;
+            if event.state == ElementState::Pressed && refits(&key) {
+                self.frame_view();
             }
             return;
         }
 
         // The Tex workspace is a pure-egui 2D viewer; only F / R apply, refitting
-        // the image. The request makes the texture view ease to the fitted view on
-        // its next paint (the animated counterpart of the zoom-readout toggle).
+        // the image.
         if self.ui.mode == WorkspaceMode::Texture {
-            if event.state == ElementState::Pressed && matches!(key.as_str(), "f" | "r") {
-                self.ui.texture_view.request = Some(TexViewRequest::Fit);
-                self.redraw.requested = true;
+            if event.state == ElementState::Pressed && refits(&key) {
+                self.frame_view();
             }
             return;
         }
@@ -201,29 +228,31 @@ impl App {
         // view on screen overrides the tile — the tile is greyed out then, and
         // flipping the setting would change nothing the user could see.
         let control = match key.as_str() {
-            "`" => Some(ViewControl::WireframeOverlay),
-            "1" => Some(ViewControl::WireframeShading),
-            "2" => Some(ViewControl::UnlitShading),
-            "3" => Some(ViewControl::ShadedShading),
-            "g" => Some(ViewControl::Grid),
+            shortcut::WIREFRAME_OVERLAY => Some(ViewControl::WireframeOverlay),
+            shortcut::WIREFRAME_ONLY => Some(ViewControl::WireframeShading),
+            shortcut::UNLIT => Some(ViewControl::UnlitShading),
+            shortcut::SHADED => Some(ViewControl::ShadedShading),
+            shortcut::GRID => Some(ViewControl::Grid),
             _ => None,
         };
         if control.is_some_and(|control| self.ui.overridden(control).is_some()) {
             return;
         }
         match key.as_str() {
-            "`" => self.ui.debug.wireframe_overlay = !self.ui.debug.wireframe_overlay,
-            "1" => self.ui.shading_mode = ShadingMode::Wireframe,
-            "2" => self.ui.shading_mode = ShadingMode::Unlit,
-            "3" => self.ui.shading_mode = ShadingMode::Shaded,
-            "i" => self.ui.show_stats = !self.ui.show_stats,
-            "g" => self.ui.show_grid = !self.ui.show_grid,
+            shortcut::WIREFRAME_OVERLAY => {
+                self.ui.debug.wireframe_overlay = !self.ui.debug.wireframe_overlay;
+            }
+            shortcut::WIREFRAME_ONLY => self.ui.shading_mode = ShadingMode::Wireframe,
+            shortcut::UNLIT => self.ui.shading_mode = ShadingMode::Unlit,
+            shortcut::SHADED => self.ui.shading_mode = ShadingMode::Shaded,
+            shortcut::MODEL_STATS => self.ui.show_stats = !self.ui.show_stats,
+            shortcut::GRID => self.ui.show_grid = !self.ui.show_grid,
             // Opt's A/B swap. Flipping which mesh is solid in place is the most
             // reliable way to spot where a simplification moved the silhouette.
             // Only the overlay has a solid mesh to flip: the split draws both,
             // and its stats cards name which side is which, so swapping the
             // halves there would leave them describing the wrong view.
-            "x" => {
+            shortcut::SWAP_SIDES => {
                 if self.ui.mode != WorkspaceMode::Opt
                     || !self.ui.opt.has_result()
                     || self.ui.opt.layout != review_ui::OptLayout::Overlay
@@ -235,7 +264,7 @@ impl App {
             // Switches the left button between turning the camera and picking.
             // `Q` is also the flycam's "down", but only while the right button
             // is held, which is what `fly_key_applies` above separates.
-            "q" => {
+            shortcut::SELECT_TOOL => {
                 if !self.ui.mode.is_scene() {
                     return;
                 }
@@ -246,23 +275,16 @@ impl App {
                     self.set_hover(None);
                 }
             }
-            "f" => {
-                // In Aud with a finding focused, F frames its offenders.
-                let framed = self.ui.mode == WorkspaceMode::Aud
-                    && !self.audit.highlight.is_empty()
-                    && self.frame_audit_focus();
-                if !framed {
-                    self.frame_camera_on_key();
-                }
-            }
+            shortcut::FRAME => self.frame_view(),
             // Single-frame stepping through the selected clip (pauses playback).
-            "," | "." => {
+            shortcut::PREVIOUS_FRAME | shortcut::NEXT_FRAME => {
                 if !self.ui.mode.shows_pose() || self.ui.animation.selected_clip.is_none() {
                     return;
                 }
-                self.step_frame(if key == "," { -1 } else { 1 });
+                let back = key == shortcut::PREVIOUS_FRAME;
+                self.step_frame(if back { -1 } else { 1 });
             }
-            "r" => {
+            shortcut::RESET_VIEW => {
                 if let Some(renderer) = self.renderer.as_mut() {
                     renderer.animate_camera_to_home();
                 }
@@ -273,38 +295,67 @@ impl App {
         self.redraw.requested = true;
     }
 
-    /// Frame the camera on `F`. With a mesh part (a node) selected, alternate
-    /// between framing just that part and the whole model on successive presses;
-    /// otherwise (nothing, or a material, selected) always frame the whole model.
-    fn frame_camera_on_key(&mut self) {
-        // Resolve the selected part's bounds first, before the renderer is borrowed
-        // mutably (both borrow `self`). Only a node counts as a "mesh part" here.
-        let part_bounds = match self.ui.selection {
+    /// The frame command: `F`, and a double-click on an empty spot. What it frames
+    /// is the workspace's own.
+    pub(crate) fn frame_view(&mut self) {
+        match self.ui.mode {
+            WorkspaceMode::Uv => {
+                if let Some(renderer) = self.renderer.as_mut() {
+                    renderer.reset_uv_camera();
+                }
+            }
+            // The request makes the texture view ease to the fitted view on its next
+            // paint (the animated counterpart of the zoom-readout toggle).
+            WorkspaceMode::Texture => {
+                self.ui.texture_view.request = Some(TexViewRequest::Fit);
+            }
+            WorkspaceMode::ThreeD | WorkspaceMode::Opt | WorkspaceMode::Aud => {
+                // In Aud with a finding focused, its offenders are framed.
+                let framed = self.ui.mode == WorkspaceMode::Aud
+                    && !self.audit.highlight.is_empty()
+                    && self.frame_audit_focus();
+                if !framed {
+                    self.frame_scene();
+                }
+            }
+        }
+        self.redraw.requested = true;
+    }
+
+    /// Frame the scene's camera on the selected parts or the whole model.
+    fn frame_scene(&mut self) {
+        let target = self.next_framing();
+        if let (Some(renderer), Some(bounds)) = (self.renderer.as_mut(), target) {
+            renderer.animate_camera_to_bounds(bounds);
+        }
+    }
+
+    /// What the next frame command frames. With a mesh part (a node) selected,
+    /// successive ones alternate between just that part and the whole model;
+    /// otherwise (nothing, or a material, selected) it is always the whole model.
+    fn next_framing(&mut self) -> Option<Bounds> {
+        // `ui.bounds` is the selected clip's motion envelope while a clip is
+        // selected, else the model's own bounds — so F frames the whole motion
+        // rather than a single pose.
+        let whole = self.ui.bounds.or(self.scene.model.bounds);
+        let part = match self.ui.selection {
             // The whole selected set, so framing wraps everything highlighted
             // rather than only the last part clicked.
             Selection::Node(_) => selection_bounds(
-                &self.scene_model,
+                &self.scene.model,
                 self.ui.selection,
                 &self.ui.selected_node_set(),
             ),
             _ => None,
         };
-        let target = match part_bounds {
-            Some(part) => {
-                self.frame_showing_selection = !self.frame_showing_selection;
-                if self.frame_showing_selection {
-                    Some(part)
-                } else {
-                    self.scene_model.bounds.or(Some(part))
-                }
-            }
-            // `ui.bounds` is the selected clip's motion envelope while a clip is
-            // selected, else the model's own bounds — so F frames the whole
-            // motion rather than a single pose.
-            None => self.ui.bounds.or(self.scene_model.bounds),
+        let Some(part) = part else {
+            return whole;
         };
-        if let (Some(renderer), Some(bounds)) = (self.renderer.as_mut(), target) {
-            renderer.animate_camera_to_bounds(bounds);
+        self.frame_showing_selection = !self.frame_showing_selection;
+        if self.frame_showing_selection {
+            Some(part)
+        } else {
+            whole.or(Some(part))
         }
     }
 
@@ -328,7 +379,35 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::repeats;
+    use review_model::Bounds;
+    use review_ui::{KeyboardUse, Selection, WorkspaceMode};
+    use winit::keyboard::{Key, NamedKey};
+
+    use super::{is_the_interfaces, repeats, workspace_for};
+    use crate::App;
+    use crate::scene::Scene;
+
+    /// `F` steps between the selected part and everything, and everything is the
+    /// whole of the selected clip's motion, as it is with nothing selected.
+    #[test]
+    fn framing_steps_between_the_part_and_the_whole_clip() {
+        let mut app = App {
+            scene: Scene::showing(review_model::demo_cube_model()),
+            ..App::default()
+        };
+        let cube = app.scene.model.bounds.expect("the cube has a size");
+        let motion = Bounds {
+            min: cube.min * 4.0,
+            max: cube.max * 4.0,
+        };
+        app.ui.bounds = Some(motion);
+        assert_eq!(app.next_framing(), Some(motion), "nothing is selected");
+
+        app.ui.selection = Selection::Node(0);
+        assert_eq!(app.next_framing(), Some(cube), "the part");
+        assert_eq!(app.next_framing(), Some(motion), "then everything");
+        assert_eq!(app.next_framing(), Some(cube), "and the part again");
+    }
 
     /// Holding a step command walks through its steps, as in every editor.
     #[test]
@@ -346,10 +425,35 @@ mod tests {
         for key in ["`", "1", "2", "3", "g", "i", "x", "q", "f", "r"] {
             assert!(!repeats(key, false), "{key} must not repeat");
         }
-        for chord in ["n", "o", "w"] {
+        for chord in ["n", "o", "w", "1", "5"] {
             assert!(!repeats(chord, true), "primary+{chord} must not repeat");
         }
         // The frame steps are bare keys; chorded, they are not bound at all.
         assert!(!repeats(".", true));
+    }
+
+    /// A control with the focus takes the keys that work it. The rest stay
+    /// shortcuts until something is being typed.
+    #[test]
+    fn a_shortcut_is_held_back_only_from_whoever_uses_the_key() {
+        let named = |key: NamedKey| Key::Named(key);
+        for key in [NamedKey::Space, NamedKey::Enter, NamedKey::Escape] {
+            assert!(!is_the_interfaces(&named(key), KeyboardUse::Free));
+            assert!(is_the_interfaces(&named(key), KeyboardUse::Control));
+        }
+        for key in [named(NamedKey::F1), Key::Character("f".into())] {
+            assert!(!is_the_interfaces(&key, KeyboardUse::Free));
+            assert!(!is_the_interfaces(&key, KeyboardUse::Control), "{key:?}");
+            assert!(is_the_interfaces(&key, KeyboardUse::Taken), "{key:?}");
+        }
+    }
+
+    #[test]
+    fn the_number_keys_pick_the_workspaces_in_the_toolbars_order() {
+        let picked = ["1", "2", "3", "4", "5"].map(workspace_for);
+        assert_eq!(picked, WorkspaceMode::ALL.map(Some));
+        for key in ["0", "6", "n", "", "12"] {
+            assert_eq!(workspace_for(key), None, "{key}");
+        }
     }
 }

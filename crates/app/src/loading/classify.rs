@@ -1,7 +1,6 @@
 //! Which of the files opened together becomes the model, and which are attached
-//! to it as animation — the rules `docs/animation-sources-plan.md` settles, as a
-//! pure function of what each file holds and what binds to what, so they can be
-//! tested without a window, a GPU or a file on disk.
+//! to it as animation, as a pure function of what each file holds and what binds
+//! to what, so the rules can be tested without a window, a GPU or a file on disk.
 //!
 //! A file's role is decided by whether it *binds*, not by whether it carries a
 //! mesh: a facial-animation file carries copies of the model's head meshes just
@@ -92,13 +91,17 @@ pub(super) fn classify(
         };
     }
     match (intent, session) {
-        (OpenIntent::NewSession | OpenIntent::Reload, _) | (_, Session::Empty) => {
-            new_session(files, matcher)
+        // The session's own files, the model first: it stays the model whatever
+        // the files look like now.
+        (OpenIntent::Reload, _) => new_session(0, files, matcher),
+        (OpenIntent::NewSession, _) | (_, Session::Empty) => {
+            new_session(choose_rig(files), files, matcher)
         }
         (OpenIntent::Attach, _) => attach_to_current(files, matcher),
         (OpenIntent::Drop, session) => {
+            let rig = choose_rig(files);
             if session == Session::StandIn
-                && let Some(rig) = choose_rig(files).filter(|&rig| files[rig].has_geometry)
+                && files[rig].has_geometry
                 && matcher.current_attaches_to(rig)
             {
                 return Plan::TakeOver { rig };
@@ -108,7 +111,7 @@ pub(super) fn classify(
             let foreign_model = (0..files.len())
                 .any(|file| files[file].has_geometry && !matcher.attaches(file, Rig::Current));
             if foreign_model {
-                new_session(files, matcher)
+                new_session(rig, files, matcher)
             } else {
                 attach_to_current(files, matcher)
             }
@@ -120,7 +123,7 @@ pub(super) fn classify(
 /// own shape — else any file with a mesh, the most triangles first; and with no
 /// mesh anywhere, the first file, whose skeleton stands in (the importer refuses
 /// a file with neither a mesh nor a skeleton, so every file here has one).
-fn choose_rig(files: &[FileShape]) -> Option<usize> {
+fn choose_rig(files: &[FileShape]) -> usize {
     (0..files.len())
         .filter(|&file| files[file].has_geometry)
         .min_by_key(|&file| {
@@ -130,16 +133,10 @@ fn choose_rig(files: &[FileShape]) -> Option<usize> {
                 file,
             )
         })
-        .or((!files.is_empty()).then_some(0))
+        .unwrap_or(0)
 }
 
-fn new_session(files: &[FileShape], matcher: &impl Matcher) -> Plan {
-    let Some(rig) = choose_rig(files) else {
-        return Plan::Attach {
-            attach: Vec::new(),
-            left_out: Vec::new(),
-        };
-    };
+fn new_session(rig: usize, files: &[FileShape], matcher: &impl Matcher) -> Plan {
     let mut attach = Vec::new();
     let mut left_out = Vec::new();
     for file in (0..files.len()).filter(|&file| file != rig) {
@@ -269,16 +266,24 @@ mod tests {
         );
     }
 
-    /// A reload is a new session of the same files: the model and the
-    /// animations that were attached to it, attached again.
+    /// A reload is a new session of the same files: the model, which is the
+    /// session's first file, and the animations that were attached to it. The
+    /// model stays the model even when another of them looks more like one, as
+    /// when its new export has lost its mesh.
     #[test]
     fn a_reload_opens_the_session_again() {
-        let files = [RIG, BODY];
+        let again = Plan::NewSession {
+            rig: 0,
+            attach: vec![1],
+            left_out: Vec::new(),
+        };
         let matcher = table(&[(1, Rig::File(0))]);
-        assert_eq!(
-            classify(OpenIntent::Reload, Session::Rig, &files, &matcher),
-            classify(OpenIntent::NewSession, Session::Rig, &files, &matcher),
-        );
+        for files in [[RIG, BODY], [BODY, FACE]] {
+            assert_eq!(
+                classify(OpenIntent::Reload, Session::Rig, &files, &matcher),
+                again
+            );
+        }
     }
 
     #[test]

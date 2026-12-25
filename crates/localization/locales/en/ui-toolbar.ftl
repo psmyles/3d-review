@@ -26,9 +26,14 @@ ui-toolbar-menu-add-animations = Add Animations...
         matches nothing is not loaded.
 ui-toolbar-menu-open-recent = Open Recent
 ui-toolbar-menu-clear-recent-files = Clear Recent Files
+ui-toolbar-menu-export = Export...
+    .description = Saves the model as the Opt workspace's operations leave it, to an FBX or
+        glb file. Goes to that workspace and its export settings, and asks where to save if
+        the result is ready.
 ui-toolbar-menu-close-file = Close File
 ui-toolbar-menu-close-file-shortcut = { $modifier }+N
 ui-toolbar-menu-exit = Exit
+ui-toolbar-menu-exit-shortcut = { $modifier }+W
 
 ui-toolbar-menu-remember-settings = Remember Settings
     .description = When this is ticked, the choices you make in the tools' options windows,
@@ -61,6 +66,27 @@ ui-toolbar-menu-documentation = Documentation
 ui-toolbar-menu-check-for-updates = Check for Updates
 ui-toolbar-menu-report-issue = Report an Issue
 ui-toolbar-menu-credits = Credits
+
+## The workspace buttons
+
+# The full names of the five workspaces, whose buttons have room for only "3D", "UV",
+# "Tex", "Opt" and "Aud" (`ui-enums-workspace-*`). They are also the items of the Mac
+# menu bar's Workspace menu.
+ui-toolbar-workspace-3d = 3D
+    .description = Look at the model itself: turn it around, change how it is lit and
+        drawn, check its materials and play its animations.
+ui-toolbar-workspace-uv = UV
+    .description = Look at the texture layout, the flat map that says which part of a
+        picture goes on which part of the model.
+ui-toolbar-workspace-texture = Texture
+    .description = Look at the texture images themselves, one at a time and up close.
+ui-toolbar-workspace-opt = Optimization
+    .description = Make the model lighter for a game to draw, with a view of before and
+        after side by side.
+ui-toolbar-workspace-aud = Audit
+    .description = Check the model for problems before it goes to an engine, and see where
+        they are. The number on the button is how many checks it fails, not counting the
+        ones that are only Info.
 
 ## Shading modes
 
@@ -139,11 +165,7 @@ ui-toolbar-pivot = Pivot
 ui-toolbar-select-tool = Select
     .description = Switches the left mouse button between turning the camera and
         picking what it is over. Dragging still turns the camera either way - only
-        a click that does not move selects. Press { $key } to switch.
-# The key that toggles the Select tool, named inside the tooltip above. Its own
-# message so a keyboard layout that needs a different letter can say so without
-# the sentence having to be rebuilt around it.
-ui-toolbar-select-tool-key = Q
+        a click that does not move selects.
 
 ui-toolbar-side-panels = Outliner & Inspector
     .description = Shows or hides the two side panels: the list of parts on the left and
@@ -161,6 +183,11 @@ ui-toolbar-perspective = Perspective camera
 ui-toolbar-orthographic = Orthographic camera
     .description = You are looking through a flat, technical-drawing style camera, where
         size does not change with distance. Click to switch back to the natural view.
+# Two more lines in the tooltip of either camera.
+ui-toolbar-camera-frame = Press { $key } to bring the model, or the part you selected, into
+    view.
+ui-toolbar-camera-fly = To fly around, hold the right mouse button and use W, A, S, D, Q and
+    E.
 
 ## UV workspace
 
@@ -172,12 +199,39 @@ ui-toolbar-uv-islands = UV Islands
     .description = Gives each separate piece of the layout its own color, so pieces that
         overlap or got lost stand out right away.
 
+## Groups of buttons folded into one
+
+# While the window is too narrow for every button, a group of them is folded into
+# one, which opens the group when it is clicked. These name the group and what is in
+# it, by the names above.
+ui-toolbar-folded-shading = Shading
+    .description = Holds Wireframe Only, Unlit, Shaded and Backface Rendering.
+ui-toolbar-folded-material = Material
+    .description = Holds Source Material, UV Checker, Vertex Colors and Buffers, and Skin
+        Weights for a model that has them.
+ui-toolbar-folded-geometry = Normals and UV Seams
+    .description = Holds Face Normals, Vertex Normals and UV Seams.
+ui-toolbar-folded-views = Diagnostic Views
+    .description = Holds the density, UV stretch and overdraw views.
+ui-toolbar-folded-display = Display
+    .description = Holds Bounding Box, Pivot, Axis Gizmo and Grid, and Skeleton and
+        Colliders for a model that has them.
+
 ## Suffixes appended to a tool's tooltip
+
+# Appended to each folded group's.
+ui-toolbar-folded = Click to open them. A wider window shows them side by side.
 
 # Appended to a tool whose right-click opens an options panel.
 ui-toolbar-has-options = Right-click for options.
 # Appended to a tool whose left-click cycles through several values.
 ui-toolbar-cycles = Click again to cycle.
+# Appended to a button a key does the same as. $keys is that key, or the chord below.
+ui-toolbar-shortcut = Shortcut: { $keys }
+# The key above Tab or beside the left Shift, whose mark alone is easy to miss.
+ui-toolbar-key-backtick = ` (backtick)
+# A key pressed while the platform's own modifier is held, such as "Ctrl+1".
+ui-toolbar-chord = { $modifier }+{ $key }
 
 ## Why a viewport tool is greyed out: another view on screen overrides it
 

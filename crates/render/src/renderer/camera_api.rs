@@ -8,7 +8,7 @@ use glam::{Vec2, Vec3};
 use review_model::Bounds;
 
 use crate::camera::{CameraTransition, FramingArea, OrbitCamera};
-use crate::{CameraProjection, GRID_BOUNDS, HOME_FILL_FRACTION, Renderer};
+use crate::{CameraProjection, HOME_BOUNDS, HOME_FILL_FRACTION, Renderer};
 
 /// Which of the two orbit cameras a gesture drives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -177,20 +177,20 @@ impl Renderer {
     }
 
     /// The default "home" view, re-framed into the live framing area so the
-    /// whole grid stays visible whatever the window's shape and whichever panels
+    /// patch of floor it frames stays in view whatever the window's shape and whichever panels
     /// are open. Shared by the animated reset and the instant startup frame so
     /// both land on exactly the same view. Framed through the user's field of
-    /// view, not the default one, so a wide lens still fits the grid.
+    /// view, not the default one, so a wide lens still fits it.
     fn home_camera(&self) -> OrbitCamera {
         let home = OrbitCamera {
             aspect_ratio: self.camera.aspect_ratio,
             fov_y_radians: self.camera.fov_y_radians,
             ..OrbitCamera::default()
         };
-        // Fill only a fraction of the area so the grid sits back from the
+        // Fill only a fraction of the area so the floor sits back from the
         // edges (see HOME_FILL_FRACTION) instead of filling it.
         home.framed_to_bounds(
-            GRID_BOUNDS,
+            HOME_BOUNDS,
             self.framing_area.shrunk(HOME_FILL_FRACTION),
             self.framing_projection,
         )
@@ -239,7 +239,7 @@ mod tests {
     fn the_field_of_view_reaches_every_camera_and_the_home_view() {
         let fov = 80.0_f32.to_radians();
         let mut renderer = Renderer::new(RendererConfig::default());
-        renderer.animate_camera_to_bounds(GRID_BOUNDS);
+        renderer.animate_camera_to_bounds(HOME_BOUNDS);
         renderer.set_camera_fov(fov);
 
         assert_eq!(renderer.camera.fov_y_radians, fov);

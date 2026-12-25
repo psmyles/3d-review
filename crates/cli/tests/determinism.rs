@@ -2,13 +2,11 @@
 //! count, and on every OS (D27).
 //!
 //! `optimize` runs over the committed fixtures, through stacks that between them
-//! take every floating-point path a run has — welding, both simplifiers,
-//! normals, the AO bake, the reorders, the remesher, the shrinkwrap and the
-//! unwrap — and over the glb fixture written as glb, cut at its CAD faces. Every
-//! file written is hashed against `determinism.sha256`, which was recorded on
-//! another OS. A mismatch means this OS's compiler or maths library rounds
-//! something differently from the one that recorded it, and names the files it
-//! shows in.
+//! hold every operation there is, and over the glb fixture written as glb, cut at
+//! its CAD faces. Every file written is hashed against `determinism.sha256`, which
+//! was recorded on another OS. A mismatch means this OS's compiler or maths library
+//! rounds something differently from the one that recorded it, and names the files
+//! it shows in.
 //!
 //! Every file is written as if by [`WRITTEN_VERSION`], so a release, which
 //! changes the version the files carry, changes no hash.
@@ -22,9 +20,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use review_optimize::{
-    BakeAoParams, BakeWearParams, LodLevel, LodParams, NormalParams, OpKind, OptStack,
-    ReduceParams, RemeshParams, ShrinkwrapParams, SimplifyFlags, SimplifySettings, UnwrapParams,
-    WeldParams, preset,
+    BakeAoParams, BakeSource, BakeWearParams, HullParams, LodLevel, LodParams, NormalParams,
+    NormalWeighting, OpKind, OptStack, QualityLimits, ReduceParams, RemeshParams, RemeshTopology,
+    SimplifyAlgorithm, SimplifyFlags, SimplifySettings, UnwrapParams, WeldParams, preset,
 };
 use sha2::{Digest, Sha256};
 
@@ -96,13 +94,15 @@ fn stacks() -> Vec<(&'static str, OptStack, Vec<&'static str>, Vec<&'static str>
     chain.push_op(OpKind::Overdraw { threshold: 1.05 });
     chain.push_op(OpKind::VertexFetch);
 
-    // The two rebuilds, which are this repository's own parallel code: a closed
-    // shell, then retopology of it. Not over the wall, whose 94 separate pieces
-    // each get a shell of their own: two minutes in a debug build, and nothing
-    // the monkey and the cube do not already cover.
-    let mut rebuild = OptStack::default();
-    rebuild.push_op(OpKind::Shrinkwrap(ShrinkwrapParams::default()));
-    rebuild.push_op(OpKind::Remesh(RemeshParams::default()));
+    // Retopology, which is this repository's own parallel code, to triangles and to
+    // quads.
+    let mut triangles = OptStack::default();
+    triangles.push_op(OpKind::Remesh(RemeshParams::default()));
+    let mut quads = OptStack::default();
+    quads.push_op(OpKind::Remesh(RemeshParams {
+        topology: RemeshTopology::Quads,
+        ..RemeshParams::default()
+    }));
 
     // The glb run's chain also unwraps every level into CAD-face islands, the
     // xatlas and as-rigid-as-possible paths among them, and bakes edge wear.
@@ -125,24 +125,78 @@ fn stacks() -> Vec<(&'static str, OptStack, Vec<&'static str>, Vec<&'static str>
         ..UnwrapParams::default()
     }));
 
-    let rebuildable = vec![
-        "assets/test_models/meter_cube.fbx",
+    // What a scan or a kitbash is cleaned up with: loose bits dropped, a budget the
+    // quality limits hold back, normals weighted the other way, and both bakes
+    // taken from the original and carried to each level.
+    let mut clean = OptStack::default();
+    // Normals out of the weld: these models are flat shaded, and a simplifier
+    // cannot collapse an edge that is a seam on both sides.
+    clean.push_op(OpKind::Weld(WeldParams {
+        compare_normals: false,
+        ..WeldParams::default()
+    }));
+    clean.push_op(OpKind::FilterTriangles);
+    clean.push_op(OpKind::PruneComponents { error: 0.02 });
+    clean.push_op(OpKind::Reduce(ReduceParams {
+        simplify: SimplifySettings {
+            limits: QualityLimits {
+                max_volume_change: Some(0.02),
+                max_distance: Some(0.01),
+            },
+            ..SimplifySettings::default()
+        },
+        target: LodLevel {
+            target_ratio: 0.1,
+            target_error: 1.0,
+            ..LodLevel::default()
+        },
+    }));
+    clean.push_op(OpKind::RecalculateNormals(NormalParams {
+        weighting: NormalWeighting::AreaAndAngle,
+        ..NormalParams::default()
+    }));
+    clean.push_op(OpKind::SimplifyLod(LodParams {
+        simplify: SimplifySettings {
+            algorithm: SimplifyAlgorithm::Sloppy,
+            ..SimplifySettings::default()
+        },
+        levels: vec![LodLevel {
+            target_error: 1.0,
+            ..LodLevel::default()
+        }],
+    }));
+    clean.push_op(OpKind::BakeAo(BakeAoParams {
+        source: BakeSource::Original,
+        ..BakeAoParams::default()
+    }));
+    clean.push_op(OpKind::BakeWear(BakeWearParams {
+        source: BakeSource::Original,
+        ..BakeWearParams::default()
+    }));
+
+    // A convex collision mesh for every object.
+    let mut hull = OptStack::default();
+    hull.push_op(OpKind::ConvexHull(HullParams {
+        objects: vec!["*".to_owned()],
+        ..HullParams::default()
+    }));
+
+    // The one a Remesh rebuilds: the others' parts have too few triangles.
+    let rebuildable = vec!["assets/test_models/monkey.fbx"];
+    // The two with enough triangles to lose some.
+    let reducible = vec![
         "assets/test_models/monkey.fbx",
+        "assets/test_models/SM_Wall_Break_4x3m.fbx",
     ];
     vec![
         ("chain", chain, FIXTURES.to_vec(), Vec::new()),
-        ("rebuild", rebuild, rebuildable, Vec::new()),
+        ("triangles", triangles, rebuildable.clone(), Vec::new()),
+        ("quads", quads, rebuildable, Vec::new()),
+        ("clean", clean, reducible.clone(), Vec::new()),
+        ("hull", hull, FIXTURES.to_vec(), Vec::new()),
         // The glb writer, and custom attributes through every operation.
         ("glb", glb_chain, GLB.to_vec(), vec!["--format", "glb"]),
-        (
-            "unwrap",
-            unwrap,
-            vec![
-                "assets/test_models/monkey.fbx",
-                "assets/test_models/SM_Wall_Break_4x3m.fbx",
-            ],
-            Vec::new(),
-        ),
+        ("unwrap", unwrap, reducible, Vec::new()),
     ]
 }
 
@@ -185,6 +239,26 @@ fn hash_outputs(scratch: &Path) -> BTreeMap<String, String> {
         }
     }
     hashes
+}
+
+/// An operation in none of the stacks would be one whose bytes nothing here
+/// checks.
+#[test]
+fn every_operation_is_in_one_of_the_stacks() {
+    let held: Vec<OpKind> = stacks()
+        .into_iter()
+        .flat_map(|(_, stack, _, _)| stack.ops)
+        .map(|op| op.kind)
+        .collect();
+    for make in OpKind::ALL {
+        let kind = make();
+        assert!(
+            held.iter()
+                .any(|held| std::mem::discriminant(held) == std::mem::discriminant(&kind)),
+            "no stack has {}",
+            kind.label()
+        );
+    }
 }
 
 #[test]

@@ -15,6 +15,7 @@
 use std::collections::HashMap;
 
 use glam::{DVec3, Vec3};
+use review_model::UnionFind;
 
 use super::charts::CutMesh;
 use super::flatten::Domain;
@@ -237,32 +238,28 @@ impl Surface {
 
     /// The chart the surface is once every edge `cut` marks is opened.
     pub(super) fn domain(&self, cut: &[bool]) -> Domain {
-        let mut parent: Vec<u32> = (0..self.corners.len() as u32 * 3).collect();
+        let mut joined = UnionFind::new(self.corners.len() * 3);
         for (id, edge) in self.edges.iter().enumerate() {
             let [first, second] = edge.sides;
             if second == NONE || cut[id] {
                 continue;
             }
             for vertex in edge.ends {
-                union(
-                    &mut parent,
-                    self.corner(first, vertex),
-                    self.corner(second, vertex),
-                );
+                joined.union(self.corner(first, vertex), self.corner(second, vertex));
             }
         }
         for (corner, &first) in self.face_corner.iter().enumerate() {
-            union(&mut parent, corner as u32, first);
+            joined.union(corner as u32, first);
         }
         // Vertices in order of first corner.
-        let mut number = vec![u32::MAX; parent.len()];
+        let mut number = vec![u32::MAX; self.corners.len() * 3];
         let mut points = Vec::new();
         let mut origin = Vec::new();
         let mut triangles = Vec::with_capacity(self.corners.len());
         for (local, corners) in self.corners.iter().enumerate() {
             let mut triangle = [0u32; 3];
             for (k, &vertex) in corners.iter().enumerate() {
-                let at = root(&mut parent, (local * 3 + k) as u32) as usize;
+                let at = joined.find((local * 3 + k) as u32) as usize;
                 if number[at] == u32::MAX {
                     number[at] = points.len() as u32;
                     points.push(self.points[vertex as usize]);
@@ -282,22 +279,22 @@ impl Surface {
     /// The surface's connected pieces through its uncut edges, each as cut
     /// mesh triangles (ascending), in order of first triangle.
     pub(super) fn components(&self) -> Vec<Vec<u32>> {
-        let mut parent: Vec<u32> = (0..self.corners.len() as u32).collect();
+        let mut joined = UnionFind::new(self.corners.len());
         for edge in &self.edges {
             if edge.sides[1] != NONE {
-                union(&mut parent, edge.sides[0], edge.sides[1]);
+                joined.union(edge.sides[0], edge.sides[1]);
             }
         }
         // A polygon is one piece even where it touches itself only at a corner.
         let mut first: HashMap<u32, u32> = HashMap::new();
         for (local, &face) in self.face.iter().enumerate() {
             let first = *first.entry(face).or_insert(local as u32);
-            union(&mut parent, first, local as u32);
+            joined.union(first, local as u32);
         }
         let mut number: HashMap<u32, usize> = HashMap::new();
         let mut pieces: Vec<Vec<u32>> = Vec::new();
         for local in 0..self.corners.len() as u32 {
-            let at = root(&mut parent, local);
+            let at = joined.find(local);
             let piece = *number.entry(at).or_insert_with(|| {
                 pieces.push(Vec::new());
                 pieces.len() - 1
@@ -314,22 +311,5 @@ impl Surface {
             .position(|&at| at == vertex)
             .unwrap_or(0);
         triangle * 3 + k as u32
-    }
-}
-
-pub(super) fn root(parent: &mut [u32], mut at: u32) -> u32 {
-    while parent[at as usize] != at {
-        parent[at as usize] = parent[parent[at as usize] as usize];
-        at = parent[at as usize];
-    }
-    at
-}
-
-/// Join two sets; the lower root wins, so the result does not depend on the
-/// order the joins are made in.
-pub(super) fn union(parent: &mut [u32], a: u32, b: u32) {
-    let (x, y) = (root(parent, a), root(parent, b));
-    if x != y {
-        parent[x.max(y) as usize] = x.min(y);
     }
 }

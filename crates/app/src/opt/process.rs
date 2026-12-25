@@ -3,18 +3,18 @@
 //! into the UI.
 
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use review_model::{ModelData, SceneBvh};
 use review_optimize::{
-    CancelToken, OpKind, OptError, OptPreview, OptPreviewRequest, OptProgress, OptStack, OptStage,
-    OptWarning, ProcessInput, ProcessedResult, process_progressive,
+    CancelToken, OptPreview, OptPreviewRequest, OptProgress, OptStack, OptStage, OptWarning,
+    ProcessInput, ProcessedResult, process_progressive,
 };
 
-use review_ui::{ActivityId, NoticeKind, OptLevelView, OptResultView};
+use review_ui::{NoticeKind, OptLevelView, OptResultView};
 
 use super::*;
+use crate::jobs::{JobKind, Post, Worker};
 
 /// Least time between two previews reaching the event loop.
 ///
@@ -25,10 +25,9 @@ const PREVIEW_MIN_INTERVAL: Duration = Duration::from_millis(250);
 /// A finished run, posted from the worker thread back to the event loop.
 #[derive(Debug)]
 pub(crate) struct OptProcessed {
-    /// The generation this run was started for. A result whose generation is no
-    /// longer the current one is stale and dropped.
-    pub(crate) generation: u64,
-    pub(crate) result: Result<ProcessedResult, OptError>,
+    pub(super) run: CancelToken,
+    /// What it made, or why it could not.
+    pub(super) result: Result<ProcessedResult, String>,
     /// One triangle BVH per produced level, parallel to `result`'s `lods` — what
     /// a pick in the split's processed half queries, and what occludes that
     /// half's dimension labels.
@@ -45,8 +44,8 @@ pub(crate) struct OptProcessed {
 /// Boxed at the event, because it carries a whole `ModelData`.
 #[derive(Debug)]
 pub(crate) struct OptPreviewed {
-    /// Matched against the current generation exactly as [`OptProcessed`] is.
-    pub(crate) generation: u64,
+    /// The run it is from: a mesh of one that was stopped is dropped.
+    pub(super) run: CancelToken,
     pub(crate) model: ModelData,
     /// The level it stands in for.
     pub(crate) level: usize,
@@ -55,9 +54,9 @@ pub(crate) struct OptPreviewed {
 /// A run reporting where it has got to, posted from the worker thread.
 #[derive(Debug)]
 pub(crate) struct OptProgressed {
-    /// Matched against the current generation exactly as [`OptProcessed`] is, so
-    /// a superseded run can't retitle the notice of the one that replaced it.
-    pub(crate) generation: u64,
+    /// The run it is from, so one that was stopped can't rewrite the card of the one
+    /// that replaced it.
+    pub(super) run: CancelToken,
     /// The finished stage line, built on the worker: `Remesh: leaf_012 (3 of 13)`.
     pub(crate) message: String,
     /// How far through that step, when it can be known - the card's bar.
@@ -76,17 +75,21 @@ fn progress_message(progress: OptProgress<'_>) -> String {
         None => review_localization::tr(stage_name(progress.stage)).into_owned(),
     };
     match (progress.object, progress.total) {
-        (Some(object), total) if total > 0 => keys::app_notifications::opt_stage_object(
-            f64::from(progress.done + 1),
-            object.to_owned(),
+        // An object is reported once it is finished and counted as such; a step
+        // with no name when it starts, with those before it finished.
+        (Some(object), total) if total > 0 => keys::app_notifications::OptStageObject {
             stage,
-            f64::from(total),
-        ),
-        (None, total) if total > 0 => keys::app_notifications::opt_stage_count(
-            f64::from(progress.done + 1),
+            object: object.to_owned(),
+            done: f64::from(progress.done),
+            total: f64::from(total),
+        }
+        .text(),
+        (None, total) if total > 0 => keys::app_notifications::OptStageCount {
             stage,
-            f64::from(total),
-        ),
+            done: f64::from(progress.done + 1),
+            total: f64::from(total),
+        }
+        .text(),
         _ => keys::app_notifications::opt_stage(stage),
     }
 }
@@ -163,18 +166,10 @@ impl App {
     /// that never opens it.
     pub(crate) fn sync_opt(&mut self) {
         let stack_revision = self.ui.opt.stack_revision;
-        // Outliner visibility is part of the AO bake's input (a hidden mesh
-        // neither occludes nor bakes), so toggling an eye reruns the stack —
-        // but only when an enabled bake is actually reading it; no other
-        // operation consults visibility.
+        // Which objects are hidden is part of what some operations read, so
+        // toggling an eye reruns a stack that has one switched on.
         let hidden = self.ui.hidden_mesh_nodes();
-        let bake_enabled = self
-            .ui
-            .opt
-            .stack
-            .ops
-            .iter()
-            .any(|op| op.enabled && matches!(op.kind, OpKind::BakeAo(_)));
+        let reads_visibility = self.ui.opt.stack.reads_visibility();
         let opt = self.opt.get_or_insert_with(OptSubsystem::default);
 
         // First visit: adopt the current stack revision without treating it as an
@@ -188,7 +183,10 @@ impl App {
             opt.seen_hidden = hidden;
         }
 
-        if opt.needs_run(stack_revision, changed || (hidden_changed && bake_enabled)) {
+        if opt.needs_run(
+            stack_revision,
+            changed || (hidden_changed && reads_visibility),
+        ) {
             self.schedule_reprocess();
         }
 
@@ -197,24 +195,10 @@ impl App {
         let Some(opt) = self.opt.as_mut() else {
             return;
         };
-        if let Some(started) = opt.started_at
-            && opt.in_flight.is_some()
-            && opt.activity.is_none()
-            && started.elapsed() >= ACTIVITY_NOTICE_AFTER
-        {
-            let activity = self.notifications.begin_activity(
-                review_localization::tr(keys::app_notifications::OPTIMIZING).into_owned(),
-            );
-            opt.activity = Some(activity);
-            // The step the run is already on, rather than a blank line until the
-            // next report - which on a per-object operation is a long way off.
-            if let Some((message, fraction)) = opt.last_progress.clone() {
-                self.notifications
-                    .update_activity(activity, message, fraction);
-            }
+        let running = opt.run.is_running();
+        if opt.run.is_slow(ACTIVITY_NOTICE_AFTER) {
+            self.put_up_opt_card();
         }
-
-        let running = self.opt.as_ref().is_some_and(OptSubsystem::is_running);
         if self.ui.opt.processing != running {
             self.ui.opt.processing = running;
             self.redraw.requested = true;
@@ -230,6 +214,29 @@ impl App {
             && let Some(renderer) = self.renderer.as_mut()
         {
             renderer.sync_opt_camera();
+        }
+
+        // Never mid-drag, which would write the file on every frame.
+        if !self.drag_in_progress {
+            self.keep_opt_stack();
+        }
+    }
+
+    /// Say that a run is taking a while.
+    fn put_up_opt_card(&mut self) {
+        let (activity, _) = self.begin_job(
+            JobKind::Optimize,
+            review_localization::tr(keys::app_notifications::OPTIMIZING),
+        );
+        let Some(opt) = self.opt.as_mut() else {
+            return;
+        };
+        opt.run.put_up(activity);
+        // The step the run is already on, rather than a blank line until the
+        // next report - which on a per-object operation is a long way off.
+        if let Some((message, fraction)) = opt.last_progress.clone() {
+            self.notifications
+                .update_activity(activity, message, fraction);
         }
     }
 
@@ -258,7 +265,7 @@ impl App {
         let model: &ModelData = match (&preview, finished) {
             (Some(preview), _) => preview,
             (None, Some(lod)) => &lod.model,
-            (None, None) => &self.scene_model,
+            (None, None) => &self.scene.model,
         };
         let (min, max) = uv_bounds(model, set as usize);
         if let Some(renderer) = self.renderer.as_mut() {
@@ -267,23 +274,45 @@ impl App {
         self.redraw.requested = true;
     }
 
-    /// Queue a run for the current stack, or mark one owed if the worker is busy.
+    /// Ask for a run of the current stack: at once, or when the run going on, which this
+    /// stops, has ended. A stack with nothing enabled runs too, since a run also
+    /// measures the source, which is the baseline the workspace shows. An empty model has
+    /// nothing to measure either.
     pub(crate) fn schedule_reprocess(&mut self) {
+        if self.scene.model.indices.is_empty() {
+            self.show_no_opt_result();
+            return;
+        }
         let Some(opt) = self.opt.as_mut() else {
             return;
         };
-        // The bump both marks the newer request and cancels the older run: an
-        // edit arriving mid-run used to wait out a whole rebuild nobody would
-        // see before the run replacing it could start, which on a Remesh is
-        // tens of seconds per slider nudge.
-        opt.generation.fetch_add(1, Ordering::Relaxed);
-        opt.dirty = true;
         // Whichever run answers this one reads the capture as it stands then,
         // so a capture that landed is no longer owed a run of its own.
         opt.capture_owed = false;
-        if opt.in_flight.is_none() {
+        if opt.run.request() {
             self.spawn_process();
         }
+    }
+
+    /// There is no mesh to run the stack on: show no result, with the revision covered
+    /// so that it is not asked for again until something changes.
+    fn show_no_opt_result(&mut self) {
+        let Some(opt) = self.opt.as_mut() else {
+            return;
+        };
+        opt.processed = None;
+        opt.level_bvhs.clear();
+        opt.covers_revision = self.ui.opt.stack_revision;
+        opt.ran_without_capture = false;
+        opt.capture_owed = false;
+        self.ui.opt.result = None;
+        self.ui.opt.active_lod = 0;
+        // Free the processed mesh's GPU buffers rather than leave them
+        // resident for a mesh nothing will draw (invariant 3).
+        if let Some(renderer) = self.renderer.as_mut() {
+            renderer.release_processed_mesh();
+        }
+        self.redraw.requested = true;
     }
 
     /// The source-property capture has landed for the model on screen.
@@ -310,62 +339,15 @@ impl App {
         // The level on screen, for the operations below the LOD fan-out to
         // preview as they work on it.
         let preview_level = self.ui.opt.active_lod;
-        let model = Arc::clone(&self.scene_model);
-        let extras = self.scene_extras.clone();
+        let model = Arc::clone(&self.scene.model);
+        let extras = self.scene.extras.clone();
         let stack_revision = self.ui.opt.stack_revision;
-
-        // A stack with nothing enabled still runs: it produces no mesh, but it
-        // measures the source, which is what the workspace shows as the baseline
-        // before anything has been asked of it. An empty *model* has nothing to
-        // measure either way.
-        if model.indices.is_empty() {
-            let Some(opt) = self.opt.as_mut() else {
-                return;
-            };
-            opt.dirty = false;
-            opt.processed = None;
-            opt.level_bvhs.clear();
-            opt.covers_revision = stack_revision;
-            // Nothing ran, so nothing is owed a rerun when the capture lands.
-            opt.ran_without_capture = false;
-            opt.capture_owed = false;
-            self.ui.opt.result = None;
-            self.ui.opt.active_lod = 0;
-            // Free the processed mesh's GPU buffers rather than leave them
-            // resident for a mesh nothing will draw (invariant 3).
-            if let Some(renderer) = self.renderer.as_mut() {
-                renderer.release_processed_mesh();
-            }
-            self.redraw.requested = true;
-            return;
-        }
-
-        let Some(proxy) = self.textures.proxy.clone() else {
-            log::error!("no event-loop proxy; cannot optimize off-thread");
-            self.notifications.error(
-                review_localization::tr(keys::app_notifications::OPT_START_FAILED).into_owned(),
-            );
-            // Mark the revision covered even though nothing ran: the failure has
-            // been reported once, and leaving it uncovered would re-report it on
-            // every frame.
-            if let Some(opt) = self.opt.as_mut() {
-                opt.dirty = false;
-                opt.covers_revision = stack_revision;
-                opt.ran_without_capture = false;
-                opt.capture_owed = false;
-            }
-            return;
-        };
 
         let Some(opt) = self.opt.as_mut() else {
             return;
         };
-        let generation = opt.generation.load(Ordering::Relaxed);
-        let cancel = CancelToken::new(Arc::clone(&opt.generation), generation);
-        opt.in_flight = Some(generation);
-        opt.dirty = false;
+        let run = opt.run.start();
         opt.covers_revision = stack_revision;
-        opt.started_at = Some(Instant::now());
         opt.last_progress = None;
         // A load starts its run before the capture is marshaled, so this is
         // the common case right after one; `opt_capture_landed` runs it again.
@@ -376,111 +358,100 @@ impl App {
         // buffer the GPU actually reads rather than the optimizer's intermediate
         // layout (invariant 5: a measured figure, of the real thing).
         let render_vertex_size = review_render::scene_vertex_size();
-        // Snapshot of the Outliner-hidden nodes, read only by the AO bake.
+        // Snapshot of the Outliner-hidden nodes, for the operations that read it.
         let hidden = self.ui.hidden_mesh_nodes();
 
-        let progress_proxy = proxy.clone();
-        let spawned = std::thread::Builder::new()
-            .name("mesh-optimize".into())
-            .spawn(move || {
-                prof::thread_name("mesh-optimize");
-                // Filtered on the line having *changed*, and deliberately not on a
-                // minimum interval the way the import's is. The import reports from
-                // inside the parse, many times per whole percent, so dropping one
-                // costs nothing - another is 512 KB away. A run reports at step and
-                // object boundaries, and the next one can be a whole field solve
-                // away: a timer that dropped the report saying which object we are
-                // on would leave the card reading `Preparing the mesh...` for the
-                // minutes that object took. The volume is bounded by the stack times
-                // the scene, which the loop can take all of. `RefCell`, not a lock -
-                // the sink is only ever called from this thread, from inside the run.
-                let last_line = std::cell::RefCell::new(String::new());
-                let report = |progress: OptProgress<'_>| {
-                    let message = progress_message(progress);
-                    if *last_line.borrow() == message {
-                        return;
-                    }
-                    last_line.replace(message.clone());
-                    let _ = progress_proxy.send_event(UserEvent::OptProgressed(OptProgressed {
-                        generation,
-                        message,
-                        fraction: progress.fraction(),
-                    }));
-                };
-                // Self-throttled: a preview costs an assemble of the whole level,
-                // and a scene of small objects can produce them faster than the
-                // event loop can draw them. Skipping one only delays what is shown,
-                // never what is produced.
-                let last_preview = std::cell::Cell::new(None::<Instant>);
-                let show = |preview: OptPreview| {
-                    if last_preview
-                        .get()
-                        .is_some_and(|sent| sent.elapsed() < PREVIEW_MIN_INTERVAL)
-                    {
-                        return;
-                    }
-                    last_preview.set(Some(Instant::now()));
-                    let _ = progress_proxy.send_event(UserEvent::OptPreviewed(Box::new(
-                        OptPreviewed {
-                            generation,
-                            model: preview.model,
-                            level: preview.level,
-                        },
-                    )));
-                };
-                let result = {
-                    let _z = prof::zone!("Optimize Mesh");
-                    process_progressive(
-                        ProcessInput {
-                            model: &model,
-                            stack: &stack,
-                            render_vertex_size,
-                            hidden_nodes: &hidden,
-                            extras: extras.as_deref(),
-                        },
-                        &report,
-                        Some(OptPreviewRequest {
-                            sink: &show,
-                            level: preview_level,
-                        }),
-                        Some(&cancel),
-                    )
-                };
-                // Indexed here rather than on the main thread, for the same reason
-                // the source mesh's is built on the import worker.
-                let level_bvhs = match &result {
-                    Ok(processed) => {
-                        let _z = prof::zone!("Build Level BVHs");
-                        processed
-                            .lods
-                            .iter()
-                            .map(|lod| Arc::new(SceneBvh::build(&lod.model)))
-                            .collect()
-                    }
-                    Err(_) => Vec::new(),
-                };
-                // A send failure only means the event loop has exited.
-                let _ = proxy.send_event(UserEvent::OptProcessed(Box::new(OptProcessed {
-                    generation,
-                    result,
-                    level_bvhs,
-                })));
-            });
-        if let Err(error) = spawned {
-            // No worker: the run never started, so it is not in flight. The
-            // revision stays covered, as for a missing proxy above, so the
-            // failure is reported once rather than on every frame.
-            log::error!("could not start the optimization thread: {error}");
-            if let Some(opt) = self.opt.as_mut() {
-                opt.in_flight = None;
-                opt.started_at = None;
-                // Nothing ran, so a capture landing later owes no rerun either.
-                opt.ran_without_capture = false;
+        let failed = {
+            let run = run.clone();
+            move |reason| {
+                UserEvent::OptProcessed(Box::new(OptProcessed {
+                    run,
+                    result: Err(reason),
+                    level_bvhs: Vec::new(),
+                }))
             }
-            self.notifications.error(
-                review_localization::tr(keys::app_notifications::OPT_START_FAILED).into_owned(),
-            );
-        }
+        };
+        let process = move |post: Post<'_>| {
+            // Filtered on the line having *changed*, and deliberately not on a
+            // minimum interval the way the import's is. The import reports from
+            // inside the parse, many times per whole percent, so dropping one
+            // costs nothing - another is 512 KB away. A run reports at step and
+            // object boundaries, and the next one can be a whole field solve
+            // away: a timer that dropped the report saying which object we are
+            // on would leave the card reading `Preparing the mesh...` for the
+            // minutes that object took. The volume is bounded by the stack times
+            // the scene, which the loop can take all of. `RefCell`, not a lock -
+            // the sink is only ever called from this thread, from inside the run.
+            let last_line = std::cell::RefCell::new(String::new());
+            let report = |progress: OptProgress<'_>| {
+                let message = progress_message(progress);
+                if *last_line.borrow() == message {
+                    return;
+                }
+                last_line.replace(message.clone());
+                post(UserEvent::OptProgressed(OptProgressed {
+                    run: run.clone(),
+                    message,
+                    fraction: progress.fraction(),
+                }));
+            };
+            // Self-throttled: a preview costs an assemble of the whole level,
+            // and a scene of small objects can produce them faster than the
+            // event loop can draw them. Skipping one only delays what is shown,
+            // never what is produced.
+            let last_preview = std::cell::Cell::new(None::<Instant>);
+            let show = |preview: OptPreview| {
+                if last_preview
+                    .get()
+                    .is_some_and(|sent| sent.elapsed() < PREVIEW_MIN_INTERVAL)
+                {
+                    return;
+                }
+                last_preview.set(Some(Instant::now()));
+                post(UserEvent::OptPreviewed(Box::new(OptPreviewed {
+                    run: run.clone(),
+                    model: preview.model,
+                    level: preview.level,
+                })));
+            };
+            let result = {
+                let _z = prof::zone!("Optimize Mesh");
+                process_progressive(
+                    ProcessInput {
+                        model: &model,
+                        stack: &stack,
+                        render_vertex_size,
+                        hidden_nodes: &hidden,
+                        extras: extras.as_deref(),
+                    },
+                    &report,
+                    Some(OptPreviewRequest {
+                        sink: &show,
+                        level: preview_level,
+                    }),
+                    Some(&run),
+                )
+            };
+            // Indexed here rather than on the main thread, for the same reason
+            // the source mesh's is built on the import worker.
+            let level_bvhs = match &result {
+                Ok(processed) => {
+                    let _z = prof::zone!("Build Level BVHs");
+                    processed
+                        .lods
+                        .iter()
+                        .map(|lod| Arc::new(SceneBvh::build(&lod.model)))
+                        .collect()
+                }
+                Err(_) => Vec::new(),
+            };
+            UserEvent::OptProcessed(Box::new(OptProcessed {
+                run,
+                result: result.map_err(|error| review_labels::opt::explain_opt_error(&error)),
+                level_bvhs,
+            }))
+        };
+        self.spawn_job(Worker::Thread("mesh-optimize"), process, failed);
     }
 
     /// Apply a finished run on the main thread.
@@ -488,8 +459,7 @@ impl App {
         let Some(opt) = self.opt.as_mut() else {
             return;
         };
-        opt.in_flight = None;
-        opt.started_at = None;
+        let finished = opt.run.finish(&message.run);
         opt.last_progress = None;
         // Whatever this run was showing is superseded by what it produced, and
         // when it produced nothing — an error, or a cancel — by the last run
@@ -497,54 +467,28 @@ impl App {
         // preview's revision goes with it, so the renderer uploads the level
         // drawn in its place rather than keep the abandoned mesh on screen.
         opt.preview = None;
-        // An edit that arrived mid-run is already marked, and it is what decides
-        // whether the card comes down: a drag now *cancels* each run rather than
-        // queueing behind it, so ending the activity here would blink the card
-        // off and on for every frame of the drag. It stays up, and the run about
-        // to be spawned inherits it.
-        let owed = opt.dirty;
-        if !owed && let Some(activity) = opt.activity.take() {
-            self.notifications.end_activity(activity);
-        }
-
-        let Some(opt) = self.opt.as_mut() else {
-            return;
-        };
         // A result for a superseded stack is dropped: the newer run is already
         // queued and showing this one would flash a mesh the user has moved past.
-        let current = message.generation == opt.generation.load(Ordering::Relaxed);
-        if current {
+        if finished.current {
             match message.result {
                 Ok(result) => self.accept_opt_result(result, message.level_bvhs),
-                // A cancelled run is not a failed one - it stopped because the
-                // user moved on, which is the feature working. It cannot reach
-                // here with a current generation (cancelling *is* superseding),
-                // so this arm only guards against saying "optimization failed"
-                // if that ever stops being true.
-                Err(OptError::Cancelled) => log::debug!("mesh optimization cancelled"),
-                Err(error) => {
-                    log::error!("mesh optimization failed: {error}");
+                // A run that was told to stop is not one: it is not current.
+                Err(detail) => {
+                    log::error!("mesh optimization failed: {detail}");
                     self.notifications
-                        .error(keys::app_notifications::optimization_failed(
-                            review_labels::opt::explain_opt_error(&error),
-                        ));
+                        .error(keys::app_notifications::optimization_failed(detail));
                 }
             }
         }
 
         // Edits that arrived mid-run are honoured now, with the latest stack.
-        if owed {
+        if finished.owed {
             self.spawn_process();
         }
-        // The card was held up for a run that `spawn_process` then declined to
-        // start (an empty model, or no event-loop proxy). Nothing will end it,
-        // so end it here: every `begin_activity` has to be balanced exactly once.
-        let idle = self.opt.as_ref().is_some_and(|opt| opt.in_flight.is_none());
-        if idle
-            && let Some(opt) = self.opt.as_mut()
-            && let Some(activity) = opt.activity.take()
+        if let Some(opt) = self.opt.as_mut()
+            && let Some(activity) = opt.run.card_left_over()
         {
-            self.notifications.end_activity(activity);
+            self.end_job(activity);
         }
 
         if let Some(window) = self.window.as_ref() {
@@ -553,37 +497,22 @@ impl App {
     }
 
     /// The optimizing card's Cancel: stop the run in flight and run nothing
-    /// until the stack changes. Whether `activity` was that card.
+    /// until the stack changes.
     ///
-    /// Bumping the generation is the same cancel an edit makes, so the worker
-    /// stops at its next check and whatever it still posts is dropped as
-    /// superseded. What an edit does *next* is skipped: nothing is owed, the
-    /// revision stays covered (so `needs_run` does not start it again), and a
-    /// capture landing later is not a reason to either. The viewport goes back
-    /// to the last finished result at once, and the stats card already shows it.
-    pub(crate) fn cancel_opt_run(&mut self, activity: ActivityId) -> bool {
+    /// The worker stops at its next check, as it does for an edit. What an edit
+    /// does *next* is skipped: nothing is owed, the revision stays covered (so
+    /// `needs_run` does not start it again), and a capture landing later is not a
+    /// reason to either. The viewport goes back to the last finished result at
+    /// once, and the stats card already shows it.
+    pub(crate) fn opt_run_cancelled(&mut self) {
         let Some(opt) = self.opt.as_mut() else {
-            return false;
+            return;
         };
-        if opt.activity != Some(activity) {
-            return false;
-        }
-        opt.activity = None;
-        opt.generation.fetch_add(1, Ordering::Relaxed);
-        opt.dirty = false;
+        opt.run.abandon();
         opt.capture_owed = false;
         opt.ran_without_capture = false;
-        // Without this the card would be raised again next frame: the worker is
-        // still `in_flight` until it notices, and has been for long enough.
-        opt.started_at = None;
         opt.last_progress = None;
         opt.preview = None;
-        log::info!("mesh optimization cancelled");
-        self.notifications.info(
-            review_localization::tr(keys::app_notifications::OPTIMIZATION_CANCELLED).into_owned(),
-        );
-        self.request_redraw();
-        true
     }
 
     /// Rewrite the optimizing card's stage line from a worker's progress report.
@@ -592,14 +521,14 @@ impl App {
         let Some(opt) = self.opt.as_mut() else {
             return;
         };
-        if message.generation != opt.generation.load(Ordering::Relaxed) {
+        if message.run.is_cancelled() {
             return;
         }
         opt.last_progress = Some((message.message.clone(), message.fraction));
         // Only rewrites this run's own card, and only once it is up: below
         // `ACTIVITY_NOTICE_AFTER` there is none, and the line above is what the
         // card is raised with.
-        if let Some(activity) = opt.activity {
+        if let Some(activity) = opt.run.card() {
             self.notifications
                 .update_activity(activity, message.message, message.fraction);
         }
@@ -608,16 +537,10 @@ impl App {
 
     /// Show a mesh from part way through a run.
     ///
-    /// Touches none of the run's bookkeeping — not `in_flight`, not `dirty`,
-    /// not the activity card — so the respawn logic and the "still working"
-    /// notice carry on exactly as they would have. A preview from a superseded
-    /// run is dropped, as its result would be.
+    /// The run it is from goes on as if it had sent nothing. A preview from a
+    /// superseded run is dropped, as its result would be.
     pub(crate) fn handle_opt_previewed(&mut self, message: OptPreviewed) {
-        let current = self
-            .opt
-            .as_ref()
-            .is_some_and(|opt| message.generation == opt.generation.load(Ordering::Relaxed));
-        if !current {
+        if message.run.is_cancelled() {
             return;
         }
         // The renderer caches its mesh buffers by revision, so a fresh one is
@@ -640,8 +563,8 @@ impl App {
     fn accept_opt_result(&mut self, result: ProcessedResult, level_bvhs: Vec<Arc<SceneBvh>>) {
         // Only a run that lands is logged: during a slider drag every run but
         // the last is cancelled, and a line per cancellation would bury the one
-        // that describes what is on screen. Its generation is current, so the
-        // stack in the UI is the stack it ran.
+        // that describes what is on screen. It is the newest run, so the stack in
+        // the UI is the stack it ran.
         log::info!("{}", run_summary(&self.ui.opt.stack, &result));
         let warnings = result.warnings.clone();
         let levels: Vec<OptLevelView> = result
@@ -695,7 +618,6 @@ impl App {
             opt.level_revision = revision;
             opt.revision_level = level;
             opt.covers_revision = stack_revision;
-            // Its generation is current, so it is the newest run's result.
             opt.processed_without_capture = opt.ran_without_capture;
         }
 
@@ -793,11 +715,16 @@ fn uv_bounds(model: &ModelData, channel: usize) -> (glam::Vec2, glam::Vec2) {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+    use std::time::Duration;
 
     use review_model::ModelData;
-    use review_optimize::{ProcessedLod, ProcessedResult};
+    use review_optimize::{
+        MeshCounts, OpKind, OptProgress, OptStack, OptStage, ProcessedLod, ProcessedResult,
+        RemeshParams,
+    };
 
     use super::super::{OptPreviewMesh, OptSubsystem};
+    use super::{progress_message, run_summary};
 
     /// A finished result with `levels` levels; their meshes are empty, which is
     /// all the revision bookkeeping looks at.
@@ -824,6 +751,54 @@ mod tests {
             level: 0,
             revision,
         })
+    }
+
+    /// The card says what is being done and how far it is, never past the end. A
+    /// remesh reports an object when it is finished, everything else as it starts.
+    #[test]
+    fn the_card_says_how_far_the_run_is() {
+        let remesh = OpKind::Remesh(RemeshParams::default());
+        let name = review_labels::opt::op_kind_name(&remesh);
+        let said = progress_message;
+        assert_eq!(
+            said(OptProgress::stage(OptStage::Preparing)),
+            "Preparing the mesh..."
+        );
+        assert_eq!(said(OptProgress::operation(&remesh)), format!("{name}..."));
+        assert_eq!(
+            said(OptProgress::counted(OptStage::Assembling, 0, 3)),
+            "Rebuilding the mesh... 1 of 3"
+        );
+        assert_eq!(
+            said(OptProgress::operation_step(&remesh, 2, 3)),
+            format!("{name}... 3 of 3")
+        );
+        assert_eq!(
+            said(OptProgress::object(&remesh, "leaf_012", 13, 13)),
+            format!("{name}: leaf_012 (13 of 13)")
+        );
+    }
+
+    /// The log's line for a run is what a bug report has of it: what ran, on how
+    /// much, and what became of it.
+    #[test]
+    fn the_log_says_what_a_run_did() {
+        let mut stack = OptStack::default();
+        stack.push_op(OpKind::Weld(Default::default()));
+        stack.push_op(OpKind::FilterTriangles);
+        stack.ops[1].enabled = false;
+        let mut run = result(1);
+        run.elapsed = Duration::from_millis(12);
+        run.source = MeshCounts {
+            triangles: 200,
+            vertices: 0,
+        };
+        run.lods[0].model.stats.triangle_count = 50;
+        assert_eq!(
+            run_summary(&stack, &run),
+            "optimized in 12 ms [Weld Vertices]: source 200 tris / 0 verts; \
+             LOD0 50 tris (-75.0%) / 0 verts (n/a)"
+        );
     }
 
     /// A run that is cancelled or fails drops its preview, and the finished

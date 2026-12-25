@@ -19,11 +19,19 @@ ui-opt-move-down = Move down
     .description = Operations run from top to bottom, so this one will run later.
 ui-opt-remove-operation = Remove this operation
 ui-opt-one-lod-only = A stack can hold only one LOD operation
-ui-opt-save-preset = Save preset
+ui-opt-save-preset = Save preset...
     .description = Saves this list of operations, along with any per-object settings and
-        the export settings, to a small file you can share or reuse.
-ui-opt-load-preset = Load preset
+        the export settings, to a small file you can share or reuse. The review3d-cli
+        command can run it on any number of models.
+ui-opt-load-preset = Load preset...
     .description = Replaces this list with one loaded from a saved preset file.
+# The tooltips of Copy review3d-cli command (common-copy-command).
+ui-opt-command-ready = Copies a command that runs this list on this model without
+    opening 3D Review. Paste it into a terminal, or use it in a script.
+ui-opt-command-unsaved = Copies a command that runs this list on this model without
+    opening 3D Review. The command reads the list from a preset file, so you choose
+    where to save it first.
+ui-opt-command-not-yet = Open a model and add an operation first.
 
 ## The Inspector, retargeted
 
@@ -54,7 +62,7 @@ ui-opt-target-mode = Target
 ui-opt-triangles = Triangles
     .description = What share of the triangles to keep.
 ui-opt-quality-limits = Quality limits
-ui-opt-limit-volume = Limit volume change
+ui-opt-limit-volume = Limit volume
     .description = Stop simplifying any object before its volume changes by more than a
         set share of what it had in the model as it came. A level then keeps more
         triangles than its target, and its Target figure says the volume limit held it.
@@ -115,8 +123,9 @@ ui-opt-lod-level = LOD { $level }
 ## Weld and prune
 
 ui-opt-tolerance = Tolerance
-    .description = How close two points need to be before they are joined into one. Zero
-        joins only points that match exactly.
+    .description = How much the normals, UVs and colors being compared may differ between
+        two points in the same place for them to still be joined. Zero joins only points
+        that match exactly.
 ui-opt-compare-normals = Compare normals
 ui-opt-compare-uvs = Compare UVs
 ui-opt-compare-colors = Compare colors
@@ -164,7 +173,7 @@ ui-opt-remesh-sharp-edges = Keep sharp edges
         organic shapes it only breaks the flow up.
 ui-opt-remesh-crease-angle = Sharp above
     .description = How sharp a fold has to be, in degrees, before it counts as a crease.
-ui-opt-remesh-align-boundaries = Follow open borders
+ui-opt-remesh-align-boundaries = Follow borders
     .description = Hold the new edges against any open border, so it comes back as one
         clean edge loop rather than a ragged fringe.
 ui-opt-remesh-smoothing = Smoothing
@@ -177,58 +186,19 @@ ui-opt-remesh-adaptive = Vary face size
         same error everywhere; 1 gives every face the same turn, which is stronger and is
         what a hand retopology looks like.
 
-## Shrinkwrap
+## Normals
 
 ui-opt-normal-source = Normals
     .description = Where the new surface's shading comes from. From the original reads it
         off the model it was built from, which keeps the artist's smooth and hard edges.
         Worked out fresh builds it from the new surface itself, which avoids odd shading
-        where overlapping parts were fused, at the cost of the original's smoothing.
+        where the original's is broken, at the cost of the original's smoothing.
 ui-opt-normal-crease-angle = Crease angle
     .description = Where two faces meet at a sharper angle than this, in degrees, the edge
         stays hard; gentler edges are smoothed. 180 smooths everything.
 ui-opt-normal-smoothing = Smoothing
     .description = Relaxes the result over neighbouring faces. Zero leaves it as worked out;
-        a little hides the small steps on a surface built from a grid.
-ui-opt-shrinkwrap-method = Method
-    .description = How the skin is made. Distance field measures how far every point is
-        from the surface and which side it is on; it seals holes and ignores parts turned
-        inside out, but loses anything thinner than one grid step. Voxel keeps thin sheets
-        such as leaves, cloth and wings at any detail, snaps to sharp features and is much
-        faster, but a hole wider than a grid step lets the outside in.
-ui-opt-shrinkwrap-voxel-resolution = Detail
-    .description = How many grid steps across the object's longest side, from 4 to 256.
-        Higher keeps more of the shape; the triangle target below decides how many
-        triangles are kept.
-ui-opt-shrinkwrap-fit-surface = Fit to surface
-    .description = Moves the new points onto the original's surface, so edges and corners
-        stay crisp. Untick for a more regular grid of triangles.
-ui-opt-shrinkwrap-two-sided = Two-sided skin
-    .description = Wraps every surface in a thin skin of its own instead of filling the
-        object solid. Keeps inner surfaces, but doubles the triangles and can make the
-        skin pass through itself.
-ui-opt-shrinkwrap-target = Triangles
-    .description = How far to simplify the new skin before the materials, texture layout
-        and colors are copied back. Simplifying first works much better than a Reduce
-        below, which the copied texture seams would hold back.
-ui-opt-shrinkwrap-target-ratio = Share
-    .description = Triangles to keep, as a share of the object's own before the wrap. 1.0
-        keeps as many as it had.
-ui-opt-shrinkwrap-target-triangles = Count
-    .description = Triangles to keep, for each object.
-ui-opt-shrinkwrap-even-triangles = Even triangles
-    .description = Simplifies toward evenly sized, well-shaped triangles, at a small cost
-        to how closely the shape is kept.
-ui-opt-shrinkwrap-resolution = Detail
-    .description = How many grid steps across the object's longest side. Higher keeps more
-        of the shape and takes longer; lower rounds it off and bridges wider gaps.
-ui-opt-shrinkwrap-offset = Offset
-    .description = How far to push the skin out from the object, in meters. A small push
-        closes gaps a tight wrap leaves open; a negative one pulls the skin inside, for a
-        collision shape.
-ui-opt-shrinkwrap-largest-shell = Keep largest piece only
-    .description = Throw away every closed piece but the biggest. Wrapping a messy object
-        leaves small blobs around stray specks of geometry, and none of them is wanted.
+        a little hides the noise in a scanned surface.
 
 ## Export
 
@@ -253,14 +223,12 @@ ui-opt-wear-angle-full = Full angle
 ui-opt-wear-angle-full-description = An edge whose faces turn this much or more, in degrees, wears fully.
 ui-opt-wear-falloff = Falloff
 ui-opt-wear-falloff-description = The bend of the ramp between the two angles: 1 is straight, more keeps the wear to the sharpest edges, less brings it on early.
-ui-opt-wear-concave = Concave edges too
+ui-opt-wear-concave = Concave edges
 ui-opt-wear-concave-description = Count edges that turn inward as well as those that stick out. Crevices are usually what AO darkens instead.
-ui-opt-unwrap-uv-map = UV index to write
-ui-opt-unwrap-uv-map-description = The UV map the unwrap writes: one of the model's own, replaced, or a new one added after its last.
-ui-opt-unwrap-uv-set = { $index }: { $name }
-ui-opt-unwrap-new-uv-set = { $index }: new set
-ui-opt-unwrap-existing = Use existing UVs from
-ui-opt-unwrap-existing-description = Which of the model's own UV maps to learn from, where they mean something: their seams can guide the new ones or cut outright, and tiled islands can be turned to lie as they did. None for a model whose UVs are missing or no use.
+ui-opt-unwrap-target-set = UV set to write
+ui-opt-unwrap-target-set-description = The UV set the unwrap writes: one of the model's own, replaced, or a new one added after its last.
+ui-opt-unwrap-existing = Existing UVs
+ui-opt-unwrap-existing-description = Which of the model's own UV sets to learn from, where they mean something: their seams can guide the new ones or cut outright, and tiled islands can be turned to lie as they did. None for a model whose UVs are missing or no use.
 ui-opt-unwrap-existing-none = None
 ui-opt-unwrap-section-seams = Seams
 ui-opt-unwrap-section-unfold = Unfold
@@ -287,13 +255,13 @@ ui-opt-unwrap-rotate = Rotate islands
 ui-opt-unwrap-rotate-description = Let the packing turn islands, a quarter turn at a time and each along its longest side, to fit them tighter.
 ui-opt-unwrap-density = Texel density
 ui-opt-unwrap-density-description = UV units per metre: at 1, a texture tiles once per metre of surface.
-ui-opt-unwrap-align = Match existing orientation
+ui-opt-unwrap-align = Match orientation
 ui-opt-unwrap-align-description = Turn each island, or mirror it, to lie as the existing UVs did, centred where they were. Off, the islands are packed apart.
-ui-opt-unwrap-keep-better = Keep existing where better
+ui-opt-unwrap-keep-better = Keep where better
 ui-opt-unwrap-keep-better-description = Per island, keep the existing UVs, scaled to the density, wherever they stretch less than the fresh unwrap.
 ui-opt-export-tangents = Tangents
 ui-opt-export-tangents-description = What the glb carries as tangents: the source's own, where it had them; MikkTSpace tangents worked out from the written mesh and its first UV set, which is what a glTF reader would compute and what a normal map baked in MikkTSpace expects; or none.
-ui-opt-export-keep-custom = Keep custom attributes
+ui-opt-export-keep-custom = Custom attributes
 ui-opt-export-keep-custom-description = Write the source's custom vertex attributes (glTF names starting with _), such as a CAD face id, each in its own type. Turn it off for the files a game loads, which have no use for them.
 ui-opt-packaging-single-explained = One file, with each mesh repeated as MeshName_LOD0 ... _LOD{ $last }
 ui-opt-packaging-single-one-level = One file, with each mesh under its source name
@@ -328,10 +296,6 @@ ui-opt-prune-explained = A fraction of the model's overall size. Loose pieces sm
 ui-opt-overdraw-explained = How much vertex-cache benefit may be traded away to reduce
     overdraw. 1.05 allows a 5% loss; 1.0 allows none.
 ui-opt-remesh-explained = The surface is rebuilt from scratch, so the materials, texture
-    layout and colors are read back off the original and copied across. Anything tied to
-    the old points is not: bones, shape keys and per-point creases. Objects that bend are
-    skipped and left as they are.
-ui-opt-shrinkwrap-explained = The new skin is a fresh surface, so the materials, texture
     layout and colors are read back off the original and copied across. Anything tied to
     the old points is not: bones, shape keys and per-point creases. Objects that bend are
     skipped and left as they are.

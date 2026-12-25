@@ -14,7 +14,9 @@
 //! trait spread across four crates.
 
 use review_localization::{Key, tr};
-use review_optimize::{ExportNote, OpKind, OptError, OptWarning, RebindReport, StackRepairs};
+use review_optimize::{
+    ExportNote, Lost, OpKind, OptError, OptWarning, RebindReport, StackRepairs, UnknownSetting,
+};
 
 use crate::keys::labels_opt as k;
 
@@ -27,7 +29,6 @@ pub fn op_kind(kind: &OpKind) -> Key {
         OpKind::PruneComponents { .. } => k::OP_PRUNE_COMPONENTS,
         OpKind::Reduce(_) => k::OP_REDUCE,
         OpKind::Remesh(_) => k::OP_REMESH,
-        OpKind::Shrinkwrap(_) => k::OP_SHRINKWRAP,
         OpKind::ConvexHull(_) => k::OP_CONVEX_HULL,
         OpKind::RecalculateNormals(_) => k::OP_RECALCULATE_NORMALS,
         OpKind::SimplifyLod(_) => k::OP_SIMPLIFY_LOD,
@@ -55,7 +56,6 @@ pub fn op_description(kind: &OpKind) -> Key {
         OpKind::PruneComponents { .. } => k::OP_PRUNE_COMPONENTS_DESCRIPTION,
         OpKind::Reduce(_) => k::OP_REDUCE_DESCRIPTION,
         OpKind::Remesh(_) => k::OP_REMESH_DESCRIPTION,
-        OpKind::Shrinkwrap(_) => k::OP_SHRINKWRAP_DESCRIPTION,
         OpKind::ConvexHull(_) => k::OP_CONVEX_HULL_DESCRIPTION,
         OpKind::RecalculateNormals(_) => k::OP_RECALCULATE_NORMALS_DESCRIPTION,
         OpKind::SimplifyLod(_) => k::OP_SIMPLIFY_LOD_DESCRIPTION,
@@ -71,10 +71,12 @@ pub fn op_description(kind: &OpKind) -> Key {
 /// What to show the user for an optimizer error.
 pub fn explain_opt_error(error: &OptError) -> String {
     match error {
-        OptError::Unavailable => tr(k::OPT_UNAVAILABLE).into_owned(),
-        OptError::PresetVersion { found, supported } => {
-            k::preset_newer(f64::from(*found), f64::from(*supported))
+        OptError::PresetVersion { found, supported } => k::PresetNewer {
+            found: f64::from(*found),
+            supported: f64::from(*supported),
         }
+        .text(),
+        OptError::GlbTooLarge { .. } => tr(k::GLB_TOO_LARGE).into_owned(),
         // `ExportIncomplete` is deliberately absent: the viewer gives it a report
         // of its own that names every file the run did replace, and a one-line
         // summary here would say less.
@@ -95,14 +97,14 @@ pub fn explain_opt_warning(warning: &OptWarning) -> String {
         OptWarning::DeformDropped { detail } => k::warning_deform_dropped(detail.clone()),
         OptWarning::MeasureFailed { detail } => k::warning_measure_failed(detail.clone()),
         OptWarning::IndexFailed { detail } => k::warning_index_failed(detail.clone()),
-        OptWarning::OperationFailed { operation, detail } => {
-            k::warning_operation_failed(op_kind_name(operation), detail.clone())
+        OptWarning::OperationFailed { operation, detail } => k::WarningOperationFailed {
+            operation: op_kind_name(operation),
+            detail: detail.clone(),
         }
+        .text(),
         OptWarning::BakeBeforeSimplify => tr(k::WARNING_BAKE_BEFORE_SIMPLIFY).into_owned(),
+        OptWarning::WearBeforeSimplify => tr(k::WARNING_WEAR_BEFORE_SIMPLIFY).into_owned(),
         OptWarning::QuadsLostToSimplify => tr(k::WARNING_QUADS_LOST).into_owned(),
-        OptWarning::ShrinkwrapBelowShapeChange => {
-            tr(k::WARNING_SHRINKWRAP_BELOW_SHAPE_CHANGE).into_owned()
-        }
         OptWarning::LodEmpty { level } => k::warning_lod_empty(count(*level)),
         OptWarning::AuthoredLodsReplaced { objects } => {
             k::warning_authored_lods_replaced(count(*objects))
@@ -112,75 +114,72 @@ pub fn explain_opt_warning(warning: &OptWarning) -> String {
         OptWarning::NormalsKeptForBlendShapes { object } => {
             k::warning_normals_kept_for_blend_shapes(object.clone())
         }
-        OptWarning::NormalsFailed { object, detail } => {
-            k::warning_normals_failed(object.clone(), detail.clone())
+        OptWarning::NormalsFailed { object, detail } => k::WarningNormalsFailed {
+            object: object.clone(),
+            detail: detail.clone(),
         }
-        OptWarning::UnwrapFailed { object, detail } => {
-            k::warning_unwrap_failed(detail.clone(), object.clone())
+        .text(),
+        OptWarning::UnwrapFailed { object, detail } => k::WarningUnwrapFailed {
+            object: object.clone(),
+            detail: detail.clone(),
         }
+        .text(),
         OptWarning::UnwrapSeamAttributeMissing { object, attribute } => {
-            k::warning_unwrap_seam_attribute_missing(attribute.clone(), object.clone())
-        }
-        OptWarning::ShrinkwrapKeptDeforming { object } => {
-            k::warning_shrinkwrap_kept_deforming(object.clone())
-        }
-        OptWarning::ShrinkwrapTooFewTriangles { object, triangles } => {
-            k::warning_shrinkwrap_too_few_triangles(object.clone(), count(*triangles))
-        }
-        OptWarning::ShrinkwrapEmptyField { object, resolution } => {
-            k::warning_shrinkwrap_empty_field(object.clone(), f64::from(*resolution))
-        }
-        OptWarning::ShrinkwrapEmptyVoxels { object, resolution } => {
-            k::warning_shrinkwrap_empty_voxels(object.clone(), f64::from(*resolution))
+            k::WarningUnwrapSeamAttributeMissing {
+                object: object.clone(),
+                attribute: attribute.clone(),
+            }
+            .text()
         }
         OptWarning::HullKeptDeforming { object } => k::warning_hull_kept_deforming(object.clone()),
         OptWarning::HullFlat { object } => k::warning_hull_flat(object.clone()),
-        OptWarning::HullFailed { object, detail } => {
-            k::warning_hull_failed(detail.clone(), object.clone())
+        OptWarning::HullFailed { object, detail } => k::WarningHullFailed {
+            object: object.clone(),
+            detail: detail.clone(),
         }
+        .text(),
         OptWarning::HullBadPattern => tr(k::WARNING_HULL_BAD_PATTERN).into_owned(),
-        OptWarning::ShrinkwrapVoxelFailed { object, detail } => {
-            k::warning_shrinkwrap_voxel_failed(object.clone(), detail.clone())
-        }
-        OptWarning::ShrinkwrapFailed { object, detail } => {
-            k::warning_shrinkwrap_failed(object.clone(), detail.clone())
-        }
-        OptWarning::ShrinkwrapResolutionLowered {
-            object,
-            requested,
-            resolution,
-        } => k::warning_shrinkwrap_resolution_lowered(
-            object.clone(),
-            f64::from(*requested),
-            f64::from(*resolution),
-        ),
         OptWarning::RemeshKeptDeforming { object } => {
             k::warning_remesh_kept_deforming(object.clone())
         }
         OptWarning::RemeshTooFewTriangles { object, triangles } => {
-            k::warning_remesh_too_few_triangles(object.clone(), count(*triangles))
+            k::WarningRemeshTooFewTriangles {
+                object: object.clone(),
+                triangles: count(*triangles),
+            }
+            .text()
         }
-        OptWarning::RemeshFailed { object, detail } => {
-            k::warning_remesh_failed(object.clone(), detail.clone())
+        OptWarning::RemeshFailed { object, detail } => k::WarningRemeshFailed {
+            object: object.clone(),
+            detail: detail.clone(),
         }
+        .text(),
         OptWarning::RemeshBudgetAboveInput {
             object,
             triangles,
             asked,
-        } => k::warning_remesh_budget_above_input(
-            object.clone(),
-            count(*triangles),
-            f64::from(*asked),
-        ),
-        OptWarning::RemeshEmpty { object } => k::warning_remesh_empty(object.clone()),
-        OptWarning::RemeshStubborn { object, parts } => {
-            k::warning_remesh_stubborn(object.clone(), count(*parts))
+        } => k::WarningRemeshBudgetAboveInput {
+            object: object.clone(),
+            triangles: count(*triangles),
+            asked: f64::from(*asked),
         }
+        .text(),
+        OptWarning::RemeshEmpty { object } => k::warning_remesh_empty(object.clone()),
+        OptWarning::RemeshStubborn { object, parts } => k::WarningRemeshStubborn {
+            parts: count(*parts),
+            object: object.clone(),
+        }
+        .text(),
         OptWarning::RemeshFewQuads {
             object,
             quads,
             faces,
-        } => k::warning_remesh_few_quads(object.clone(), count(*quads), count(*faces)),
+        } => k::WarningRemeshFewQuads {
+            quads: count(*quads),
+            object: object.clone(),
+            faces: count(*faces),
+        }
+        .text(),
     }
 }
 
@@ -190,13 +189,28 @@ pub fn explain_export_note(note: &ExportNote) -> String {
     let count = |value: usize| value as f64;
     match note {
         ExportNote::CaptureNotLoaded => tr(k::NOTE_CAPTURE_NOT_LOADED).into_owned(),
-        ExportNote::GltfIntoFbx => tr(k::NOTE_GLTF_INTO_FBX).into_owned(),
-        ExportNote::FbxIntoGlb => tr(k::NOTE_FBX_INTO_GLB).into_owned(),
+        ExportNote::GltfIntoFbx { lost } => k::note_gltf_into_fbx(lost_list(lost)),
+        ExportNote::CustomAttributesLeftOut { names } => k::NoteCustomAttributesLeftOut {
+            count: count(names.len()),
+            names: names.join(", "),
+        }
+        .text(),
+        ExportNote::FbxIntoGlb { lost } => k::note_fbx_into_glb(lost_list(lost)),
+        ExportNote::NotWritten { lost } => k::note_not_written(lost_list(lost)),
+        ExportNote::ExtensionsLeftOut { names } => k::NoteExtensionsLeftOut {
+            count: count(names.len()),
+            names: names.join(", "),
+        }
+        .text(),
+        ExportNote::PlainNodes { lost } => k::note_plain_nodes(lost_list(lost)),
+        ExportNote::GlbTriangles => tr(k::NOTE_GLB_TRIANGLES).into_owned(),
         ExportNote::GlbNoDeform => tr(k::NOTE_GLB_NO_DEFORM).into_owned(),
         ExportNote::GlbExtraColorSets => tr(k::NOTE_GLB_EXTRA_COLOR_SETS).into_owned(),
         ExportNote::GlbAxesMirrored => tr(k::NOTE_GLB_AXES_MIRRORED).into_owned(),
         ExportNote::DeformNotWrittenFlat => tr(k::NOTE_DEFORM_NOT_WRITTEN_FLAT).into_owned(),
         ExportNote::AnimationNotWrittenFlat => tr(k::NOTE_ANIMATION_NOT_WRITTEN_FLAT).into_owned(),
+        ExportNote::FlatNodesLeftOut { count: nodes } => k::note_flat_nodes_left_out(count(*nodes)),
+        ExportNote::HiddenPartsShown { count: parts } => k::note_hidden_parts_shown(count(*parts)),
         ExportNote::OrphanedAnimationLayers { count: layers } => {
             k::note_orphaned_animation_layers(count(*layers))
         }
@@ -212,15 +226,49 @@ pub fn explain_export_note(note: &ExportNote) -> String {
         ExportNote::UnplacedClusters {
             mesh,
             count: clusters,
-        } => k::note_unplaced_clusters(mesh.clone(), count(*clusters)),
+        } => k::NoteUnplacedClusters {
+            count: count(*clusters),
+            mesh: mesh.clone(),
+        }
+        .text(),
         ExportNote::NestedLayeredTextures { count: textures } => {
             k::note_nested_layered_textures(count(*textures))
         }
         ExportNote::ParentChainLooped => tr(k::NOTE_PARENT_CHAIN_LOOPED).into_owned(),
-        ExportNote::NonInvertibleTransform { node } => {
-            k::note_non_invertible_transform(node.clone())
+        ExportNote::Squashed { node, count: parts } => k::NoteSquashed {
+            count: count(*parts),
+            node: node.clone(),
         }
+        .text(),
     }
+}
+
+/// The things an export left behind, as a list in a sentence.
+fn lost_list(lost: &[Lost]) -> String {
+    let phrase = |lost: &Lost| {
+        tr(match lost {
+            Lost::Textures => k::LOST_TEXTURES,
+            Lost::MaterialSettings => k::LOST_MATERIAL_SETTINGS,
+            Lost::CustomProperties => k::LOST_CUSTOM_PROPERTIES,
+            Lost::FileInfo => k::LOST_FILE_INFO,
+            Lost::Pivots => k::LOST_PIVOTS,
+            Lost::Smoothing => k::LOST_SMOOTHING,
+            Lost::Creases => k::LOST_CREASES,
+            Lost::Holes => k::LOST_HOLES,
+            Lost::PolygonGroups => k::LOST_POLYGON_GROUPS,
+            Lost::HiddenEdges => k::LOST_HIDDEN_EDGES,
+            Lost::UvSetNames => k::LOST_UV_SET_NAMES,
+            Lost::DisplayLayers => k::LOST_DISPLAY_LAYERS,
+            Lost::SelectionSets => k::LOST_SELECTION_SETS,
+            Lost::SmoothPreview => k::LOST_SMOOTH_PREVIEW,
+            Lost::LoosePoints => k::LOST_LOOSE_POINTS,
+            Lost::Lights => k::LOST_LIGHTS,
+            Lost::Cameras => k::LOST_CAMERAS,
+            Lost::LodGroups => k::LOST_LOD_GROUPS,
+            Lost::SpecialObjects => k::LOST_SPECIAL_OBJECTS,
+        })
+    };
+    lost.iter().map(phrase).collect::<Vec<_>>().join(", ")
 }
 
 /// What to tell the user about a loaded preset's per-object overrides, one line
@@ -245,8 +293,8 @@ pub fn rebind_notes(report: RebindReport) -> Vec<String> {
     notes
 }
 
-/// What loading a preset had to repair, one line per kind of repair, shown the
-/// way [`rebind_notes`] is. Empty for any preset the viewer saved itself.
+/// What loading a preset left out, one line per kind of thing, shown the way
+/// [`rebind_notes`] is. Empty for any preset this version saved itself.
 pub fn repair_notes(repairs: StackRepairs) -> Vec<String> {
     let mut notes = Vec::new();
     if repairs.lods_removed > 0 {
@@ -257,7 +305,42 @@ pub fn repair_notes(repairs: StackRepairs) -> Vec<String> {
             repairs.overrides_dropped as f64,
         ));
     }
+    if !repairs.unknown_operations.is_empty() {
+        notes.push(
+            k::PresetUnknownOperations {
+                count: repairs.unknown_operations.len() as f64,
+                operations: repairs.unknown_operations.join(", "),
+            }
+            .text(),
+        );
+    }
+    if !repairs.unknown_settings.is_empty() {
+        let settings: Vec<String> = repairs
+            .unknown_settings
+            .iter()
+            .map(unknown_setting)
+            .collect();
+        notes.push(
+            k::PresetUnknownSettings {
+                count: settings.len() as f64,
+                settings: settings.join(", "),
+            }
+            .text(),
+        );
+    }
     notes
+}
+
+/// A setting as the preset spells it, and whose it is.
+fn unknown_setting(setting: &UnknownSetting) -> String {
+    match &setting.op {
+        Some(op) => k::PresetUnknownSetting {
+            setting: setting.name.clone(),
+            operation: tr(op_kind(op)).into_owned(),
+        }
+        .text(),
+        None => setting.name.clone(),
+    }
 }
 
 #[cfg(test)]
@@ -272,8 +355,22 @@ mod tests {
         let notes = repair_notes(StackRepairs {
             lods_removed: 1,
             overrides_dropped: 3,
+            unknown_operations: vec!["Shrinkwrap".to_owned()],
+            unknown_settings: vec![
+                UnknownSetting {
+                    op: Some(OpKind::VertexCache),
+                    name: "ratoi".to_owned(),
+                },
+                UnknownSetting {
+                    op: None,
+                    name: "author".to_owned(),
+                },
+            ],
         });
-        assert_eq!(notes.len(), 2);
+        assert_eq!(notes.len(), 4);
+        assert!(notes[2].contains("Shrinkwrap"), "by name: {}", notes[2]);
+        let settings = format!("ratoi ({}), author", tr(op_kind(&OpKind::VertexCache)));
+        assert!(notes[3].contains(&settings), "each by name: {}", notes[3]);
         assert!(notes.iter().all(|note| !note.is_empty()));
         assert!(
             notes[1].contains('3'),
@@ -298,17 +395,49 @@ mod tests {
     /// `Display`, and everything else must.
     #[test]
     fn only_the_actionable_variants_are_rewritten() {
-        let unavailable = explain_opt_error(&OptError::Unavailable);
-        assert_ne!(unavailable, OptError::Unavailable.to_string());
-
         let versioned = OptError::PresetVersion {
             found: 4,
             supported: 3,
         };
         assert_ne!(explain_opt_error(&versioned), versioned.to_string());
 
+        let too_large = OptError::GlbTooLarge { bytes: 1 << 33 };
+        assert_ne!(explain_opt_error(&too_large), too_large.to_string());
+
         let diagnostic = OptError::IndexCount(7);
         assert_eq!(explain_opt_error(&diagnostic), diagnostic.to_string());
+    }
+
+    /// Each value lands where the sentence means it: the object in the quotes,
+    /// the figure it has before the one that was asked for.
+    #[test]
+    fn a_warnings_values_are_in_their_places() {
+        let budget = explain_opt_warning(&OptWarning::RemeshBudgetAboveInput {
+            object: "Barrel".to_owned(),
+            triangles: 968,
+            asked: 5000,
+        });
+        assert!(
+            budget.contains("'Barrel' already has fewer faces (968) than the 5000 asked for"),
+            "{budget}"
+        );
+        let quads = explain_opt_warning(&OptWarning::RemeshFewQuads {
+            object: "Barrel".to_owned(),
+            quads: 40,
+            faces: 100,
+        });
+        assert!(
+            quads.contains("only 40 of 'Barrel' came back as quads (100 faces)"),
+            "{quads}"
+        );
+        let failed = explain_opt_warning(&OptWarning::RemeshFailed {
+            object: "Barrel".to_owned(),
+            detail: "it broke".to_owned(),
+        });
+        assert!(
+            failed.contains("'Barrel' was left as it is - it broke"),
+            "{failed}"
+        );
     }
 
     /// The catalog's words, not the library's, and every value handed over
@@ -327,7 +456,7 @@ mod tests {
 
         // A catalogued message is typeable ASCII even where the diagnostic uses
         // a dash the keyboard does not have.
-        let reordered = OptWarning::ShrinkwrapBelowShapeChange;
+        let reordered = OptWarning::BakeBeforeSimplify;
         assert!(reordered.to_string().contains('\u{2014}'));
         assert!(explain_opt_warning(&reordered).is_ascii());
     }

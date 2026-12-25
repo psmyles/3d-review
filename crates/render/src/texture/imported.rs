@@ -103,7 +103,7 @@ pub struct TextureUse {
     pub map: MaterialMap,
     /// The material's emission strength, which an emission map is multiplied
     /// by in place of the color it replaces.
-    emission_factor: f32,
+    pub(crate) emission_factor: f32,
 }
 
 /// How one [`TextureUse`] binds, once its image is decoded.

@@ -64,14 +64,8 @@ fn load(name: &str) -> Option<ModelData> {
     }
     match review_import::load_model(&path) {
         Ok(model) => Some(model),
-        // A checkout without the vendored ufbx sources can't import *anything*;
-        // that is the same "this checkout can't run these" situation as a missing
-        // fixture. Any other error means the file is there and did not load,
-        // which the suite must report rather than skip past.
-        Err(review_import::ImportError::UfbxUnavailable) => {
-            skipping(format!("{name}: FBX import is unavailable in this build"));
-            None
-        }
+        // The file is there and did not load, which the suite must report rather
+        // than skip past.
         Err(error) => panic!("{name} is present but failed to load: {error}"),
     }
 }

@@ -47,7 +47,7 @@ private let previewLoaded: ReviewQlLoaded = { context in
 
 final class PreviewView: NSView {
     private var handle: OpaquePointer?
-    private let status = NSTextField(labelWithString: "")
+    private let status = NSTextField(wrappingLabelWithString: "")
     private var settleTimer: Timer?
 
     /// The status line's colour on the black backdrop: the Explorer pane's
@@ -62,6 +62,7 @@ final class PreviewView: NSView {
         layerContentsRedrawPolicy = .never
         status.textColor = Self.statusColor
         status.alignment = .center
+        status.isSelectable = false
         status.translatesAutoresizingMaskIntoConstraints = false
         addSubview(status)
         NSLayoutConstraint.activate([

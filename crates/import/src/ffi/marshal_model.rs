@@ -15,13 +15,13 @@ use std::path::Path;
 
 use glam::{DMat4, Mat4, Quat, Vec2, Vec3, Vec4};
 use review_model::{
-    AnimContext, AnimationClip, BoneInfo, CoordinateAxes, Key, LocalTransform,
-    MaterialImportDefaults, ModelData, ModelStats, MorphChannel, MorphData, MorphKeyframe,
-    MorphShape, MorphTrack, NodeKind, NodeTrack, SceneNode, SkinCluster, SkinData,
-    SkinDeformerInfo, SkinningMethod, TopologyFace, TriangleData, Vertex, anim,
+    AnimationClip, BoneInfo, CoordinateAxes, Key, LocalTransform, MaterialImportDefaults,
+    ModelData, ModelStats, MorphChannel, MorphData, MorphKeyframe, MorphShape, MorphTrack,
+    NodeKind, NodeTrack, SceneNode, SkinCluster, SkinData, SkinDeformerInfo, SkinningMethod,
+    TopologyFace, TriangleData, Vertex,
 };
 
-use crate::ImportError;
+use crate::{ImportError, ImportWarning};
 
 use super::raw::BridgeScene;
 #[cfg(test)]
@@ -394,13 +394,13 @@ pub(super) fn marshal_materials(
         .collect())
 }
 
-/// The model the bridge's scene describes, and a sentence for each piece of it
-/// the funnel had to leave out to load it at all (see [`crate::repair`]).
+/// The model the bridge's scene describes, and a warning for each piece of it the
+/// funnel had to leave out to load it at all (see [`crate::repair`]).
 pub(super) fn model_from_bridge_scene(
     path: &Path,
     scene: &BridgeScene,
     progress: crate::ProgressSink<'_>,
-) -> Result<(ModelData, Vec<String>), ImportError> {
+) -> Result<(ModelData, Vec<ImportWarning>), ImportError> {
     progress(crate::ImportProgress::stage(crate::ImportStage::Building));
     let MarshaledGeometry {
         vertices,
@@ -474,83 +474,11 @@ pub(super) fn model_from_bridge_scene(
         gltf: None,
     };
 
-    // Every index must address a real vertex. The bridge derives each one by
-    // subtracting a face's first index from a triangulation result, an
-    // unsigned subtraction that would wrap into a huge index rather than
-    // fail if either ever drifted — so it is checked here, at the funnel,
-    // before the renderer or the optimizer reads the buffer.
-    if let Some(&index) = model
-        .indices
-        .iter()
-        .find(|&&index| index as usize >= model.vertices.len())
-    {
-        return Err(ImportError::LoadFailed(format!(
-            "FBX bridge returned index {index} for a mesh of {} vertices",
-            model.vertices.len()
-        )));
-    }
-
-    // Lockstep + range guard at the one import funnel (invariant 7), *before*
-    // anything consumes the per-triangle arrays: each array must be empty or
-    // exactly `triangle_count` long, and every entry must index a real
-    // face / material / node. Catches a bridge marshaling drift here, once,
-    // rather than in every renderer-side reader.
-    model
-        .triangles
-        .validate(
-            model.stats.triangle_count,
-            model.faces.len(),
-            model.materials.len(),
-            model.nodes.len(),
-        )
-        .map_err(ImportError::LoadFailed)?;
-
-    // A value the *file* got wrong — an animation key, a blend-shape offset or
-    // weight, a stack range or a bind matrix that is not a number — costs that
-    // piece, not the model: it is taken out here, on its own, and said so. The
-    // bridge copies them as authored, and the guard below would otherwise
-    // refuse the whole file for one of them.
-    let warnings = crate::repair::repair_deform(&mut model);
-
-    // Same funnel guard for everything the deform path reads: the corner map
-    // must cover exactly the render mesh, the skin / morph CSR rows must be
-    // monotonic and terminate at their entry counts, every influence must
-    // name a real node with a finite non-negative weight (and a cluster
-    // binding that same bone), and every clip must animate real nodes /
-    // channels with ordered finite keys. A drifted bridge fill is caught
-    // here, once — the repair above touches values, never this structure.
-    model.validate_deform().map_err(ImportError::LoadFailed)?;
-
-    // Bounds describe what is on screen. A skinned or morphed model rests in
-    // the file's default pose, which the GPU skins into — so its bounds are
-    // measured through the same deformation, not from the bind-pose buffer.
-    // (Each clip's own motion envelope is *not* measured here: nothing is on
-    // screen that needs it until a clip is selected, and on a large scene it
-    // costs more than everything above it — see `measure_clip_bounds`.)
-    if model.needs_deform() {
-        let _z = crate::prof::zone!("Rest Bounds");
-        let ctx = AnimContext::new(&model);
-        model.bounds = anim::rest_bounds(&model, &ctx);
-    } else {
-        model.recompute_bounds();
-    }
-    // The FBX may carry UVs but no tangent layer (common for Maya exports); the
-    // bridge then leaves a zero tangent per vertex. Synthesize a real tangent
-    // basis from the UVs + normals so normal maps shade correctly — done once
-    // here at the single import funnel (invariant 7). Per vertex, not per file:
-    // a scene whose meshes disagree about carrying a tangent layer keeps every
-    // authored tangent and fills in only the meshes that had none.
-    if model.has_degenerate_tangents() {
-        model.generate_missing_tangents();
-    }
-    // The renderer groups triangles into one draw per distinct material slot;
-    // report that count so Draws is the real draw-call count.
-    model.stats.draw_count = model.material_draw_count();
-    // `stats.gpu_vertex_count` stays 0 — "not measured yet". It is an
-    // O(corners) hash walk over the whole mesh, by far the longest item in a
-    // large import, and it is a *displayed number*, not something the viewport
-    // draws with; the caller measures it once the model is up.
-
+    // Every index is derived in the bridge by subtracting a face's first index
+    // from a triangulation result, an unsigned subtraction that would wrap into a
+    // huge index rather than fail if either ever drifted; the guard in here is
+    // where that, and any other marshaling drift, stops.
+    let warnings = crate::funnel::finish(&mut model)?;
     Ok((model, warnings))
 }
 

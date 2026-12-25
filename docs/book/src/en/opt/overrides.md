@@ -24,5 +24,7 @@ workspace is open, the Inspector shows that part's overrides.
 An override is tied to the operation it belongs to. Reordering the list keeps
 it attached to the right operation, and so does saving and loading a preset.
 
-Overrides are part of the list, so they are saved in a [preset](export.md)
-and covered by undo.
+Overrides are part of the list, so they are covered by undo. They are about the
+model that is open, though: opening another one, or starting the viewer again,
+keeps the list and drops them. A [preset](export.md#presets) keeps them, and
+loading it finds the objects again by their names.

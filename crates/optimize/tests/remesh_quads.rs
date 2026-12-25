@@ -27,8 +27,6 @@
 //! wall fixture is 95 pieces each too small to rebuild, so it has no quads to
 //! count.
 
-#![cfg(has_meshopt)]
-
 mod common;
 mod shapes;
 

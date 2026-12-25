@@ -38,7 +38,7 @@
 - [Background](panels/background.md)
 - [Environment](panels/environment.md)
 - [Ambient Occlusion](panels/ambient-occlusion.md)
-- [Tonemapper](panels/tonemapper.md)
+- [Tone Mapping](panels/tone-mapping.md)
 
 # Opt: the optimization workspace
 
@@ -47,7 +47,6 @@
   - [Operations](opt/operations.md)
   - [Simplification settings](opt/simplify.md)
   - [Remeshing a model](opt/remesh.md)
-  - [Wrapping a model in one skin](opt/shrinkwrap.md)
   - [Convex hulls for collision](opt/hull.md)
   - [Normals and tangents](opt/normals.md)
   - [Unwrapping UVs](opt/unwrap.md)
@@ -69,6 +68,7 @@
 # Reference
 
 - [Keyboard and mouse](keyboard.md)
+- [The command line tool](command-line.md)
 - [Thumbnails and previews in File Explorer and Finder](explorer.md)
-- [Windows and macOS](platforms.md)
+- [Windows, macOS and Linux](platforms.md)
 - [About](about.md)

@@ -39,12 +39,15 @@ pub enum Status {
     /// The model could not be read, or has nothing to draw: say so. The log
     /// names the reason.
     Failed,
+    /// Part of the model is in a second file, which could not be read: say so.
+    SeparateFile,
 }
 
 enum State {
     Loading,
     Ready(PreviewScene),
     Failed,
+    SeparateFile,
 }
 
 /// What the worker loading the model hands back.
@@ -132,6 +135,7 @@ impl Session {
         };
         self.state = match result {
             Ok(scene) => State::Ready(scene),
+            Err(error) if error.is_separate_file() => State::SeparateFile,
             Err(_) => State::Failed,
         };
         true
@@ -142,6 +146,7 @@ impl Session {
             State::Loading => Status::Loading,
             State::Ready(_) => Status::Ready,
             State::Failed => Status::Failed,
+            State::SeparateFile => Status::SeparateFile,
         }
     }
 

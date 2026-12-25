@@ -23,16 +23,18 @@
 
 use bytemuck::{Pod, Zeroable};
 
+use crate::config::scene_colors::{self, display_rgba};
 use crate::geometry::visible_triangle_indices;
 use crate::rhi::{
     Bindings, Blend, Cull, Depth, Format, Frame, GpuResult, Pipeline, PipelineDesc,
-    SCENE_DEPTH_FORMAT, StorageBuffer, SwapchainJob, shader,
+    SCENE_DEPTH_FORMAT, SwapchainJob, shader,
 };
 use crate::shaders::generated;
 use crate::{OverdrawView, SceneFrame};
 
 use super::gpu::{FULLSCREEN_VERTICES, SceneGpu};
 use super::gpu_types::SceneUniforms;
+use super::line_views::{optional_pulled_indices, rebuild};
 use super::pipelines::MESH_DEPTH_BIAS;
 use super::targets::{BackbufferRect, TargetSet};
 
@@ -181,9 +183,11 @@ impl SceneGpu {
     /// never draw it, since leaving Aud or Opt is not an event the renderer sees.
     pub(crate) fn release_overdraw(&mut self) {
         self.overdraw = None;
-        self.targets.overdraw_count = None;
-        if let Some(split) = self.split_targets.as_mut() {
-            split.overdraw_count = None;
+        for set in [&mut self.targets, &mut self.split_targets]
+            .into_iter()
+            .flatten()
+        {
+            set.overdraw_count = None;
         }
         for slot in [&mut self.active, &mut self.idle] {
             slot.views.overdraw_indices = None;
@@ -196,15 +200,17 @@ impl SceneGpu {
     /// visible index list. The split's second count is reconciled with its set
     /// (`sync_split_targets`).
     pub(super) fn sync_overdraw(&mut self, scene: &SceneFrame<'_>) -> GpuResult<()> {
-        let active = scene.debug.overdraw.is_active();
-        self.targets.sync_overdraw_count(active)?;
+        let active = scene.look.debug.overdraw.is_active();
+        if let Some(targets) = self.targets.as_mut() {
+            targets.sync_overdraw_count(active)?;
+        }
         if !active {
             self.overdraw = None;
             self.active.views.overdraw_indices = None;
             self.active.views.overdraw_baked = None;
             return Ok(());
         }
-        let double_sided = scene.debug.render_backfaces;
+        let double_sided = scene.look.debug.render_backfaces;
         let overdraw = match &mut self.overdraw {
             Some(overdraw) => overdraw,
             slot @ None => slot.insert(OverdrawGpu::new(double_sided)?),
@@ -223,11 +229,9 @@ impl SceneGpu {
             });
         if !current {
             let indices = visible_triangle_indices(scene.model, scene.hidden_meshes);
-            views.overdraw_indices = if indices.is_empty() {
-                None
-            } else {
-                Some(StorageBuffer::immutable(&indices, c"overdraw indices")?)
-            };
+            rebuild(&mut views.overdraw_indices, &mut self.refused, || {
+                optional_pulled_indices(&indices, c"overdraw")
+            });
             views.overdraw_baked = Some((scene.model_revision, scene.hidden_meshes.to_vec()));
         }
         Ok(())
@@ -244,7 +248,7 @@ impl SceneGpu {
         uniforms: &SceneUniforms,
         dest: BackbufferRect,
     ) -> bool {
-        let view = scene.debug.overdraw;
+        let view = scene.look.debug.overdraw;
         let (Some(overdraw), Some(count)) = (
             self.overdraw.as_ref().filter(|_| view.is_active()),
             targets.overdraw_count.as_ref(),
@@ -290,8 +294,7 @@ impl SceneGpu {
         frame.end_pass();
 
         let (low, high) = view.range();
-        let ramp = scene.debug.overdraw_ramp;
-        let stop = |rgb: [f32; 3]| [rgb[0], rgb[1], rgb[2], 1.0];
+        let stop = |color: [u8; 3]| display_rgba(color, 1.0);
         let mut bindings = Bindings::new();
         bindings.target(generated::VIEW_COUNT_TEX, count);
         bindings.sampler(generated::SMP_COUNT_SMP, &self.gtao_sampler);
@@ -308,11 +311,11 @@ impl SceneGpu {
                         dest.height as f32,
                     ],
                     range: [high, low, 0.0, 0.0],
-                    stop0: stop(ramp.stops[0]),
-                    stop1: stop(ramp.stops[1]),
-                    stop2: stop(ramp.stops[2]),
-                    stop3: stop(ramp.stops[3]),
-                    empty: stop(ramp.empty),
+                    stop0: stop(scene_colors::OVERDRAW_1),
+                    stop1: stop(scene_colors::OVERDRAW_2),
+                    stop2: stop(scene_colors::OVERDRAW_3),
+                    stop3: stop(scene_colors::OVERDRAW_4),
+                    empty: stop(scene_colors::OVERDRAW_EMPTY),
                 },
             )
             .with_bindings(&bindings)

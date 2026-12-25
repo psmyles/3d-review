@@ -27,26 +27,27 @@
 //! A failure inside one operation on one submesh is recorded as a warning and
 //! that submesh is left as it was; the rest of the model still processes. A
 //! preview that shows most of the asset plus a clear warning is far more useful
-//! while tweaking sliders than no preview at all. Only a whole-run failure
-//! (meshoptimizer missing, empty model) returns `Err`.
+//! while tweaking sliders than no preview at all. Only a run with no mesh to work
+//! on, or one that was cancelled, returns `Err`.
 //!
 //! ## Layout
 //!
 //! [`process`] is the run. [`carry`] defines what a level carries beside its
-//! mesh, [`pipeline`] the steps a stack is walked in, `assemble` the rebuild
-//! of one `ModelData` per level, and [`metrics`] the measuring of each.
+//! mesh, [`pipeline`] the steps a stack is walked in, `advice` what is worth
+//! saying about their order, `assemble` the rebuild of one `ModelData` per
+//! level, and [`metrics`] the measuring of each.
 
 use std::time::{Duration, Instant};
 
 use review_model::{ModelData, SourceExtras};
 
 use crate::cancel::CancelToken;
-use crate::meshopt;
 use crate::notice::OptWarning;
 use crate::stack::{OpInstance, OpKind, OptStack};
 use crate::submesh;
 use crate::{OptError, Warnings};
 
+mod advice;
 mod assemble;
 mod carry;
 mod metrics;
@@ -105,7 +106,8 @@ pub struct ProcessInput<'a> {
     /// intermediate layout.
     pub render_vertex_size: usize,
     /// Outliner-hidden mesh nodes (sorted node indices). Only the AO bake
-    /// consults these: a hidden object neither occludes nor receives the bake.
+    /// consults these ([`OpKind::reads_visibility`]): a hidden object neither
+    /// occludes nor receives the bake.
     /// Game assets routinely carry their whole LOD chain and a collision shell
     /// as co-located sibling nodes, and baking against those invisible,
     /// near-coincident surfaces shreds the result — what you see occluding is
@@ -190,15 +192,13 @@ pub fn process_cancellable(
     process_progressive(input, progress, None, cancel)
 }
 
-/// [`process_cancellable`], handing `preview` a mesh of level 0 as the run
-/// improves it.
+/// [`process_cancellable`], handing `preview` a mesh of one level as the run
+/// improves it: level 0 above the LOD fan-out, the level it asked for below.
 ///
 /// Only the operations that work object by object have anything to show — a
-/// rebuild's relaxation produces a complete, valid mesh every pass — and only
-/// the ones *above* the LOD fan-out, since below it there is no single level 0
-/// to preview. A preview costs one `assemble` and skips the metrics, the
-/// tangents and the level BVHs, none of which anything looks at until the run
-/// lands.
+/// rebuild's relaxation produces a complete, valid mesh every pass. A preview
+/// costs one `assemble` and skips the metrics, the tangents and the level BVHs,
+/// none of which anything looks at until the run lands.
 pub fn process_progressive(
     input: ProcessInput<'_>,
     progress: OptProgressSink<'_>,
@@ -209,9 +209,6 @@ pub fn process_progressive(
     let run = RunContext::new(progress, cancel);
     let started = Instant::now();
 
-    if !meshopt::available() {
-        return Err(OptError::Unavailable);
-    }
     if input.model.indices.is_empty() || input.model.vertices.is_empty() {
         return Err(OptError::EmptyMesh);
     }
@@ -446,54 +443,7 @@ pub fn process_progressive(
         );
     }
 
-    // A bake above a simplifier isn't wrong — surviving vertices keep their
-    // colors — but the AO then describes the pre-simplified geometry, which is
-    // rarely what the user meant. Advise rather than reorder.
-    let first_bake = input
-        .stack
-        .ops
-        .iter()
-        .position(|op| op.enabled && matches!(op.kind, OpKind::BakeAo(_)));
-    let last_simplify = input.stack.ops.iter().rposition(|op| {
-        op.enabled && matches!(op.kind, OpKind::Reduce(_) | OpKind::SimplifyLod(_))
-    });
-    if let (Some(bake), Some(simplify)) = (first_bake, last_simplify)
-        && bake < simplify
-    {
-        warnings.push(OptWarning::BakeBeforeSimplify);
-    }
-
-    // A simplifier rebuilds triangles with no correspondence to what it was
-    // given, so it clears the polygon carry — which for a remeshed piece means
-    // throwing away the quads that were the point of running it. The result is
-    // still a correct mesh, so this is advice rather than a reorder.
-    let last_remesh = input
-        .stack
-        .ops
-        .iter()
-        .rposition(|op| op.enabled && matches!(op.kind, OpKind::Remesh(_)));
-    if let (Some(remesh), Some(simplify)) = (last_remesh, last_simplify)
-        && remesh < simplify
-    {
-        warnings.push(OptWarning::QuadsLostToSimplify);
-    }
-
-    // A wrap replaces the object outright, so everything above it was work on
-    // geometry that no longer exists. Worth saying once: the pairing the two
-    // operations exist for is Shrinkwrap *then* Remesh, and the other order is
-    // the mistake that looks most like it should work.
-    let first_shrinkwrap = input
-        .stack
-        .ops
-        .iter()
-        .position(|op| op.enabled && matches!(op.kind, OpKind::Shrinkwrap(_)));
-    if let Some(shrinkwrap) = first_shrinkwrap
-        && input.stack.ops[..shrinkwrap]
-            .iter()
-            .any(|op| op.enabled && op.kind.alters_geometry())
-    {
-        warnings.push(OptWarning::ShrinkwrapBelowShapeChange);
-    }
+    advice::on_order(input.stack, &mut warnings);
 
     let mut lods = Vec::with_capacity(levels.len());
     for (index, level) in levels.iter().enumerate() {
@@ -592,7 +542,7 @@ pub(crate) fn resolve_op<'a>(stack: &'a OptStack, op: &'a OpInstance, node: u32)
         .map_or(&op.kind, |candidate| &candidate.kind)
 }
 
-#[cfg(all(test, has_meshopt))]
+#[cfg(test)]
 mod tests {
     use review_model::demo_cube_model;
 
@@ -750,20 +700,16 @@ mod tests {
         assert_eq!(result.expect("a live run finishes").lods.len(), 1);
     }
 
-    /// A rebuild publishes the scene as it improves it, and every one of those
-    /// is a mesh the viewport can draw.
+    /// A rebuild publishes the scene as it improves it, each time as a mesh the
+    /// viewport can draw, and comes to the same result with nobody watching.
     #[test]
     fn a_rebuild_previews_the_scene_before_it_finishes() {
-        let model = demo_cube_model();
+        let model = corner_split_grids(2, 12);
         let mut stack = OptStack::default();
-        stack.push_op(OpKind::Remesh(crate::stack::RemeshParams {
-            density: crate::stack::RemeshDensity::Absolute,
-            faces: 40,
-            ..crate::stack::RemeshParams::default()
-        }));
+        stack.push_op(OpKind::Remesh(crate::stack::RemeshParams::default()));
 
         let previews = std::cell::RefCell::new(Vec::new());
-        let result = process_progressive(
+        let watched = process_progressive(
             ProcessInput {
                 model: &model,
                 stack: &stack,
@@ -777,15 +723,14 @@ mod tests {
                 level: 0,
             }),
             None,
-        );
+        )
+        .expect("the run finishes");
 
-        // The cube is small enough that it may settle in one pass and preview
-        // nothing; what must hold is that anything it *did* publish is a mesh.
         let previews = previews.into_inner();
+        assert!(previews.len() >= 2, "each object shows itself part way");
         for (at, preview) in previews.iter().enumerate() {
-            assert_eq!(
-                preview.indices.len() % 3,
-                0,
+            assert!(
+                !preview.indices.is_empty() && preview.indices.len().is_multiple_of(3),
                 "preview {at} is not whole triangles"
             );
             for &index in &preview.indices {
@@ -795,30 +740,14 @@ mod tests {
                 );
             }
         }
-        // And the run still produces its real answer.
-        assert!(result.is_ok());
-    }
 
-    /// Nobody watching costs nothing: the sink is what decides whether a
-    /// preview is even built.
-    #[test]
-    fn a_run_nobody_is_watching_publishes_nothing() {
-        let model = demo_cube_model();
-        let mut stack = OptStack::default();
-        stack.push_op(OpKind::Weld(WeldParams::default()));
-
-        // `process` is the no-sink entry point; that it runs at all is the
-        // assertion, since a preview path that ignored the `None` would panic
-        // on the missing sink.
-        let result = process(ProcessInput {
-            model: &model,
-            stack: &stack,
-            render_vertex_size: VERTEX_SIZE,
-            hidden_nodes: &[],
-            extras: None,
-        });
-
-        assert!(result.is_ok());
+        let alone = run_model(&model, &stack);
+        let positions = |result: &ProcessedResult| -> Vec<glam::Vec3> {
+            let vertices = &result.lods[0].model.vertices;
+            vertices.iter().map(|vertex| vertex.position).collect()
+        };
+        assert_ne!(positions(&alone).len(), model.vertices.len(), "rebuilt");
+        assert_eq!(positions(&watched), positions(&alone));
     }
 
     /// Nothing enabled produces no mesh — but the source is still measured, so
@@ -1323,9 +1252,6 @@ mod tests {
     /// while the others are still being unwrapped, and no other level is.
     #[test]
     fn an_unwrap_below_the_chain_previews_the_watched_level() {
-        if !crate::xatlas::available() {
-            return;
-        }
         let model = corner_split_grids(4, 6);
         let mut stack = OptStack::default();
         stack.push_op(OpKind::SimplifyLod(crate::stack::LodParams::default()));
@@ -1566,17 +1492,15 @@ mod tests {
         }));
 
         let result = run(&stack);
-        let last = result.lods.last().expect("the chain has levels");
-        if last.model.indices.is_empty() {
-            assert!(
-                result
-                    .warnings
-                    .iter()
-                    .any(|warning| matches!(warning, OptWarning::LodEmpty { .. })),
-                "an empty level is explained: {:?}",
-                result.warnings
-            );
-        }
+        assert!(result.lods[1].model.indices.is_empty(), "nothing is left");
+        assert!(
+            result
+                .warnings
+                .iter()
+                .any(|warning| matches!(warning, OptWarning::LodEmpty { level: 1 })),
+            "an empty level is explained: {:?}",
+            result.warnings
+        );
         assert_eq!(
             result.lods[0].model.indices.len(),
             36,

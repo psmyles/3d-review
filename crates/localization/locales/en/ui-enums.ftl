@@ -135,13 +135,6 @@ ui-enums-workspace-aud = Aud
 
 ## Opt operations
 
-ui-enums-shrinkwrap-method-winding = Distance field
-ui-enums-shrinkwrap-method-voxel = Voxel
-
-ui-enums-voxel-target-keep = Keep all
-ui-enums-voxel-target-ratio = Share of original
-ui-enums-voxel-target-triangles = Triangle count
-
 ui-enums-normal-mode-project = From the original
 ui-enums-normal-mode-generate = Worked out fresh
 

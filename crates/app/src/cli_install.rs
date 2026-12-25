@@ -1,5 +1,5 @@
 //! 3D Review > Install Command Line Tool (macOS): link the bundled `review3d-cli`
-//! onto the PATH, and suggest doing so at launch while it is not there.
+//! onto the PATH, and mention once, at a launch without it, that this can be done.
 //!
 //! The work itself is `review-shell-macos`'s (`install_cli`), and it can sit on
 //! the system's administrator password prompt for as long as the user leaves it
@@ -16,17 +16,29 @@ use crate::{APP_NAME, App, keys};
 
 impl App {
     /// At launch: say how to get `review3d-cli` on the PATH if a shell cannot find it.
-    /// An info card that expires on its own, since a user who never opens a terminal
-    /// has nothing to fix.
+    /// An info card that expires on its own, and only ever the once, since a user who
+    /// never opens a terminal has nothing to fix.
     pub(crate) fn suggest_cli_install(&mut self) {
-        if review_shell_macos::cli_install_offered() {
-            self.notifications
-                .info(keys::app_notifications::cli_not_on_path(
-                    APP_NAME.to_owned(),
-                    CLI_NAME.to_owned(),
-                ));
-            self.redraw.requested = true;
+        if !crate::settings::cli_notice_shown() && self.explain_cli_install() {
+            self.remember_cli_notice();
         }
+    }
+
+    /// Say how to get `review3d-cli` on the PATH, if a shell cannot find it and this
+    /// app can see to that. Returns whether there was anything to say.
+    pub(crate) fn explain_cli_install(&mut self) -> bool {
+        if !review_shell_macos::cli_install_offered() {
+            return false;
+        }
+        self.notifications.info(
+            keys::app_notifications::CliNotOnPath {
+                command: CLI_NAME.to_owned(),
+                product: APP_NAME.to_owned(),
+            }
+            .text(),
+        );
+        self.redraw.requested = true;
+        true
     }
 
     /// Start an install, unless one is already waiting on its password prompt.
@@ -34,7 +46,7 @@ impl App {
         if self.cli_install_in_flight {
             return;
         }
-        let Some(proxy) = self.textures.proxy.clone() else {
+        let Some(proxy) = self.proxy.clone() else {
             return;
         };
         self.cli_install_in_flight = true;
@@ -42,8 +54,12 @@ impl App {
             .parent()
             .map(|folder| folder.display().to_string())
             .unwrap_or_default();
-        let prompt =
-            keys::app_dialogs::install_cli_prompt(CLI_NAME.to_owned(), folder, APP_NAME.to_owned());
+        let prompt = keys::app_dialogs::InstallCliPrompt {
+            product: APP_NAME.to_owned(),
+            command: CLI_NAME.to_owned(),
+            folder,
+        }
+        .text();
 
         let spawned = std::thread::Builder::new()
             .name("cli-install".into())
@@ -64,11 +80,13 @@ impl App {
         match result {
             Ok(cli) => {
                 log::info!("linked {CLI_LINK} to {}", cli.display());
-                self.notifications
-                    .success(keys::app_notifications::cli_installed(
-                        CLI_NAME.to_owned(),
-                        CLI_LINK.to_owned(),
-                    ));
+                self.notifications.success(
+                    keys::app_notifications::CliInstalled {
+                        command: CLI_NAME.to_owned(),
+                        link: CLI_LINK.to_owned(),
+                    }
+                    .text(),
+                );
             }
             Err(CliInstallError::Cancelled) => log::info!("CLI install cancelled"),
             Err(CliInstallError::NotBundled) => {
@@ -80,20 +98,22 @@ impl App {
             Err(CliInstallError::NotInApplications) => self.notifications.warning(
                 keys::app_notifications::cli_install_not_in_applications(APP_NAME.to_owned()),
             ),
-            Err(CliInstallError::Occupied) => {
-                self.notifications
-                    .warning(keys::app_notifications::cli_install_occupied(
-                        APP_NAME.to_owned(),
-                        CLI_LINK.to_owned(),
-                    ))
-            }
+            Err(CliInstallError::Occupied) => self.notifications.warning(
+                keys::app_notifications::CliInstallOccupied {
+                    link: CLI_LINK.to_owned(),
+                    product: APP_NAME.to_owned(),
+                }
+                .text(),
+            ),
             Err(CliInstallError::Failed(detail)) => {
                 log::warn!("CLI install failed: {detail}");
-                self.notifications
-                    .error(keys::app_notifications::cli_install_failed(
-                        CLI_NAME.to_owned(),
+                self.notifications.error(
+                    keys::app_notifications::CliInstallFailed {
+                        command: CLI_NAME.to_owned(),
                         detail,
-                    ));
+                    }
+                    .text(),
+                );
             }
         }
         self.redraw.requested = true;

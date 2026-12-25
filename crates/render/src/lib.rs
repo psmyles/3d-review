@@ -95,25 +95,23 @@ const _: () = assert!(
     "SceneVertex changed size: re-derive the engine-equivalent vertex size"
 );
 
-/// Fraction of the framing area the empty "home" grid view fills. Below 1.0 so
-/// the reference grid sits comfortably back in the viewport with margin around
-/// it, rather than filling the window edge-to-edge. Only affects the home/reset
-/// view — loaded models still frame tight to the framing area.
+/// Fraction of the framing area [`HOME_BOUNDS`] fills in the empty "home" view. Below
+/// 1.0 so that patch of floor sits comfortably back in the viewport rather than
+/// reaching its edges. Only affects the home/reset view — loaded models still frame
+/// tight to the framing area.
 pub(crate) const HOME_FILL_FRACTION: f32 = 0.68;
 
-/// Half-extent of the static reference grid: a 2 m square floor (±1 m) ruled in
-/// 10 cm cells. Shared with `geometry::scene_lines` and the home-view framing so
-/// the grid's size is defined in exactly one place. World units are meters.
-pub(crate) const GRID_HALF_EXTENT: f32 = 1.0;
-/// Axis-aligned bounds of that flat grid, used to frame the empty "home" view so
-/// the whole floor is visible on launch and on reset.
-pub(crate) const GRID_BOUNDS: Bounds = Bounds {
-    min: Vec3::new(-GRID_HALF_EXTENT, 0.0, -GRID_HALF_EXTENT),
-    max: Vec3::new(GRID_HALF_EXTENT, 0.0, GRID_HALF_EXTENT),
+/// Half-extent, in metres, of the patch of floor the home view frames.
+const HOME_HALF_EXTENT: f32 = 1.0;
+/// The patch of floor the empty "home" view is framed on, at launch and on reset. The
+/// grid itself has no end, so this is what gives an empty view its scale.
+pub(crate) const HOME_BOUNDS: Bounds = Bounds {
+    min: Vec3::new(-HOME_HALF_EXTENT, 0.0, -HOME_HALF_EXTENT),
+    max: Vec3::new(HOME_HALF_EXTENT, 0.0, HOME_HALF_EXTENT),
 };
-/// Worst-case radius of the grid (its corner, ~1.41 m) with margin. The far
-/// plane must reach it so the grid isn't clipped behind small models.
-const GRID_FAR_RADIUS: f32 = GRID_HALF_EXTENT * 2.0;
+/// The least radius round the framed content the depth range clears, so the planes do
+/// not close in on a tiny model.
+const MIN_CONTENT_REACH: f32 = HOME_HALF_EXTENT * 2.0;
 
 /// The host-facing renderer: the live 3D/UV cameras, the editable per-material
 /// table, and (built lazily on first draw) the scene + Tex GPU resources. `app` owns
@@ -238,19 +236,20 @@ impl Default for TrajectoryStyle {
     }
 }
 
-/// Per-frame inputs for the 3D scene render — everything `app` resolves from the
-/// live UI state each frame, bundled in one struct so the render entry points
-/// stay self-documenting and immune to argument-order mistakes among their many
-/// same-typed inputs.
+/// Per-frame inputs for the 3D scene render: a model, how it is drawn, and what
+/// only the host knows about it this frame.
+///
+/// Start from [`Self::new`] and name what is different:
+/// `SceneFrame { hidden_meshes, pose, ..SceneFrame::new(model, revision, &look) }`.
+/// The fields are named rather than passed as arguments because so many of them
+/// share a type.
+#[derive(Clone, Copy)]
 pub struct SceneFrame<'a> {
     pub model: &'a ModelData,
     pub model_revision: u64,
-    pub debug: SceneDebugOptions,
-    pub projection: CameraProjection,
-    pub environment: EnvironmentSettings,
-    pub gtao: GtaoSettings,
-    pub tonemap: TonemapSettings,
-    pub anti_aliasing: AntiAliasing,
+    /// How the scene is drawn: every setting that is a choice rather than part of
+    /// the model.
+    pub look: &'a SceneLook,
     pub selection: SelectionView,
     pub hidden_meshes: &'a [u32],
     /// Mesh nodes drawn as their edges only (sorted, deduplicated), in
@@ -259,10 +258,6 @@ pub struct SceneFrame<'a> {
     /// `hidden_meshes` too, which is what keeps their surfaces out; one hidden
     /// outright is in `hidden_meshes` alone. The viewer's collision meshes.
     pub wire_meshes: &'a [u32],
-    /// The palette [`VertexColorMode::Indexed`] looks indices up in, as gamma
-    /// rgb, entry 0 first; empty for the built-in one
-    /// ([`default_palette_color`]).
-    pub palette: &'a [[f32; 3]],
     /// Bone nodes selected in the Outliner (sorted, deduplicated node indices).
     /// Drives the skeleton overlay's persistent highlight and the skin-weight heat
     /// map; empty when no bone is selected.
@@ -279,12 +274,6 @@ pub struct SceneFrame<'a> {
     /// The bone the pointer is over, when the skeleton overlay has made bones the
     /// pick target instead of the mesh. Mutually exclusive with `hover`.
     pub hover_bone: Option<u32>,
-    pub background: ViewportBackground,
-    /// Leave the background out: the frame's alpha is the scene's coverage and
-    /// its color the surface's own (straight alpha), for an image composited
-    /// over something else — a file thumbnail. `false` everywhere in the viewer,
-    /// whose swapchain shows no alpha.
-    pub transparent_background: bool,
     /// The pose to deform the model with — the rest pose or a clip's frame, as a
     /// ready palette + blend-shape weights built by `review_model::anim`. `None`
     /// draws the raw bind-pose buffers (a static model, or a workspace that
@@ -313,6 +302,32 @@ pub struct SceneFrame<'a> {
 }
 
 impl<'a> SceneFrame<'a> {
+    /// `model` drawn with `look` and nothing added: all of it visible, nothing
+    /// selected, no pose, at one pixel per point.
+    ///
+    /// `model_revision` is what the renderer's caches are keyed on, so it must be
+    /// unique across every mesh a renderer is handed.
+    pub fn new(model: &'a ModelData, model_revision: u64, look: &'a SceneLook) -> Self {
+        Self {
+            model,
+            model_revision,
+            look,
+            selection: SelectionView::default(),
+            hidden_meshes: &[],
+            wire_meshes: &[],
+            selected_bones: &[],
+            selected_nodes: &[],
+            hover: None,
+            hover_bone: None,
+            pose: None,
+            pose_revision: 0,
+            scene_bounds: None,
+            pixels_per_point: 1.0,
+            audit: None,
+            trajectories: None,
+        }
+    }
+
     /// The same frame pointed at a different mesh — how the Opt workspace renders
     /// its processed model through every setting the source uses (shading,
     /// wireframe, normals, AA, AO, tone mapping), rather than a parallel path that
@@ -505,24 +520,30 @@ impl Renderer {
     ///
     /// The composite paints the viewport background itself, wherever the scene left
     /// no coverage, so the frame's clear is only what a skipped composite would show.
+    ///
+    /// An error is not always an empty view, here or in the other `render_*`: a mesh or
+    /// an overlay the device has no room for is left out, the rest is drawn, and the
+    /// first of them is handed back. That is once: the frames after it draw without
+    /// it, and it is made again when what it is made from changes.
     pub fn render_scene(&mut self, frame: &mut Frame<'_>, scene: &SceneFrame<'_>) -> GpuResult<()> {
-        frame.set_clear(scene.background.gradient_srgb().0);
+        frame.set_clear(scene.look.background.gradient_srgb().0);
         let camera = self.camera;
         let material_revision = self.material_revision;
-        self.ensure_scene(frame, scene.anti_aliasing.effective_sample_count())?;
+        self.ensure_scene(frame, scene.look.anti_aliasing.effective_sample_count())?;
         // Borrowed as disjoint fields rather than through a `&mut self` helper: the
         // material table travels *into* the scene renderer, so one whole-`self` borrow
         // would exclude the other.
         let Some(scene_gpu) = self.scene.as_mut() else {
             return Ok(());
         };
-        scene_gpu.render(
+        let drawn = scene_gpu.render(
             frame,
             scene,
             &self.material_states,
             material_revision,
             camera,
-        )
+        );
+        drawn.and(scene_gpu.take_refusal())
     }
 
     /// Whether the ambient occlusion is still averaging frames and would visibly
@@ -536,7 +557,8 @@ impl Renderer {
     /// that advanced it, or a single-event redraw would report the state from before
     /// its own reset and the average would stall at one sample.
     ///
-    /// False whenever AO is off, the view is one of the flat data-inspection ones or an
+    /// False whenever AO is off, no shaded surface is drawn (Unlit or Wireframe shading,
+    /// every part hidden), the view is one of the flat data-inspection ones or an
     /// overdraw view, the frame drew no 3D view at all (the UV and Tex viewports), or
     /// the result has already converged — whatever an earlier frame was doing, since
     /// every render entry point idles the averages before deciding which of them run.
@@ -544,12 +566,20 @@ impl Renderer {
         self.scene.as_ref().is_some_and(SceneGpu::ao_converging)
     }
 
-    /// Build the scene resources if this is the first frame that needs them, at the
-    /// live MSAA level so the first frame needs no rebuild. A session that only ever
-    /// looks at textures pays for none of it.
+    /// Get ready to draw the scene: build its resources if this is the first frame that
+    /// needs them, at the live MSAA level so the first frame needs no rebuild. A session
+    /// that only ever looks at textures pays for none of it.
+    ///
+    /// Every view but Tex starts here, so this is where the Tex viewport's uploads go
+    /// (invariant 3): the cache is bounded, but a full one is a gigabyte and more, and
+    /// one visit would hold it for the rest of the session. Its pipelines are kept, so
+    /// going back costs the upload of the texture looked at.
     fn ensure_scene(&mut self, frame: &Frame<'_>, sample_count: u32) -> GpuResult<()> {
+        if let Some(tex) = self.tex.as_mut() {
+            tex.release_cache();
+        }
         if self.scene.is_none() {
-            self.scene = Some(SceneGpu::new(frame.size(), frame.clamp_msaa(sample_count))?);
+            self.scene = Some(SceneGpu::new(frame.clamp_msaa(sample_count))?);
         }
         Ok(())
     }
@@ -563,23 +593,27 @@ impl Renderer {
         frame: &mut Frame<'_>,
         scene: &OptSceneFrame<'_>,
     ) -> GpuResult<()> {
-        frame.set_clear(scene.base.background.gradient_srgb().0);
+        frame.set_clear(scene.base.look.background.gradient_srgb().0);
         let material_revision = self.material_revision;
         // Remembered, so a later fit frames the box at the half's own shape.
         self.opt_uv_camera.aspect_ratio =
             (scene.viewport.width / 2).max(1) as f32 / scene.viewport.height.max(1) as f32;
         let uv_camera = self.opt_uv_camera;
-        self.ensure_scene(frame, scene.base.anti_aliasing.effective_sample_count())?;
+        self.ensure_scene(
+            frame,
+            scene.base.look.anti_aliasing.effective_sample_count(),
+        )?;
         let Some(scene_gpu) = self.scene.as_mut() else {
             return Ok(());
         };
-        scene_gpu.render_opt(
+        let drawn = scene_gpu.render_opt(
             frame,
             scene,
             uv_camera,
             &self.material_states,
             material_revision,
-        )
+        );
+        drawn.and(scene_gpu.take_refusal())
     }
 
     /// Frame the Opt UV view's layout half on the UV box `min..max`.
@@ -607,17 +641,6 @@ impl Renderer {
         }
     }
 
-    /// Drop the Tex viewport's uploaded textures (invariant 3). Called when the Tex
-    /// workspace is left, so a session that visited it once doesn't hold its mipped
-    /// uploads — a bounded cache, but a full one is hundreds of megabytes of VRAM —
-    /// for the rest of the process. The viewport's pipelines are kept, so re-entering
-    /// costs only the re-upload of whatever is looked at next.
-    pub fn release_tex_cache(&mut self) {
-        if let Some(tex) = self.tex.as_mut() {
-            tex.release_cache();
-        }
-    }
-
     /// Render the 2D UV viewport (instead of the 3D scene): the 0..1 grid + the
     /// optional island fill + the model's UV edges, framed by the renderer's
     /// `uv_camera`.
@@ -629,7 +652,8 @@ impl Renderer {
         let Some(scene_gpu) = self.scene.as_mut() else {
             return Ok(());
         };
-        scene_gpu.render_uv(frame, uv, uv_camera)
+        let drawn = scene_gpu.render_uv(frame, uv, uv_camera);
+        drawn.and(scene_gpu.take_refusal())
     }
 
     /// Render the Aud workspace's split: the 3D scene on the left of `viewport`, the
@@ -648,11 +672,11 @@ impl Renderer {
             (viewport.width / 2).max(1) as f32 / viewport.height.max(1) as f32;
         let uv_camera = self.aud_uv_camera;
         let material_revision = self.material_revision;
-        self.ensure_scene(frame, scene.anti_aliasing.effective_sample_count())?;
+        self.ensure_scene(frame, scene.look.anti_aliasing.effective_sample_count())?;
         let Some(scene_gpu) = self.scene.as_mut() else {
             return Ok(());
         };
-        scene_gpu.render_aud_split(
+        let drawn = scene_gpu.render_aud_split(
             frame,
             scene,
             uv,
@@ -661,7 +685,8 @@ impl Renderer {
             viewport,
             &self.material_states,
             material_revision,
-        )
+        );
+        drawn.and(scene_gpu.take_refusal())
     }
 
     /// Frame the Aud split's UV half on the UV box `min..max`.
@@ -688,21 +713,20 @@ impl Renderer {
     /// (`docs/ARCHITECTURE.md`, Platform decisions: one swapchain pass); the checker
     /// and the image are queued as deferred draws, because the one swapchain pass has
     /// not opened yet.
+    ///
+    /// `model_revision` is the open model's, as in [`SceneFrame::model_revision`]: what
+    /// is uploaded of any other is freed.
     pub fn render_texture(
         &mut self,
         frame: &mut Frame<'_>,
         image: Option<TexImage>,
         background: TexBackground,
+        model_revision: u64,
     ) -> GpuResult<()> {
         // Nothing the 3D, UV or Opt views derived is on screen here (invariant 3).
-        // The meshes themselves stay uploaded, so returning costs no rebuild. No
-        // GTAO runs either, so no average is converging (`is_ao_converging`).
         if let Some(scene) = self.scene.as_mut() {
-            scene.idle_ao_history();
-            scene.release_opt_views();
+            scene.release_scene_views(model_revision);
             scene.release_uv_views();
-            scene.release_overdraw();
-            scene.release_checker();
         }
         // Built on the first Tex frame rather than at startup: a session that never
         // opens this workspace pays for none of it.
@@ -710,6 +734,7 @@ impl Renderer {
             Some(tex) => tex,
             None => self.tex.insert(TexGpu::new()?),
         };
-        tex.render(frame, image, background)
+        tex.render(frame, image, background);
+        Ok(())
     }
 }

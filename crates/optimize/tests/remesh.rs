@@ -14,12 +14,11 @@
 //! use here: it is 95 pieces of about twelve triangles each, every one of them
 //! too small to rebuild, so a Remesh hands it back untouched.)
 //!
-//! Each fixture test skips itself when its fixture or a vendored tree is absent,
-//! so a checkout without them still passes. `REVIEW_REQUIRE_FIXTURES=1` turns
-//! every skip into a failure.
+//! Each fixture test skips itself when its fixture is absent, so a checkout
+//! without them still passes. `REVIEW_REQUIRE_FIXTURES=1` turns every skip into a
+//! failure.
 
-#![cfg(has_meshopt)]
-
+use glam::{Quat, Vec2, Vec3};
 use review_model::ModelData;
 use review_optimize::{
     NodeOverride, OpKind, OptStack, OptWarning, ProcessedLod, RemeshDensity, RemeshParams,
@@ -29,7 +28,7 @@ use review_optimize::{
 mod common;
 mod shapes;
 
-use common::{fixture, run};
+use common::{fixture, inside_out, run};
 
 /// Every fixture this suite loads.
 const FIXTURES: [&str; 2] = ["monkey.fbx", SKINNED];
@@ -487,6 +486,95 @@ fn every_rebuilt_face_carries_a_material_the_source_authored() {
             "the rebuilt mesh lost material {material}"
         );
     }
+}
+
+/// A pipe with a wall a centimeter thick, one material outside and another
+/// inside. The new faces are wider than the wall and flat where it curves, so the
+/// nearest source surface to the middle of an outer one is often the inner side's.
+/// Turned inside out it is told apart as well, and stays so.
+#[test]
+fn each_side_of_a_thin_wall_keeps_its_own_material() {
+    let pipe = shapes::pipe(0.01);
+    let turned = inside_out(&pipe, 0..pipe.indices.len() / 3);
+    let stack = remesh_stack(RemeshParams {
+        ratio: 0.05,
+        ..RemeshParams::default()
+    });
+    // Whether the outside of the pipe comes back facing out.
+    for (label, source, faces_out) in [("pipe", &pipe, true), ("inside out", &turned, false)] {
+        let result = run(source, &stack);
+        let level = &result.lods[0].model;
+        // Per side, its faces and those with the other side's material.
+        let mut sides = [(0, 0); 2];
+        for (corners, &material) in level
+            .indices
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .zip(&level.triangles.material)
+        {
+            let [a, b, c] = corners.map(|corner| level.vertices[corner as usize].position);
+            let middle = (a + b + c) / 3.0;
+            let outward = Vec3::new(middle.x, 0.0, middle.z).normalize_or_zero();
+            let facing = (b - a).cross(c - a).normalize_or_zero().dot(outward);
+            // The rims, and the folds over them, belong to neither side.
+            if facing.abs() > 0.9 && (0.05..0.95).contains(&middle.y) {
+                let side = u32::from((facing > 0.0) != faces_out);
+                let (faces, astray) = &mut sides[side as usize];
+                *faces += 1;
+                *astray += usize::from(material != side);
+            }
+        }
+        for (side, (faces, astray)) in ["outside", "inside"].iter().zip(sides) {
+            assert!(faces > 100, "{label}: the {side} was rebuilt: {faces}");
+            assert_eq!(
+                astray, 0,
+                "{label}: of the {faces} faces of the {side}, {astray} have the other side's material"
+            );
+        }
+    }
+}
+
+/// The same for what is read at the corners, on a leaf whose two sides are one
+/// smooth surface with one layout: no seam keeps them apart, only which way each
+/// looks.
+#[test]
+fn each_side_of_a_thin_leaf_keeps_its_own_texture() {
+    let leaf = shapes::model(
+        "leaf",
+        &[shapes::Object {
+            name: "Leaf",
+            radii: Vec3::new(1.0, 0.02, 0.35),
+            rotation: Quat::IDENTITY,
+            center: Vec3::ZERO,
+            rings: 48,
+            segments: 96,
+            materials: [0, 0],
+        }],
+        1,
+    );
+    let result = run(&leaf, &remesh_stack(RemeshParams::default()));
+    let level = &result.lods[0].model;
+    let (mut corners, mut astray) = (0, 0);
+    for triangle in level.indices.as_chunks::<3>().0 {
+        let triangle = triangle.map(|corner| level.vertices[corner as usize]);
+        let [a, b, c] = triangle.map(|vertex| vertex.position);
+        let up = (b - a).cross(c - a).y > 0.0;
+        for vertex in triangle {
+            // Off the rim, where the surface turns over and a vertex is on both sides.
+            let across = Vec2::new(vertex.position.x, vertex.position.z / 0.35);
+            if across.length() < 0.75 {
+                corners += 1;
+                // V runs from the top of the leaf to its underside.
+                astray += usize::from((vertex.uv.y < 0.5) != up);
+            }
+        }
+    }
+    assert!(corners > 10_000, "the leaf was rebuilt: {corners}");
+    assert_eq!(
+        astray, 0,
+        "of {corners} corners, {astray} read the other side"
+    );
 }
 
 #[test]

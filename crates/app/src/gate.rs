@@ -277,8 +277,8 @@ impl App {
         }
     }
 
-    /// The model's texture load never started (its thread did not), so the run
-    /// stops waiting for it.
+    /// The model's textures are not coming (their load failed or was cancelled), so
+    /// the run stops waiting for them.
     pub(crate) fn gate_textures_abandoned(&mut self) {
         if let Some(gate) = self.gate.as_mut() {
             gate.textures.pending = false;
@@ -303,7 +303,7 @@ impl App {
         if self.gate.is_none() {
             return;
         }
-        let model = self.scene_model.clone();
+        let model = self.scene.model.clone();
         let clips = model.animations.len();
         let playing = clips > 0;
         if playing {

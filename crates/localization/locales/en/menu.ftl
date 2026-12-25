@@ -3,18 +3,23 @@
 ### the toolbar's menu (`ui-toolbar-menu-*`), placed where a Mac puts them.
 
 menu-file = File
+# Its items are the five workspaces, by the names their buttons' tooltips give.
+menu-workspace = Workspace
 menu-debug = Debug
 menu-window = Window
 menu-help = Help
-menu-new = New
 menu-open = Open...
 menu-add-animations = Add Animations...
 menu-open-recent = Open Recent
 menu-clear-recent-files = Clear Recent Files
+# The toolbar's Export and Close File, by the same names.
+menu-export = Export...
+menu-close-file = Close File
 menu-close-window = Close Window
 menu-about = About { $product }
 menu-remember-settings = Remember Settings
 menu-reload-changed-files = Reload Changed Files
+menu-colliders = Colliders...
 # Links the bundled review3d-cli onto the PATH. macOS only, since Setup does it on
 # Windows and the .dmg has no installer to.
 menu-install-command-line-tool = Install Command Line Tool...

@@ -1,8 +1,8 @@
 //! Persist the window's last position, size, and maximized state so the viewer
 //! reopens where the user left it.
 //!
-//! The state file lives in the OS's per-user config directory (found through
-//! `dirs`, see [`state_dir`]), not next to the executable: an install in
+//! The state file lives in the OS's per-user config directory
+//! ([`crate::paths::config_file`]), not next to the executable: an install in
 //! `Program Files` is read-only for a non-admin user, so writing config beside
 //! the exe would silently fail. It is written on the way out (a close request,
 //! the menu's Exit, and `exiting`, which the macOS Quit reaches without a close
@@ -11,10 +11,10 @@
 //!
 //! The format is a tiny `key=value` text file — deliberately dependency-free
 //! (no serde) for a five-field record. A missing, unreadable, or malformed file
-//! is never fatal: load returns `None` and the window falls back to OS defaults,
-//! as it does for a saved placement no connected monitor can show any more
-//! ([`placement_is_visible`]). The monitor refresh-rate query the redraw pacing
-//! uses lives here too, beside the rest of the monitor geometry.
+//! is never fatal: load returns `None` and the window opens as on a first launch
+//! ([`with_first_bounds`]), as it does for a saved placement no connected monitor can
+//! show any more ([`placement_is_visible`]). The monitor refresh-rate query the redraw
+//! pacing uses lives here too, beside the rest of the monitor geometry.
 //!
 //! On Wayland the placement has no position. A client there can neither read
 //! where its window is nor choose where it goes, because the compositor places
@@ -22,13 +22,13 @@
 //! `with_position`. The size and the maximized state are saved and restored as
 //! everywhere else.
 
-use std::path::PathBuf;
 use std::time::Duration;
 
-use winit::dpi::{PhysicalPosition, PhysicalSize};
+use winit::dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event_loop::ActiveEventLoop;
-use winit::window::Window;
+use winit::window::{Window, WindowAttributes};
 
+use crate::paths::{config_file, write_config_file};
 use crate::{App, FALLBACK_REFRESH_HZ};
 
 /// The window placement we save and restore: outer position (including
@@ -45,28 +45,12 @@ pub struct WindowPlacement {
     pub maximized: bool,
 }
 
-/// Directory holding the state file: `<config dir>\<app name>` — `%APPDATA%\3D
-/// Review` on Windows (the per-user *Roaming* profile, exactly the path the
-/// hand-read `APPDATA` env var used to give) and `~/Library/Application
-/// Support/3D Review` on macOS, where that variable does not exist at all
-/// (`docs/ARCHITECTURE.md`, Platform decisions D17). `None` on a platform or
-/// environment `dirs` can't answer for, in which case persistence is simply
-/// skipped.
-fn state_dir() -> Option<PathBuf> {
-    let mut path = dirs::config_dir()?;
-    path.push(crate::APP_NAME);
-    Some(path)
-}
-
-fn state_file() -> Option<PathBuf> {
-    let mut path = state_dir()?;
-    path.push("window.cfg");
-    Some(path)
-}
+/// The state file's name in the config directory.
+const STATE_FILE: &str = "window.cfg";
 
 /// Read the saved placement, or `None` if there is no usable saved state.
 pub fn load() -> Option<WindowPlacement> {
-    let path = state_file()?;
+    let path = config_file(STATE_FILE)?;
     let contents = std::fs::read_to_string(&path).ok()?;
     let placement = parse(&contents)?;
     log::debug!("restored window placement: {placement:?}");
@@ -137,28 +121,11 @@ fn serialize(placement: WindowPlacement) -> String {
 /// swallowed —
 /// losing window position is not worth interrupting the user.
 pub fn save(placement: WindowPlacement) {
-    let Some(dir) = state_dir() else {
+    let Some(path) = config_file(STATE_FILE) else {
         return;
     };
-    let Some(path) = state_file() else {
-        return;
-    };
-
-    if let Err(error) = std::fs::create_dir_all(&dir) {
-        log::warn!(
-            "failed to create window-state directory {}: {error}",
-            dir.display()
-        );
-        return;
-    }
-
-    let contents = serialize(placement);
-
-    // Replaced rather than overwritten: a process killed mid-write would
-    // otherwise leave a half-written config, and the next launch reads it back
-    // as a window with no size.
-    if let Err(error) = review_optimize::write_bytes_replacing(&path, &contents) {
-        log::warn!("failed to write window state {}: {error}", path.display());
+    if let Err(error) = write_config_file(&path, &serialize(placement)) {
+        log::warn!("failed to write window state {error}");
     }
 }
 
@@ -378,38 +345,63 @@ fn fills(
         && placement.height as f32 >= size.height as f32 * MIN_HEIGHT_FRACTION
 }
 
-/// A comfortable centered restored window, used as the un-maximize target when the
-/// saved bounds are unusable (they described maximized geometry — see
-/// [`placement_fills_monitor`]). Sized to a fraction of the primary monitor and
-/// centered on it, keeping `maximized` so the window still opens maximized. Falls
-/// back to the original placement if no monitor can be enumerated.
-pub(crate) fn default_windowed_placement(
-    event_loop: &ActiveEventLoop,
-    fallback: &WindowPlacement,
-) -> WindowPlacement {
-    /// Fraction of the monitor a default restored window occupies.
-    const SIZE_FRACTION: f32 = 0.7;
+/// The smallest the window goes, inside its frame, in points: below this the chrome
+/// collapses.
+pub(crate) const MIN_SIZE: LogicalSize<f64> = LogicalSize::new(960.0, 640.0);
 
+/// `attributes` with the bounds of a window that has none to go back to: on a first
+/// launch, or when the saved ones are maximized geometry ([`placement_fills_monitor`]).
+/// See [`first_bounds`]; the primary monitor is the one measured.
+pub(crate) fn with_first_bounds(
+    attributes: WindowAttributes,
+    event_loop: &ActiveEventLoop,
+) -> WindowAttributes {
     let Some(monitor) = event_loop
         .primary_monitor()
         .or_else(|| event_loop.available_monitors().next())
     else {
-        return *fallback;
+        return attributes.with_inner_size(FIRST_SIZE);
     };
-
-    let pos = monitor.position();
-    let size = monitor.size();
-    let width = (size.width as f32 * SIZE_FRACTION) as u32;
-    let height = (size.height as f32 * SIZE_FRACTION) as u32;
-    WindowPlacement {
-        position: Some((
-            pos.x + (size.width.saturating_sub(width) / 2) as i32,
-            pos.y + (size.height.saturating_sub(height) / 2) as i32,
-        )),
-        width,
-        height,
-        maximized: fallback.maximized,
+    let scale = monitor.scale_factor();
+    let (offset, size) = first_bounds(monitor.size().to_logical(scale));
+    let attributes = attributes.with_inner_size(size);
+    // AppKit centres a window that is given no position, and knows where the Dock is.
+    if cfg!(target_os = "macos") {
+        return attributes;
     }
+    let corner = monitor.position();
+    let offset: PhysicalPosition<i32> = offset.to_physical(scale);
+    attributes.with_position(PhysicalPosition::new(
+        corner.x.saturating_add(offset.x),
+        corner.y.saturating_add(offset.y),
+    ))
+}
+
+/// The size a first launch opens at, in points, where the monitor has room for it.
+const FIRST_SIZE: LogicalSize<f64> = LogicalSize::new(1440.0, 900.0);
+
+/// How large a window opens on a monitor of `monitor` points, and how far from that
+/// monitor's top left: [`FIRST_SIZE`], or less so the desktop still shows around it,
+/// and centred above the taskbar.
+///
+/// winit reports the whole monitor and not the part a window may cover, so the title
+/// bar and the taskbar are counted at the height Windows 11 gives them.
+fn first_bounds(monitor: LogicalSize<f64>) -> (LogicalPosition<f64>, LogicalSize<f64>) {
+    const TITLE_BAR: f64 = 32.0;
+    const TASKBAR: f64 = 48.0;
+    /// What stays free beside the window, and above and below it.
+    const MARGIN: LogicalSize<f64> = LogicalSize::new(80.0, 100.0);
+
+    let usable = LogicalSize::new(monitor.width, monitor.height - TITLE_BAR - TASKBAR);
+    let size = LogicalSize::new(
+        (usable.width - MARGIN.width).clamp(MIN_SIZE.width, FIRST_SIZE.width),
+        (usable.height - MARGIN.height).clamp(MIN_SIZE.height, FIRST_SIZE.height),
+    );
+    let offset = LogicalPosition::new(
+        ((usable.width - size.width) / 2.0).max(0.0),
+        ((usable.height - size.height) / 2.0).max(0.0),
+    );
+    (offset, size)
 }
 
 /// The active monitor's refresh interval, used to cap continuous redraw. Falls
@@ -423,43 +415,42 @@ pub(crate) fn monitor_refresh_interval(window: &Window) -> Duration {
         .unwrap_or_else(|| Duration::from_secs_f64(1.0 / FALLBACK_REFRESH_HZ))
 }
 
+/// A window's restored (non-maximized) bounds, as [`PlacementTracker`] samples them.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct WindowBounds {
+    /// The outer position, or `None` where the platform reports none (Wayland).
+    pub(crate) position: Option<(i32, i32)>,
+    /// The inner (client) size.
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+}
+
+/// The window-placement tracker: the maximized state and the windowed bounds
+/// sampled for session persistence, grouped out of [`App`].
+#[derive(Default)]
+pub(crate) struct PlacementTracker {
+    /// Whether the window is maximized, as of the last sample taken while it was
+    /// not minimized — what the saved placement records. Starts as the startup
+    /// window's first state (the saved one, or a **Run: Maximized** launch).
+    pub(crate) maximized: bool,
+    /// The most recent *non-maximized* window placement (outer position + inner
+    /// size), tracked from `Moved`/`Resized` events so it's available to persist
+    /// on exit. Recorded only while the window isn't maximized, so un-maximizing
+    /// a restored session returns to a real window rather than a fullscreen rect.
+    pub(crate) last_windowed_bounds: Option<WindowBounds>,
+    /// Set when a `Moved`/`Resized` event arrives; the windowed bounds are then
+    /// sampled once in `about_to_wait`, after the event burst has settled. This
+    /// deferral matters for maximize: winit dispatches `Moved` (from
+    /// `WM_WINDOWPOSCHANGED`) *before* the `WM_SIZE` that sets its maximized flag,
+    /// so sampling eagerly in the `Moved` handler would record the maximized
+    /// geometry as if it were windowed. By `about_to_wait` the flag is set, so
+    /// `record_windowed_bounds`'s `is_maximized()` guard sees the real state.
+    pub(crate) bounds_dirty: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// `dirs::config_dir()` must resolve to the *same* directory the hand-read
-    /// `APPDATA` environment variable used to give (`docs/ARCHITECTURE.md`,
-    /// Platform decisions D17) — the point of the swap is a path that also exists
-    /// on macOS, not a new location on Windows. Getting this wrong would silently
-    /// strand every existing user's saved window placement, with no error and no
-    /// way to notice but a window that stopped reopening where it was left.
-    #[cfg(windows)]
-    #[test]
-    fn the_config_directory_is_still_appdata_on_windows() {
-        let Some(appdata) = std::env::var_os("APPDATA") else {
-            // No roaming profile in this environment; nothing to compare against.
-            return;
-        };
-        let mut expected = std::path::PathBuf::from(appdata);
-        expected.push(crate::APP_NAME);
-        assert_eq!(state_dir(), Some(expected));
-    }
-
-    /// The macOS twin: `~/Library/Application Support/3D Review` (D17). The same
-    /// `dirs::config_dir()` call answers for both OSes, so the only thing worth
-    /// pinning per host is *which* directory it resolves to — a `dirs` upgrade that
-    /// moved this would strand a Mac user's saved placement exactly as silently.
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn the_config_directory_is_application_support_on_macos() {
-        let Some(home) = std::env::var_os("HOME") else {
-            return;
-        };
-        let mut expected = std::path::PathBuf::from(home);
-        expected.push("Library/Application Support");
-        expected.push(crate::APP_NAME);
-        assert_eq!(state_dir(), Some(expected));
-    }
 
     fn placement(x: i32, y: i32, width: u32, height: u32) -> WindowPlacement {
         WindowPlacement {
@@ -592,37 +583,38 @@ mod tests {
         // A snapped half-width window is at the origin but not full width.
         assert!(!fills(&placement(0, 0, 960, 1040), origin, size));
     }
-}
 
-/// A window's restored (non-maximized) bounds, as [`PlacementTracker`] samples them.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct WindowBounds {
-    /// The outer position, or `None` where the platform reports none (Wayland).
-    pub(crate) position: Option<(i32, i32)>,
-    /// The inner (client) size.
-    pub(crate) width: u32,
-    pub(crate) height: u32,
-}
+    #[test]
+    fn a_first_launch_opens_at_a_comfortable_size_in_the_middle() {
+        for monitor in [(2560.0, 1440.0), (1920.0, 1080.0)] {
+            let (offset, size) = first_bounds(monitor.into());
+            assert_eq!(size, LogicalSize::new(1440.0, 900.0), "{monitor:?}");
+            assert_eq!(offset.x, (monitor.0 - 1440.0) / 2.0, "{monitor:?}");
+        }
+    }
 
-/// The window-placement tracker: the maximized state and the windowed bounds
-/// sampled for session persistence, grouped out of [`App`].
-#[derive(Default)]
-pub(crate) struct PlacementTracker {
-    /// Whether the window is maximized, as of the last sample taken while it was
-    /// not minimized — what the saved placement records. Starts as the startup
-    /// window's first state (the saved one, or a **Run: Maximized** launch).
-    pub(crate) maximized: bool,
-    /// The most recent *non-maximized* window placement (outer position + inner
-    /// size), tracked from `Moved`/`Resized` events so it's available to persist
-    /// on exit. Recorded only while the window isn't maximized, so un-maximizing
-    /// a restored session returns to a real window rather than a fullscreen rect.
-    pub(crate) last_windowed_bounds: Option<WindowBounds>,
-    /// Set when a `Moved`/`Resized` event arrives; the windowed bounds are then
-    /// sampled once in `about_to_wait`, after the event burst has settled. This
-    /// deferral matters for maximize: winit dispatches `Moved` (from
-    /// `WM_WINDOWPOSCHANGED`) *before* the `WM_SIZE` that sets its maximized flag,
-    /// so sampling eagerly in the `Moved` handler would record the maximized
-    /// geometry as if it were windowed. By `about_to_wait` the flag is set, so
-    /// `record_windowed_bounds`'s `is_maximized()` guard sees the real state.
-    pub(crate) bounds_dirty: bool,
+    /// With its title bar and above a Windows 11 taskbar, down to a full-HD laptop at
+    /// 150%, where there is room for the smallest window and nothing more.
+    #[test]
+    fn a_first_launch_fits_the_monitor() {
+        for monitor in [
+            (1280.0, 720.0),
+            (1366.0, 768.0),
+            (1470.0, 956.0),
+            (1536.0, 864.0),
+            (1920.0, 1080.0),
+        ] {
+            let (offset, size) = first_bounds(monitor.into());
+            let (right, bottom) = (offset.x + size.width, offset.y + 32.0 + size.height);
+            assert!(offset.x >= 0.0 && right <= monitor.0, "{monitor:?}");
+            assert!(offset.y >= 0.0 && bottom <= monitor.1 - 48.0, "{monitor:?}");
+        }
+    }
+
+    #[test]
+    fn a_monitor_too_small_for_the_window_gets_the_smallest_one_at_its_corner() {
+        let (offset, size) = first_bounds(LogicalSize::new(800.0, 600.0));
+        assert_eq!(size, MIN_SIZE);
+        assert_eq!(offset, LogicalPosition::new(0.0, 0.0));
+    }
 }

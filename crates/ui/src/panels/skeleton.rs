@@ -3,7 +3,7 @@
 //!
 //! The selected-bone highlight is deliberately *not* configurable here — it reuses
 //! the viewport's selection color so a selected bone reads the same as a selected
-//! mesh part (see `sync_debug_state`).
+//! mesh part (see `UiState::scene_look`).
 
 use crate::docs::Page;
 use crate::keys;

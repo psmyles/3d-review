@@ -225,11 +225,12 @@ pub fn install(app_crate: &'static str) {
 
 /// [`install`], with a hook that ends the process after logging any panic for
 /// which `survivable` says no, as a release viewer did when it was built with
-/// `panic = "abort"`. The viewer passes `review_render::in_decode`: a panic inside
-/// a texture decode is fire-decode's to catch and return as an error (its FD7),
-/// and every other panic still ends the viewer loudly, so no thread the viewer
-/// starts needs a `catch_unwind` of its own. Asked on the panicking thread,
-/// before it unwinds.
+/// `panic = "abort"`. The viewer says yes to a panic while a file is being read,
+/// which the reader catches and returns as an error: a texture decode's
+/// (`review_render::in_decode`, fire-decode's FD7) and a model import's
+/// (`review_import::in_import`). Every other panic still ends the viewer loudly, so
+/// no thread it starts needs a `catch_unwind` of its own. Asked on the panicking
+/// thread, before it unwinds.
 pub fn install_aborting(app_crate: &'static str, survivable: fn() -> bool) {
     install_hook(app_crate, Some(survivable));
 }

@@ -228,7 +228,7 @@ parts, where a rebuilt surface that rounds off a 90-degree corner is useless;
 leave it off for organic shapes, where it only breaks up the flow. **Sharp
 above** is how sharp a fold has to be before it counts.
 
-**Follow open borders** is on by default and holds the new edges against any open
+**Follow borders** is on by default and holds the new edges against any open
 edge, so a border comes back as one clean loop rather than a ragged fringe.
 Leave it on unless you have a reason not to: it is what keeps a leaf, a sheet of
 cloth or a wall with no thickness looking like itself.
@@ -309,12 +309,16 @@ carried over. Instead every new face and corner is looked up on the old surface 
 "what is directly underneath this?" - and reads its material, texture
 coordinates, color sets and shading direction from there.
 
-Two things follow that are worth knowing.
+Three things follow that are worth knowing.
 
 A face takes the material of whatever is under its *middle*, so a face that
 straddles a boundary between two materials lands in the one it mostly covers.
 Boundaries therefore end up on the new edges nearest to where they were, and they
 stay crisp.
+
+The two sides of a thin wall stay apart, however thin it is. A face looks for the
+part of the old surface that faces the way it does, so the outside of a pipe never
+takes the material of its inside.
 
 The same is true of texture seams and hard edges: a corner reads from its own
 side of a seam, never across it, so an island boundary lands on a new edge rather
@@ -346,10 +350,6 @@ to rebuild. A Reduce or a Generate LODs running after a Remesh takes the even
 surface it just made and thins it out again, which is rarely what you meant.
 Remesh *after* a simplify is the usual order, and a Weld Vertices or an Optimize
 Vertex Fetch below it changes nothing about the layout.
-
-A [Shrinkwrap](shrinkwrap.md) above a Remesh is the pairing both operations exist
-for: the wrap fuses a pile of overlapping parts into one skin, and what it
-produces is dense and irregular, so the Remesh is what makes it even.
 
 Baking ambient occlusion works in either order, though below the Remesh is
 usually what you mean, so the bake describes the surface you are keeping.

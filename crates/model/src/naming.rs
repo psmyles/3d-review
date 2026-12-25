@@ -1,9 +1,45 @@
 //! Naming conventions read off node names: the `_LOD<n>` suffix game pipelines
-//! use to carry a LOD chain as sibling objects.
+//! use to carry a LOD chain as sibling objects, and the names that mark a
+//! collision mesh.
+//!
+//! Both are read here and nowhere else, so the viewer, the checks, the optimizer
+//! and the render engine agree on which parts of a file are its model.
 
 use std::collections::HashMap;
 
 use crate::ModelData;
+use crate::glob::GlobSet;
+
+/// What marks a collision mesh unless the reader says otherwise: a `_box`,
+/// `_sphere`, `_capsule`, `_hull` or `_convex` suffix, Unreal's `UBX_` / `USP_`
+/// / `UCP_` / `UCX_` prefixes, and Godot's `-col` / `-convcol` suffixes (and
+/// their `only` forms).
+pub const COLLIDER_NAMES: [&str; 13] = [
+    "*_box",
+    "*_sphere",
+    "*_capsule",
+    "*_hull",
+    "*_convex",
+    "UBX_*",
+    "USP_*",
+    "UCP_*",
+    "UCX_*",
+    "*-col",
+    "*-colonly",
+    "*-convcol",
+    "*-convcolonly",
+];
+
+/// The nodes `names` mark as collision meshes, in index order.
+pub fn collider_nodes(model: &ModelData, names: &GlobSet) -> Vec<u32> {
+    model
+        .nodes
+        .iter()
+        .enumerate()
+        .filter(|(_, node)| names.matches(&node.name))
+        .map(|(index, _)| index as u32)
+        .collect()
+}
 
 /// Where a name's trailing LOD digits start, when it carries a suffix at all.
 fn suffix_digits(name: &str) -> Option<usize> {
@@ -101,39 +137,86 @@ pub enum LodRole {
 /// chain is generated from its most detailed *mesh*, and a chain with no mesh
 /// at all is nothing to replace.
 pub fn lod_roles(model: &ModelData) -> Vec<LodRole> {
-    let tags: Vec<Option<LodTag>> = (0..model.nodes.len())
-        .map(|node| lod_tag(model, node as u32))
-        .collect();
-    let chain_of = |tag: LodTag| -> (Option<usize>, &str) {
-        let node = &model.nodes[tag.node];
-        match lod_base(&node.name) {
-            Some(base) if !base.is_empty() => (None, base),
-            _ => (node.parent, ""),
-        }
-    };
-
-    let mut source_level: HashMap<(Option<usize>, &str), u32> = HashMap::new();
-    for (node, tag) in model.nodes.iter().zip(&tags) {
-        if let (Some(tag), Some(_)) = (tag, node.mesh_part) {
-            source_level
-                .entry(chain_of(*tag))
-                .and_modify(|level| *level = (*level).min(tag.level))
-                .or_insert(tag.level);
-        }
-    }
-
-    tags.iter()
-        .map(|tag| {
-            let Some(tag) = *tag else {
-                return LodRole::Plain;
-            };
-            match source_level.get(&chain_of(tag)) {
-                Some(&source) if tag.level > source => LodRole::Replaced,
-                Some(_) => LodRole::Source { root: tag.node },
-                None => LodRole::Plain,
+    let chains = LodChains::new(model);
+    chains
+        .per_node(|tag, levels| {
+            if tag.level > levels.first {
+                LodRole::Replaced
+            } else {
+                LodRole::Source { root: tag.node }
             }
         })
+        .map(|role| role.unwrap_or(LodRole::Plain))
         .collect()
+}
+
+/// Per node, whether a less detailed level of its chain follows it: the part
+/// already has a LOD to switch to. Chains are [`lod_roles`]' chains, and again a
+/// level is one that carries geometry.
+pub fn followed_by_lod(model: &ModelData) -> Vec<bool> {
+    let chains = LodChains::new(model);
+    chains
+        .per_node(|tag, levels| tag.level < levels.last)
+        .map(|followed| followed.unwrap_or(false))
+        .collect()
+}
+
+/// The most and least detailed level of a chain that carry geometry.
+#[derive(Debug, Clone, Copy)]
+struct LodSpan {
+    first: u32,
+    last: u32,
+}
+
+/// What the levels of one chain share: their base name, or, for bare `LOD<n>`
+/// names, their parent.
+type LodChainKey<'a> = (Option<usize>, &'a str);
+
+/// The LOD chains a file authors.
+struct LodChains<'a> {
+    model: &'a ModelData,
+    tags: Vec<Option<LodTag>>,
+    spans: HashMap<LodChainKey<'a>, LodSpan>,
+}
+
+impl<'a> LodChains<'a> {
+    fn new(model: &'a ModelData) -> Self {
+        let tags: Vec<Option<LodTag>> = (0..model.nodes.len())
+            .map(|node| lod_tag(model, node as u32))
+            .collect();
+        let mut spans: HashMap<LodChainKey<'_>, LodSpan> = HashMap::new();
+        for (node, tag) in model.nodes.iter().zip(&tags) {
+            if let (Some(tag), Some(_)) = (tag, node.mesh_part) {
+                let span = spans.entry(chain_of(model, *tag)).or_insert(LodSpan {
+                    first: tag.level,
+                    last: tag.level,
+                });
+                span.first = span.first.min(tag.level);
+                span.last = span.last.max(tag.level);
+            }
+        }
+        Self { model, tags, spans }
+    }
+
+    /// `answer` for every node that belongs to a chain, `None` for the rest.
+    fn per_node<T>(
+        &self,
+        answer: impl Fn(LodTag, LodSpan) -> T,
+    ) -> impl Iterator<Item = Option<T>> {
+        self.tags.iter().map(move |tag| {
+            let tag = (*tag)?;
+            let span = *self.spans.get(&chain_of(self.model, tag))?;
+            Some(answer(tag, span))
+        })
+    }
+}
+
+fn chain_of(model: &ModelData, tag: LodTag) -> LodChainKey<'_> {
+    let node = &model.nodes[tag.node];
+    match lod_base(&node.name) {
+        Some(base) if !base.is_empty() => (None, base),
+        _ => (node.parent, ""),
+    }
 }
 
 #[cfg(test)]
@@ -264,6 +347,35 @@ mod tests {
                 LodRole::Replaced,
             ]
         );
+    }
+
+    #[test]
+    fn a_level_is_followed_while_a_less_detailed_mesh_remains() {
+        let model = model(vec![
+            node("Wall_LOD0", None, true),
+            node("Wall_LOD1", None, false),
+            node("Body", Some(1), true),
+            node("Wall_LOD2", None, false),
+            node("Prop", None, true),
+        ]);
+        assert_eq!(
+            followed_by_lod(&model),
+            [true, false, false, false, false],
+            "LOD2 has no mesh, so LOD1 is the last level"
+        );
+    }
+
+    #[test]
+    fn collision_meshes_are_known_by_name() {
+        let names = GlobSet::new(COLLIDER_NAMES).expect("every pattern parses");
+        let model = model(vec![
+            node("SM_Crate", None, true),
+            node("UCX_SM_Crate_01", Some(0), true),
+            node("SM_Crate_box", Some(0), true),
+            node("SM_Boxes", None, true),
+            node("Wall-col", None, true),
+        ]);
+        assert_eq!(collider_nodes(&model, &names), [1, 2, 4]);
     }
 
     #[test]

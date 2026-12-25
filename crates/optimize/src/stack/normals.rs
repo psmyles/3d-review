@@ -38,17 +38,11 @@ pub struct NormalParams {
     /// across; sharper edges stay hard. 180 smooths everything.
     pub crease_angle: f32,
     /// Extra relaxation over neighbouring triangles, 0 for none. Useful on a
-    /// surface faceted at a small scale — a voxel or distance-field surface —
-    /// where plain averaging still shows the steps. Applies to the
+    /// surface faceted at a small scale, such as a scan, where plain averaging
+    /// still shows the steps. Applies to the
     /// [`NormalWeighting::AngleAndEdges`] weighting.
     pub smoothing: f32,
     pub weighting: NormalWeighting,
-}
-
-impl NormalParams {
-    /// The smoothing a voxel-derived surface defaults to: enough to hide the
-    /// voxel-scale faceting, as meshoptimizer's own remesh demo does.
-    pub const VOXEL_SMOOTHING: f32 = 1.5;
 }
 
 impl Default for NormalParams {

@@ -285,7 +285,7 @@ impl Texture {
     /// both if either came back invalid.
     fn from_desc(desc: &sg::ImageDesc, label: &CStr) -> GpuResult<Self> {
         let name = label.to_str().unwrap_or("texture");
-        let image = make::image(desc, name)?;
+        let image = make::image(desc, ResourceKind::Texture, name)?;
 
         let mut view_desc = sg::ViewDesc::new();
         view_desc.texture.image = image;

@@ -17,6 +17,7 @@ review-prof.workspace = true
 # here. `review-model` stays glam and libm only (invariant 10) — nothing in this crate
 # adds a derive to a `review-model` type.
 serde = { workspace = true, features = ["derive"] }
+# `raw_value` writes a glTF's own JSON back as it was.
 serde_json = { workspace = true, features = ["raw_value"] }
 thiserror.workspace = true
 

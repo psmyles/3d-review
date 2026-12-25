@@ -3,7 +3,7 @@
 # like a real macOS app, and optionally launch it on a model.
 #
 # This is the *development* bundle, not the shipping one. `scripts/build-mac.sh` produces the real
-# thing: the .icns, the `.fbx` document type that puts 3D Review in Finder's "Open With", `codesign
+# thing: the .icns, the document types that put 3D Review in Finder's "Open With", `codesign
 # --options runtime`, notarization and the .dmg. This one exists because it is far faster — no
 # icon, no signing, and it can take a debug build — and because it is the only way to exercise the
 # two shell leaves at all: a bare executable gets no menu bar, no Dock presence, no proper
@@ -17,11 +17,11 @@
 #   scripts/dev-app.sh --no-quicklook           leave the Quick Look extensions out
 #
 # The bundle carries the Quick Look extensions (scripts/build-quicklook.sh), signed ad hoc and
-# registered with Launch Services, so Finder's thumbnails and Space preview of an .fbx come from
+# registered with Launch Services, so Finder's thumbnails and Space preview of a model come from
 # this build. `qlmanage -r` makes Quick Look forget what it cached from an earlier one.
 #
 # Known gap at this stage, so it is not mistaken for a bug: a generic icon. The bundle declares
-# .fbx at `Alternate` rank, so it appears in "Open With" without taking the extension away from
+# its file types at `Alternate` rank, so it appears in "Open With" without taking one away from
 # whatever owns it; `open -a` and a drop on the Dock icon name the app explicitly.
 set -euo pipefail
 
@@ -37,7 +37,7 @@ while [[ $# -gt 0 ]]; do
         --release)  profile=release; shift ;;
         --no-build) build=0; shift ;;
         --no-quicklook) quicklook=0; shift ;;
-        -h|--help)  sed -n '2,24p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help)  awk 'NR > 1 { if (!/^#/) exit; sub(/^# ?/, ""); print }' "${BASH_SOURCE[0]}"; exit 0 ;;
         *)          args+=("$1"); shift ;;
     esac
 done
@@ -48,14 +48,16 @@ done
 name="$(plutil -extract productName raw -o - "$repo/product.json")"
 version="$(plutil -extract version raw -o - "$repo/product.json")"
 exe="$(plutil -extract exeName raw -o - "$repo/product.json")"
-content_type="$(plutil -extract fileAssociation.macContentType raw -o - "$repo/product.json")"
-file_type_name="$(plutil -extract fileAssociation.typeName raw -o - "$repo/product.json")"
+
+# shipped_programs, build_programs, ship_presets and mac_document_types: what product.json lists
+# for a release.
+. "$repo/scripts/programs.sh"
 
 if [[ $build -eq 1 ]]; then
     if [[ $profile == release ]]; then
-        cargo build --manifest-path "$repo/Cargo.toml" -p review-app -p review-cli --release
+        build_programs macos --release
     else
-        cargo build --manifest-path "$repo/Cargo.toml" -p review-app -p review-cli
+        build_programs macos
     fi
 fi
 
@@ -66,11 +68,15 @@ app="$repo/target/$name.app"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS"
 cp "$bin" "$app/Contents/MacOS/$name"
-# The console tool, where the release bundle has it - so a tool that finds the app by
-# its bundle id finds review3d-cli beside it in a dev bundle too.
-if [[ -x "$repo/target/$profile/review3d-cli" ]]; then
-    cp "$repo/target/$profile/review3d-cli" "$app/Contents/MacOS/review3d-cli"
-fi
+# The programs beside the viewer, where the release bundle has them - so a tool that finds
+# the app by its bundle id finds review3d-cli in a dev bundle too, and review3d-cli its
+# render engine. One that --no-build found unbuilt is left out.
+for program in $(shipped_programs macos); do
+    if [[ $program != "$exe" && -x "$repo/target/$profile/$program" ]]; then
+        cp "$repo/target/$profile/$program" "$app/Contents/MacOS/$program"
+    fi
+done
+ship_presets "$app/Contents/Resources"
 
 # NSHighResolutionCapable is not optional: without it macOS runs the window through 1x scaling and
 # every pixel is blurry on a Retina display, which would make the scene look like the port had
@@ -90,15 +96,10 @@ cat > "$app/Contents/Info.plist" <<PLIST
     <key>LSMinimumSystemVersion</key>     <string>11.0</string>
     <key>NSHighResolutionCapable</key>    <true/>
     <!-- Quick Look picks among the extensions for a type by the apps that declare it, so the
-         dev bundle claims .fbx the way the release one does: Alternate, never the owner. -->
+         dev bundle claims them the way the release one does: Alternate, never the owner. -->
     <key>CFBundleDocumentTypes</key>
     <array>
-        <dict>
-            <key>CFBundleTypeName</key>       <string>$file_type_name</string>
-            <key>CFBundleTypeRole</key>       <string>Viewer</string>
-            <key>LSHandlerRank</key>          <string>Alternate</string>
-            <key>LSItemContentTypes</key>     <array><string>$content_type</string></array>
-        </dict>
+$(mac_document_types)
     </array>
 </dict>
 </plist>
@@ -139,6 +140,6 @@ done
 # `-a` is load-bearing: it means "open these files *with* this app", which goes through Launch
 # Services and arrives as `application:openURLs:` — the path D14 exists for, and the one worth
 # testing. Without it `open` treats the app and the file as two things to open independently, and
-# the .fbx goes to whatever the system default handler is (Preview, which cannot read one).
+# the model goes to whatever the system default handler is (Preview, which cannot read an .fbx).
 # `--args` would be wrong too: that delivers the path as argv, exercising the Windows path on a Mac.
 open -a "$app" "${abs[@]}"

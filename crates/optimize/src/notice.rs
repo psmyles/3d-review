@@ -32,11 +32,11 @@ pub enum OptWarning {
     OperationFailed { operation: OpKind, detail: String },
     /// Bake AO sits above a simplifier, so it baked the pre-simplified geometry.
     BakeBeforeSimplify,
+    /// Bake Edge Wear sits above a simplifier, so it measured the edges of the
+    /// pre-simplified geometry.
+    WearBeforeSimplify,
     /// A simplifier below Remesh rebuilt the quads Remesh produced as triangles.
     QuadsLostToSimplify,
-    /// Shrinkwrap sits below an operation that changes the shape, whose work it
-    /// then throws away.
-    ShrinkwrapBelowShapeChange,
     /// A LOD level simplified away to nothing.
     LodEmpty { level: usize },
     /// The model already carries a `_LOD<n>` chain, so Generate LODs built its
@@ -55,8 +55,6 @@ pub enum OptWarning {
     UnwrapFailed { object: String, detail: String },
     /// Unwrap was told to cut at a custom attribute the object does not carry.
     UnwrapSeamAttributeMissing { object: String, attribute: String },
-    /// Shrinkwrap skipped a skinned or blend-shaped object.
-    ShrinkwrapKeptDeforming { object: String },
     /// Convex Hull skipped a skinned or morphing object.
     HullKeptDeforming { object: String },
     /// Convex Hull found an object with no volume to hold: flat, or a line.
@@ -65,23 +63,6 @@ pub enum OptWarning {
     HullFailed { object: String, detail: String },
     /// Convex Hull's object names hold a pattern that does not parse.
     HullBadPattern,
-    /// Shrinkwrap skipped an object too small to wrap.
-    ShrinkwrapTooFewTriangles { object: String, triangles: usize },
-    /// The distance-field wrap produced nothing: the object is thinner than a voxel.
-    ShrinkwrapEmptyField { object: String, resolution: u32 },
-    /// The voxel wrap produced nothing.
-    ShrinkwrapEmptyVoxels { object: String, resolution: u32 },
-    /// The voxel wrap's remesh refused an object.
-    ShrinkwrapVoxelFailed { object: String, detail: String },
-    /// Shrinkwrap could not place its shell's faces on an object's surface and
-    /// left the object as it was.
-    ShrinkwrapFailed { object: String, detail: String },
-    /// Shrinkwrap ran at a lower resolution than asked, to bound its memory.
-    ShrinkwrapResolutionLowered {
-        object: String,
-        requested: u32,
-        resolution: u32,
-    },
     /// Remesh skipped a skinned or blend-shaped object.
     RemeshKeptDeforming { object: String },
     /// Remesh skipped an object too small to rebuild.
@@ -130,14 +111,14 @@ impl fmt::Display for OptWarning {
                  pre-simplified geometry. Move the bake below the simplifier — or below \
                  Generate LODs to bake every level.",
             ),
+            Self::WearBeforeSimplify => f.write_str(
+                "Bake Edge Wear runs before a simplifier, so the baked wear follows the edges \
+                 of the pre-simplified geometry. Move the bake below the simplifier — or below \
+                 Generate LODs to bake every level.",
+            ),
             Self::QuadsLostToSimplify => f.write_str(
                 "A simplifier runs after Remesh and rebuilds its faces as triangles, so the \
                  quads it produced are lost. Move Remesh below the simplifier to keep them.",
-            ),
-            Self::ShrinkwrapBelowShapeChange => f.write_str(
-                "Shrinkwrap runs below an operation that changes the shape, and it replaces \
-                 the whole object — so that operation's work is thrown away. Move Shrinkwrap \
-                 to the top of the list.",
             ),
             Self::LodEmpty { level } => write!(
                 f,
@@ -176,28 +157,6 @@ impl fmt::Display for OptWarning {
                 "Unwrap: '{object}' has no attribute {attribute}, so it was unwrapped without \
                  those seams."
             ),
-            Self::ShrinkwrapKeptDeforming { object } => write!(
-                f,
-                "Shrinkwrap: '{object}' is skinned or has blend shapes, so it was left as it \
-                 is. Wrapping replaces the surface entirely, and no skin weight authored \
-                 against the old vertices can follow it."
-            ),
-            Self::ShrinkwrapTooFewTriangles { object, triangles } => write!(
-                f,
-                "Shrinkwrap: '{object}' has too few triangles to wrap ({triangles}), so it was \
-                 left as it is."
-            ),
-            Self::ShrinkwrapEmptyField { object, resolution } => write!(
-                f,
-                "Shrinkwrap: '{object}' came back empty — at resolution {resolution} the \
-                 object is thinner than one voxel. Raise the resolution, or add a small offset \
-                 to give it some thickness."
-            ),
-            Self::ShrinkwrapEmptyVoxels { object, resolution } => write!(
-                f,
-                "Shrinkwrap: '{object}' came back empty at voxel resolution {resolution}. \
-                 Raise the resolution, or switch to the distance-field method."
-            ),
             Self::HullKeptDeforming { object } => write!(
                 f,
                 "Convex Hull: '{object}' is skinned or has blend shapes, so it was left as it is."
@@ -212,23 +171,6 @@ impl fmt::Display for OptWarning {
             Self::HullBadPattern => f.write_str(
                 "Convex Hull: a pattern in its object names does not parse, so nothing was \
                  replaced.",
-            ),
-            Self::ShrinkwrapVoxelFailed { object, detail } => write!(
-                f,
-                "Shrinkwrap: '{object}' could not be voxel remeshed ({detail}), so it was left \
-                 as it is."
-            ),
-            Self::ShrinkwrapFailed { object, detail } => {
-                write!(f, "Shrinkwrap: '{object}' was left as it is — {detail}")
-            }
-            Self::ShrinkwrapResolutionLowered {
-                object,
-                requested,
-                resolution,
-            } => write!(
-                f,
-                "Shrinkwrap: '{object}' would need more memory than a wrap is worth at \
-                 resolution {requested}, so it ran at {resolution} instead."
             ),
             Self::RemeshKeptDeforming { object } => write!(
                 f,
@@ -282,13 +224,23 @@ impl fmt::Display for OptWarning {
 /// when the file reaches an engine.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum ExportNote {
-    /// The viewer's source-property capture had not landed when the export ran.
+    /// The source's own properties were not there to write: the viewer had not
+    /// loaded them yet, or they could not be read.
     CaptureNotLoaded,
-    /// A glTF source written as FBX: what FBX has no place for stays behind.
-    GltfIntoFbx,
-    /// A non-glTF source written as glb: its user properties and textures stay
-    /// behind.
-    FbxIntoGlb,
+    /// What a glTF source has that an FBX has no place for.
+    GltfIntoFbx { lost: Vec<Lost> },
+    /// Custom vertex attributes, which an FBX mesh has no place for.
+    CustomAttributesLeftOut { names: Vec<String> },
+    /// What a source that is not glTF has that a glb has no place for.
+    FbxIntoGlb { lost: Vec<Lost> },
+    /// What no export has a place for, or none laid out as this one is.
+    NotWritten { lost: Vec<Lost> },
+    /// glTF extensions used outside the materials, which import does not read.
+    ExtensionsLeftOut { names: Vec<String> },
+    /// Nodes that kept their place but not what they were.
+    PlainNodes { lost: Vec<Lost> },
+    /// A glb holds triangles, so faces of more sides were split.
+    GlbTriangles,
     /// The glb writer does not write skins, blend shapes or animation yet.
     GlbNoDeform,
     /// glb takes one vertex-colour set; the source had more.
@@ -299,6 +251,10 @@ pub enum ExportNote {
     DeformNotWrittenFlat,
     /// A flat hierarchy has no nodes for animation curves to drive.
     AnimationNotWrittenFlat,
+    /// Nodes with no mesh on them or below, which a flat file has no trace of.
+    FlatNodesLeftOut { count: usize },
+    /// Meshes the source hides, in a file that has no word for it.
+    HiddenPartsShown { count: usize },
     /// Animation layers that belonged to no stack.
     OrphanedAnimationLayers { count: usize },
     /// Animated properties whose target has no counterpart in this export.
@@ -315,27 +271,70 @@ pub enum ExportNote {
     NestedLayeredTextures { count: usize },
     /// A node's parent chain looped; that branch was exported flat.
     ParentChainLooped,
-    /// A node's transform could not be inverted.
-    NonInvertibleTransform { node: String },
+    /// Meshes under a scale of zero, `node` the first of them: their shape was
+    /// already flat when it was read.
+    Squashed { node: String, count: usize },
+}
+
+/// A kind of thing a file can hold, in a note that lists the ones left behind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Lost {
+    Textures,
+    /// What a material says beyond colour, metalness, roughness and emission.
+    MaterialSettings,
+    CustomProperties,
+    /// A glTF's copyright line, and the custom properties of its scene.
+    FileInfo,
+    Pivots,
+    Smoothing,
+    Creases,
+    Holes,
+    PolygonGroups,
+    HiddenEdges,
+    UvSetNames,
+    DisplayLayers,
+    SelectionSets,
+    SmoothPreview,
+    /// Points no face uses.
+    LoosePoints,
+    Lights,
+    Cameras,
+    LodGroups,
+    /// Curves, markers and the other nodes that are neither mesh, bone, light
+    /// nor camera.
+    SpecialObjects,
 }
 
 impl fmt::Display for ExportNote {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::CaptureNotLoaded => f.write_str(
-                "The source's properties had not finished loading: node transforms, materials \
-                 and scene settings were written from what the viewer shows, without textures \
-                 or user properties.",
+                "The source's own properties were not loaded: the file holds what the viewer \
+                 shows, and quads, smoothing, textures, animation and custom properties may be \
+                 missing.",
             ),
-            Self::GltfIntoFbx => f.write_str(
-                "The source is glTF: its nodes and material factors were written, its extras \
-                 and textures were not, since FBX has no place for them. Export as glb to keep \
-                 them.",
+            Self::GltfIntoFbx { lost } => {
+                write!(f, "The FBX has no place for these of the glTF: {lost:?}.")
+            }
+            Self::CustomAttributesLeftOut { names } => write!(
+                f,
+                "The custom vertex attributes {} were not written: FBX has no place for them. \
+                 Export as glb to keep them.",
+                names.join(", ")
             ),
-            Self::FbxIntoGlb => f.write_str(
-                "The source is not glTF: its nodes, geometry and material factors were written, \
-                 its user properties and textures were not.",
+            Self::FbxIntoGlb { lost } => {
+                write!(f, "The glb has no place for these of the model: {lost:?}.")
+            }
+            Self::NotWritten { lost } => write!(f, "Not written: {lost:?}."),
+            Self::ExtensionsLeftOut { names } => write!(
+                f,
+                "What these glTF extensions added was not written: {}.",
+                names.join(", ")
             ),
+            Self::PlainNodes { lost } => write!(f, "Written as plain empty nodes: {lost:?}."),
+            Self::GlbTriangles => {
+                f.write_str("glb holds only triangles: faces of more sides were split.")
+            }
             Self::GlbNoDeform => f.write_str(
                 "Skinning, blend shapes and animation were not written: the glb export does not \
                  write them yet.",
@@ -354,6 +353,14 @@ impl fmt::Display for ExportNote {
             Self::AnimationNotWrittenFlat => f.write_str(
                 "Animation was not written: a flat hierarchy has no nodes for the curves to \
                  drive.",
+            ),
+            Self::FlatNodesLeftOut { count } => write!(
+                f,
+                "{count} node(s) without a mesh were not written: a flat file holds only meshes."
+            ),
+            Self::HiddenPartsShown { count } => write!(
+                f,
+                "{count} part(s) the source hides are written as visible."
             ),
             Self::OrphanedAnimationLayers { count } => write!(
                 f,
@@ -387,10 +394,9 @@ impl fmt::Display for ExportNote {
             Self::ParentChainLooped => {
                 f.write_str("A node's parent chain looped; that branch was exported flat.")
             }
-            Self::NonInvertibleTransform { node } => write!(
+            Self::Squashed { node, count } => write!(
                 f,
-                "'{node}' has a non-invertible transform; its children were exported relative \
-                 to it without it."
+                "{count} mesh(es) are scaled to zero and went out flat, '{node}' first."
             ),
         }
     }

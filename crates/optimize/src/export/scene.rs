@@ -5,11 +5,10 @@
 //! modules each fill one part of a `SceneData`, and [`super::write`] hands the
 //! whole of it to C as flat arrays.
 
-use std::collections::HashMap;
 use std::ffi::CString;
 
+use review_model::LocalTransform;
 use review_model::extras::Prop;
-use review_model::naming::LodRole;
 
 use super::*;
 
@@ -189,15 +188,6 @@ pub(crate) struct SceneData {
     pub(crate) active_stack: i32,
     pub(crate) display_layers: Vec<DisplayLayerData>,
     pub(crate) selection_sets: Vec<SelectionSetData>,
-    /// Source node → the suffixed per-level copies made of it.
-    pub(crate) level_copies: HashMap<usize, Vec<i32>>,
-    /// (source node, level) → that level's copy of it, so the nodes a level
-    /// copies are copied once and shared by every mesh of the level.
-    pub(crate) level_nodes: HashMap<(usize, usize), i32>,
-    /// Each source node's place in the file's own LOD chain, when this export
-    /// writes a generated chain (`naming::lod_roles`); empty otherwise, which
-    /// reads as every node [`LodRole::Plain`].
-    pub(crate) lod_roles: Vec<LodRole>,
 }
 
 impl SceneData {
@@ -228,33 +218,15 @@ impl SceneData {
             active_stack: -1,
             display_layers: Vec::new(),
             selection_sets: Vec::new(),
-            level_copies: HashMap::new(),
-            level_nodes: HashMap::new(),
-            lod_roles: Vec::new(),
-        }
-    }
-
-    /// Whether `node` belongs to an authored LOD level the generated chain
-    /// replaces. Such a node is not written: the generated level of the same
-    /// name stands in its place.
-    pub(crate) fn replaced(&self, node: usize) -> bool {
-        matches!(self.lod_roles.get(node), Some(LodRole::Replaced))
-    }
-
-    /// The node that names the level `leaf`'s mesh belongs to, and whether that
-    /// name already carries a `_LOD<n>` suffix to renumber: the suffixed node of
-    /// an authored chain's source level (`leaf` itself or a group above it), or
-    /// `leaf` with nothing to renumber.
-    pub(crate) fn level_root(&self, leaf: usize) -> (usize, bool) {
-        match self.lod_roles.get(leaf) {
-            Some(LodRole::Source { root }) => (*root, true),
-            _ => (leaf, false),
         }
     }
 
     /// Append `props` to the table and return their range. A property whose
     /// name cannot be a C string is dropped rather than misnamed.
-    pub(crate) fn push_props(&mut self, props: &[Prop]) -> PropRange {
+    pub(crate) fn push_props<'a>(
+        &mut self,
+        props: impl IntoIterator<Item = &'a Prop>,
+    ) -> PropRange {
         let first = self.props.len() as u32;
         for prop in props {
             let Ok(name) = CString::new(prop.name.replace('\0', "")) else {
@@ -297,13 +269,12 @@ pub(crate) struct SettingsData {
     pub(crate) application_version: CString,
 }
 
+#[derive(Default)]
 pub(crate) struct NodeData {
     pub(crate) name: CString,
     pub(crate) parent: i32,
-    pub(crate) translation: [f64; 3],
-    pub(crate) rotation: [f64; 4],
-    pub(crate) scaling: [f64; 3],
-    pub(crate) authored_transform: bool,
+    /// `None` when `props` define the transform, as the source file wrote it.
+    pub(crate) local: Option<LocalTransform>,
     pub(crate) props: PropRange,
     pub(crate) attribute_kind: u32,
     pub(crate) attribute_name: CString,
@@ -317,6 +288,7 @@ pub(crate) struct MaterialData {
     pub(crate) props: PropRange,
     /// A material from the capture: `props` is everything it declared, even
     /// when that is nothing, and the viewer's figures below are never written.
+    /// Otherwise they are, with `props` beside them.
     pub(crate) authored: bool,
     pub(crate) base_color: [f64; 3],
     pub(crate) emissive: [f64; 3],
@@ -346,6 +318,16 @@ pub(crate) struct VideoData {
     pub(crate) props: PropRange,
 }
 
+/// One UV or colour set: its values, and which one each corner of the
+/// polygon-vertex stream takes.
+#[cfg_attr(test, derive(Default))]
+pub(crate) struct CornerSet {
+    pub(crate) name: CString,
+    /// Two each for a UV set, four for a colour set.
+    pub(crate) values: Vec<f64>,
+    pub(crate) indices: Vec<i32>,
+}
+
 #[cfg_attr(test, derive(Default))]
 pub(crate) struct MeshData {
     pub(crate) name: CString,
@@ -356,23 +338,23 @@ pub(crate) struct MeshData {
     pub(crate) face_offsets: Vec<i32>,
     /// How many triangles the faces amount to, for the report.
     pub(crate) triangle_count: usize,
+    /// How many points there are: one per point of the surface, however many
+    /// normals and UVs meet there.
     pub(crate) vertex_count: usize,
+    /// Whether `normals` and `tangents` have an entry per corner of the
+    /// polygon-vertex stream rather than one per point.
+    pub(crate) basis_per_corner: bool,
     pub(crate) normals: Vec<f64>,
-    pub(crate) colors: Vec<f64>,
-    /// `4 * vertex_count` (xyz + handedness), empty when the source authored
-    /// no tangent layer.
+    /// xyz + handedness, empty when the source authored no tangent layer.
     pub(crate) tangents: Vec<f64>,
-    pub(crate) uv_sets: Vec<Vec<f64>>,
-    pub(crate) uv_set_names: Vec<CString>,
+    pub(crate) uv_sets: Vec<CornerSet>,
+    pub(crate) color_sets: Vec<CornerSet>,
     pub(crate) material_slots: Vec<i32>,
     /// Per face; empty for a single-material mesh.
     pub(crate) face_materials: Vec<i32>,
-    pub(crate) color_set_name: Option<CString>,
-    /// Sets beyond the first: name and `4 * vertex_count` values.
-    pub(crate) color_sets: Vec<(CString, Vec<f64>)>,
-    /// Per local vertex, the level vertex it came from (Rust-side only).
+    /// Per point, a level vertex it stands for (Rust-side only).
     pub(crate) level_vertices: Vec<u32>,
-    /// Per local vertex, a source corner it came from (`u32::MAX` unknown).
+    /// Per point, a source corner it came from (`u32::MAX` unknown).
     pub(crate) source_corners: Vec<u32>,
     /// Per exported face / edge, the source face / part edge (`u32::MAX` for
     /// one the stack made).

@@ -108,14 +108,16 @@ impl SceneGpu {
     /// visibility (the filtered list, present only while some mesh is hidden);
     /// otherwise the whole mesh. All three share the mesh vertex buffer. `None` draws
     /// nothing: Wireframe shading draws no surface, solo with nothing resolved shows
-    /// nothing, and an active visibility filter with no list means every mesh is
-    /// hidden.
+    /// nothing, an active visibility filter with no list means every mesh is hidden,
+    /// and a data view the device had no room for has nothing true to show.
     pub(super) fn mesh_draw_list(
         &self,
         scene: &SceneFrame<'_>,
     ) -> Option<(&IndexBuffer, &[MaterialDrawRange])> {
         let mesh = self.active.mesh.as_ref()?;
-        if matches!(scene.debug.shading_mode, ShadingMode::Wireframe) {
+        if matches!(scene.look.debug.shading_mode, ShadingMode::Wireframe)
+            || self.active.surface_refused()
+        {
             return None;
         }
         let selection = scene.selection;
@@ -218,7 +220,7 @@ impl SceneGpu {
         else {
             return;
         };
-        let pipeline = if scene.debug.render_backfaces {
+        let pipeline = if scene.look.debug.render_backfaces {
             &self.lines.depth_prepass_double_sided
         } else {
             &self.lines.depth_prepass

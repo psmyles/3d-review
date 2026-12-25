@@ -17,5 +17,11 @@ image.workspace = true
 # product.json, the one place the product's name and file type are set.
 serde_json.workspace = true
 
+[dev-dependencies]
+# tests/shipped_programs.rs reads product.json and cargo's own metadata.
+serde_json.workspace = true
+# tests/c_bindings reads the Rust side of every C library.
+syn.workspace = true
+
 [lints]
 workspace = true

@@ -1,5 +1,5 @@
 //! The bottom status bar: the Model Stats toggle inset on the left, a
-//! rendering-quality group (IBL / AO / Tonemapper / Anti aliasing) mirrored to the
+//! rendering-quality group (IBL / AO / Tone mapping / Anti aliasing) mirrored to the
 //! right, and the centre span between them — which carries the Opt workspace's
 //! comparison controls, over the split's divider, or in the 3D workspace the
 //! animation transport while a clip is selected. The two never want the slot at
@@ -11,6 +11,7 @@ use crate::assets::{
     ICON_OPT_SPLIT, ICON_OPT_SWAP, ICON_OPT_SYNC, ICON_TONEMAPPER, ICON_UV,
 };
 use crate::docs::Page;
+use crate::keyboard::shortcut;
 use crate::keys;
 use crate::labels;
 use crate::opt_state::OptLayout;
@@ -20,9 +21,9 @@ use crate::state::{
 use crate::theme::{color, font, size};
 use crate::transport;
 use crate::widgets::{
-    Tip, bar_group_rect, bar_group_rect_centered, bar_group_scope, compact_combo,
-    icon_toggle_button, option_toggle, segment_button, tip, tip_when_disabled, toolbar_group_shell,
-    view_toggle,
+    Tip, bar_group_rect, bar_group_rect_centered, bar_group_scope, compact_combo, focus_ring,
+    group_width, icon_group_width, icon_toggle_button, option_toggle, segment_button, tip,
+    tip_when_disabled, toolbar_group_shell, view_toggle,
 };
 use review_model::ModelData;
 use review_render::ViewportBackground;
@@ -39,8 +40,8 @@ fn status_bar_frame() -> egui::Frame {
 pub(crate) fn draw(root: &mut egui::Ui, state: &mut UiState, model: &ModelData) {
     let status_bar_height = size::STATUS_BAR_HEIGHT;
     let group_height = size::TOOLBAR_GROUP_HEIGHT;
-    let single_icon_group_width = size::TOOLBAR_SINGLE_ICON_GROUP_WIDTH;
-    let quint_icon_group_width = size::TOOLBAR_QUINT_ICON_GROUP_WIDTH;
+    let stats_group_width = icon_group_width(1);
+    let quality_group_width = icon_group_width(5);
 
     egui::Panel::bottom("status_bar")
         .exact_size(status_bar_height)
@@ -80,21 +81,17 @@ pub(crate) fn draw(root: &mut egui::Ui, state: &mut UiState, model: &ModelData) 
             let edge_inset = (status_bar_height - group_height) * 0.5;
 
             // Model Stats toggle — single-icon group inset equally on the left.
-            let left_rect = bar_group_rect(
-                bar_rect,
-                false,
-                edge_inset,
-                single_icon_group_width,
-                group_height,
-            );
+            let left_rect =
+                bar_group_rect(bar_rect, false, edge_inset, stats_group_width, group_height);
             bar_group_scope(ui, left_rect, group_height, |ui| {
-                toolbar_group_shell(ui, single_icon_group_width, |ui| {
+                toolbar_group_shell(ui, stats_group_width, |ui| {
                     if icon_toggle_button(
                         ui,
                         &ICON_INFO,
                         state.show_stats,
                         Tip::new(keys::ui_status_bar::MODEL_STATS)
                             .describe(keys::ui_status_bar::MODEL_STATS_DESCRIPTION)
+                            .shortcut(shortcut::MODEL_STATS)
                             .page(Page::Stats),
                     )
                     .clicked()
@@ -104,7 +101,7 @@ pub(crate) fn draw(root: &mut egui::Ui, state: &mut UiState, model: &ModelData) 
                 });
             });
 
-            // Rendering-quality group — Background / IBL / AO / Tonemapper / Anti
+            // Rendering-quality group — Background / IBL / AO / Tone mapping / Anti
             // aliasing in one recessed group mirrored to the right edge. Each tile
             // left-clicks (cycle / toggle, highlighted while non-default / on) and
             // right-clicks to open its options panel, matching the top-toolbar
@@ -113,7 +110,7 @@ pub(crate) fn draw(root: &mut egui::Ui, state: &mut UiState, model: &ModelData) 
                 bar_rect,
                 true,
                 edge_inset,
-                quint_icon_group_width,
+                quality_group_width,
                 group_height,
             );
             // What the view on screen overrides — an overdraw count every one of
@@ -125,7 +122,7 @@ pub(crate) fn draw(root: &mut egui::Ui, state: &mut UiState, model: &ModelData) 
             let tonemap_overridden = state.override_reason(ViewControl::Tonemap);
             let aa_overridden = state.override_reason(ViewControl::AntiAliasing);
             bar_group_scope(ui, right_rect, group_height, |ui| {
-                toolbar_group_shell(ui, quint_icon_group_width, |ui| {
+                toolbar_group_shell(ui, quality_group_width, |ui| {
                     // Viewport background. Left-click cycles the presets (not a
                     // plain toggle, so it stays hand-wired), right-click opens the
                     // Background options panel; highlighted while a non-default
@@ -138,7 +135,6 @@ pub(crate) fn draw(root: &mut egui::Ui, state: &mut UiState, model: &ModelData) 
                             .describe(keys::ui_status_bar::VIEWPORT_BACKGROUND_DESCRIPTION)
                             .with_options()
                             .page(Page::PanelsBackground),
-                        true,
                         background_overridden,
                     );
                     if background.clicked() {
@@ -162,7 +158,6 @@ pub(crate) fn draw(root: &mut egui::Ui, state: &mut UiState, model: &ModelData) 
                             OptionPanel::Environment,
                             Tip::new(keys::ui_status_bar::IBL)
                                 .describe(keys::ui_status_bar::IBL_DESCRIPTION)
-                                .with_options()
                                 .page(Page::PanelsEnvironment),
                             ibl_overridden,
                         );
@@ -182,7 +177,6 @@ pub(crate) fn draw(root: &mut egui::Ui, state: &mut UiState, model: &ModelData) 
                             OptionPanel::Gtao,
                             Tip::new(keys::ui_status_bar::AO)
                                 .describe(keys::ui_status_bar::AO_DESCRIPTION)
-                                .with_options()
                                 .page(Page::PanelsAmbientOcclusion),
                             ao_overridden,
                         );
@@ -197,8 +191,7 @@ pub(crate) fn draw(root: &mut egui::Ui, state: &mut UiState, model: &ModelData) 
                         OptionPanel::Tonemap,
                         Tip::new(keys::ui_status_bar::TONEMAP)
                             .describe(keys::ui_status_bar::TONEMAP_DESCRIPTION)
-                            .with_options()
-                            .page(Page::PanelsTonemapper),
+                            .page(Page::PanelsToneMapping),
                         tonemap_overridden,
                     );
                     option_toggle(
@@ -209,7 +202,6 @@ pub(crate) fn draw(root: &mut egui::Ui, state: &mut UiState, model: &ModelData) 
                         OptionPanel::AntiAliasing,
                         Tip::new(keys::ui_status_bar::ANTI_ALIASING)
                             .describe(keys::ui_status_bar::ANTI_ALIASING_DESCRIPTION)
-                            .with_options()
                             .page(Page::PanelsAntiAliasing),
                         aa_overridden,
                     );
@@ -289,11 +281,7 @@ fn draw_opt_group(ui: &mut egui::Ui, state: &mut UiState, bar_rect: egui::Rect, 
     // The two comparison layouts and the UV view, then the split's camera sync
     // or the overlay's swap; the UV view has neither, and a UV set picker after
     // the group instead.
-    let icons_width = if uv_layout {
-        size::TOOLBAR_TRIPLE_ICON_GROUP_WIDTH
-    } else {
-        size::TOOLBAR_QUAD_ICON_GROUP_WIDTH
-    };
+    let icons_width = icon_group_width(if uv_layout { 3 } else { 4 });
     let uv_picker_width = size::TOOLBAR_OPT_UV_SET_DROPDOWN_WIDTH;
     let spacing = size::TOOLBAR_GROUP_SPACING;
 
@@ -397,6 +385,7 @@ fn draw_opt_group(ui: &mut egui::Ui, state: &mut UiState, bar_rect: egui::Rect, 
                                     .into_owned(),
                             ))
                             .describe(keys::ui_status_bar::SWAP_SIDES_DESCRIPTION)
+                            .shortcut(shortcut::SWAP_SIDES)
                             .page(Page::OptComparison),
                         )
                     })
@@ -434,10 +423,7 @@ fn uv_set_picker(ui: &mut egui::Ui, state: &mut UiState, width: f32) {
         .map_or(0, |level| level.stats.uv_set_count);
     let count = (level_sets.max(state.uv_sets.len()) as u32).max(shown + 1);
     let name = |set: u32| -> String {
-        match state.uv_sets.get(set as usize) {
-            Some(label) => keys::ui_status_bar::uv_set(f64::from(set), label.clone()),
-            None => keys::ui_status_bar::uv_set_unnamed(f64::from(set)),
-        }
+        labels::uv_set(set, state.uv_sets.get(set as usize).map(String::as_str))
     };
     let target = state.opt.unwrap_target();
     let selected = name(shown);
@@ -515,8 +501,8 @@ fn background_group(
     group_height: f32,
     page: Page,
 ) {
-    let bg_group_width = size::TEXTURE_BG_GROUP_WIDTH;
     let segment_w = size::TEXTURE_BG_SEGMENT_WIDTH;
+    let bg_group_width = group_width(TextureBackground::ALL.len(), segment_w);
     let right_rect = bar_group_rect(bar_rect, true, edge_inset, bg_group_width, group_height);
     bar_group_scope(ui, right_rect, group_height, |ui| {
         toolbar_group_shell(ui, bg_group_width, |ui| {
@@ -556,6 +542,7 @@ fn zoom_reset_label(ui: &mut egui::Ui, zoom: f32) -> egui::Response {
         egui::FontId::monospace(font::STATUS_ZOOM),
         text_color,
     );
+    focus_ring(ui, &response, rect, size::TILE_CORNER_RADIUS);
     tip(
         response,
         Tip::new(keys::ui_status_bar::ZOOM)

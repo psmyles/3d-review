@@ -25,7 +25,7 @@ pub(crate) fn option_toggle(
     tooltip: Tip,
     overridden: Option<String>,
 ) -> ViewTile {
-    let tile = view_toggle(ui, icon, *flag, tooltip, true, overridden);
+    let tile = view_toggle(ui, icon, *flag, tooltip.with_options(), overridden);
     if tile.clicked() {
         *flag = !*flag;
     }
@@ -33,6 +33,18 @@ pub(crate) fn option_toggle(
         panels_open.toggle(panel);
     }
     tile
+}
+
+/// How wide a group of `count` tiles is, each `tile` wide: the box's padding, the
+/// tiles, and the gaps between them.
+pub(crate) fn group_width(count: usize, tile: f32) -> f32 {
+    let gaps = count.saturating_sub(1) as f32 * size::TOOLBAR_ICON_GAP;
+    size::TOOLBAR_GROUP_PADDING * 2.0 + count as f32 * tile + gaps
+}
+
+/// [`group_width`] for a group of `count` icon tiles.
+pub(crate) fn icon_group_width(count: usize) -> f32 {
+    group_width(count, size::TOOLBAR_ICON_SIZE)
 }
 
 /// A chrome-bar group rect of `width`×`height`, vertically centered in
@@ -99,16 +111,15 @@ pub(crate) fn toolbar_group_shell(
         egui::Stroke::NONE,
         egui::StrokeKind::Outside,
     );
-    let inner_padding = size::TOOLBAR_GROUP_PADDING;
-    let inner = rect.shrink2(egui::vec2(inner_padding, inner_padding));
-    ui.scope_builder(
+    // A child rather than a scope: the box is allocated already, and a scope would
+    // move the cursor back to the end of its own contents, inside the padding, and
+    // draw the next group that much too close.
+    let mut inner = ui.new_child(
         egui::UiBuilder::new()
-            .max_rect(inner)
+            .max_rect(rect.shrink(size::TOOLBAR_GROUP_PADDING))
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
-        |ui| {
-            ui.spacing_mut().item_spacing.x = size::TOOLBAR_ICON_GAP;
-            add_contents(ui);
-        },
     );
+    inner.spacing_mut().item_spacing.x = size::TOOLBAR_ICON_GAP;
+    add_contents(&mut inner);
     response
 }

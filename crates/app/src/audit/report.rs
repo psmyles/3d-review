@@ -19,11 +19,11 @@ impl App {
         let Some(report) = self.ui.aud.report.clone() else {
             return;
         };
-        let extras = self.scene_extras.as_deref();
+        let extras = self.scene.extras.as_deref();
         let file = extras
             .map(|extras| extras.scene.filename.clone())
             .filter(|name| !name.is_empty())
-            .unwrap_or_else(|| self.scene_model.name.clone());
+            .unwrap_or_else(|| self.scene.model.name.clone());
         let source = ReportSource {
             file,
             // `product.json`'s version, as the About box, the log and the update
@@ -36,14 +36,14 @@ impl App {
         };
         match to_json(
             &report,
-            &self.scene_model,
+            &self.scene.model,
             extras,
             &self.ui.aud.profile,
             &source,
         ) {
             Ok(json) => self.ask(Dialog::SaveAuditReport {
                 json,
-                stem: self.scene_model.name.clone(),
+                stem: self.scene.model.name.clone(),
             }),
             Err(error) => self.notifications.error(keys::app_audit::report_failed(
                 review_labels::audit::explain_audit_error(&error),

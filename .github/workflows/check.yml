@@ -1,0 +1,93 @@
+# The gate, `scripts/check.sh` / `check.ps1`, on the three systems 3D Review runs on.
+#
+# All three, because each compiles code the others never see: the graphics backend
+# (Direct3D 11, Metal, Vulkan), the Explorer and Quick Look extensions, the menu bar. What
+# the gate checks is the scripts' business, so nothing is listed twice: a change that
+# passes there passes here.
+#
+# Two things stay out of it. Signing and packaging run by hand, on the machines that hold
+# the certificates (docs/ARCHITECTURE.md, D12). And GitHub's Macs are virtual machines
+# whose graphics device loses texture writes (https://github.com/eli0shin/horde/pull/139),
+# so the tests that draw run on the other two only: on Windows' own software renderer, and
+# on Mesa's on Linux (D28).
+name: Check
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to a pull request makes the older run's answer worthless; every commit on
+# main keeps its own.
+concurrency:
+  group: check-${{ github.ref }}-${{ github.event_name == 'pull_request' || github.sha }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+  # Nothing is debugged here, and the machines' disks are small. Never RUSTFLAGS: that
+  # variable replaces the flags in `.cargo/config.toml`, the static C runtime among them
+  # (D25).
+  CARGO_PROFILE_DEV_DEBUG: 0
+
+jobs:
+  gate:
+    name: ${{ matrix.system }}
+    runs-on: ${{ matrix.machine }}
+    timeout-minutes: 90
+    strategy:
+      # One system failing says nothing about the others.
+      fail-fast: false
+      matrix:
+        include:
+          - system: Windows
+            machine: windows-latest
+          - system: macOS
+            machine: macos-latest
+            options: --no-gpu
+          - system: Linux
+            machine: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      # The models and textures are in Git LFS, whose downloads count against the
+      # repository's monthly quota. So they are kept in the cache, one copy for all three
+      # systems, under a digest of their own digests, and downloaded only when one of
+      # them has changed.
+      - name: Name the LFS files
+        id: lfs
+        shell: bash
+        run: echo "digest=$(git lfs ls-files --long | cut -d ' ' -f 1 | sort | git hash-object --stdin)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v6
+        with:
+          path: .git/lfs
+          key: lfs-${{ steps.lfs.outputs.digest }}
+          enableCrossOsArchive: true
+      - name: Get the LFS files
+        run: git lfs pull
+
+      # The `stable` that rust-toolchain.toml asks for; the machine's own may be older.
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal --component clippy --component rustfmt
+      - uses: Swatinem/rust-cache@v2
+
+      # What README.md asks of a Linux machine that has a compiler: the Vulkan headers and
+      # loader, and a driver, here Mesa's, which draws without a graphics card.
+      - name: Install Vulkan
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends libvulkan-dev mesa-vulkan-drivers
+
+      - name: Run the gate
+        if: runner.os != 'Windows'
+        run: scripts/check.sh ${{ matrix.options }}
+      - name: Run the gate
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: scripts/check.ps1

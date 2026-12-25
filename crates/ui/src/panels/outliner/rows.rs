@@ -12,7 +12,7 @@ use crate::docs::Page;
 use crate::keys;
 use crate::state::UiState;
 use crate::theme::{color, size};
-use crate::widgets::{Tip, tip};
+use crate::widgets::{Tip, focus_ring, tip};
 
 /// Draw the `visible` slice of one flattened list as full-width rows, inside a
 /// `ScrollArea::show_rows` that has laid out room for all of them. Reads state
@@ -113,6 +113,7 @@ pub(super) fn draw_rows(
                 1.0
             };
             egui::collapsing_header::paint_default_icon(ui, openness, &arrow);
+            focus_ring(ui, &arrow, arrow_rect, size::OUTLINER_ICON_ROUNDING);
             if arrow.clicked() {
                 output.toggled_collapse = Some(row.node);
             }
@@ -189,6 +190,8 @@ pub(super) fn draw_rows(
                 Tip::new(keys::ui_outliner::HIDE_MESH)
                     .describe(keys::ui_outliner::hide_mesh_description(modifier))
             };
+            let ring = eye_rect.expand(size::FOCUS_RING_GAP);
+            focus_ring(ui, &eye, ring, size::OUTLINER_ICON_ROUNDING);
             tip(eye, eye_tip.page(Page::OutlinerInspector));
 
             let icon = if hidden {
@@ -236,6 +239,7 @@ pub(super) fn draw_rows(
             galley,
             text_color,
         );
+        focus_ring(ui, &response, row_rect, size::OUTLINER_ROW_ROUNDING);
 
         // ── Interaction ─────────────────────────────────────────────────────
         // The arrow and the eye sit inside the row, so a click on either must not

@@ -10,21 +10,23 @@
 //! read, because a settings file that has picked up a key from a newer build must
 //! not stop this one starting.
 //!
-//! The viewer writes only the keys it owns — [`REMEMBER_KEY`], [`TRACY_KEY`],
-//! [`RELOAD_KEY`], [`RECENT_KEY`] and everything under [`OPTIONS_PREFIX`] — and carries every other
-//! line through a save untouched, so
-//! a hand-set `locale`, a comment, or a key only a newer build knows survives this
-//! one rewriting the file. What the remembered values *are* is `review_ui`'s
-//! business ([`UiState::remembered_options`]); this module only owns the file.
+//! A save writes only the keys it owns — [`REMEMBER_KEY`], [`TRACY_KEY`],
+//! [`RELOAD_KEY`], [`RECENT_KEY`] and everything under [`OPTIONS_PREFIX`] — and
+//! carries every other line through untouched, so a hand-set `locale`, a comment,
+//! or a key only a newer build knows survives this one rewriting the file. That is
+//! also what keeps [`CLI_NOTICE_KEY`]: it is written once and never again. What the
+//! remembered values *are* is `review_ui`'s business
+//! ([`UiState::remembered_options`]); this module only owns the file.
 
 use std::path::{Path, PathBuf};
 
 use review_ui::UiState;
 
 use crate::App;
+use crate::paths::{config_file, write_config_file};
 use crate::recent::MAX_RECENT_FILES;
 
-/// The file's name inside `<config dir>/<app name>/`.
+/// The file's name in the config directory.
 const SETTINGS_FILE: &str = "settings.cfg";
 
 /// Whether the option-window values are carried into the next session.
@@ -41,6 +43,10 @@ const RELOAD_KEY: &str = "reload_changed_files";
 /// first — the order the menu lists them in.
 const RECENT_KEY: &str = "recent_file";
 
+/// Set once the note about putting `review3d-cli` on the PATH has been shown, so it
+/// is not shown again at every launch.
+const CLI_NOTICE_KEY: &str = "cli_notice_shown";
+
 /// The namespace the remembered option-window values are written under, so the
 /// save can tell its own lines from everyone else's.
 const OPTIONS_PREFIX: &str = "options.";
@@ -51,9 +57,13 @@ const OPTIONS_PREFIX: &str = "options.";
 /// rather than matched exactly, so a tag with no catalog of its own lands on the
 /// nearest one and finally on English.
 pub(crate) fn locale() -> Option<String> {
-    read_entries()
-        .into_iter()
-        .find_map(|(key, value)| (key == "locale").then_some(value))
+    chosen_locale(&read_entries())
+}
+
+/// The language `entries` names. A `locale` with nothing after it chooses none.
+fn chosen_locale(entries: &[(String, String)]) -> Option<String> {
+    let (_, tag) = entries.iter().find(|(key, _)| key == "locale")?;
+    (!tag.is_empty()).then(|| tag.clone())
 }
 
 /// Whether the user has asked for Tracy profiling at every launch. Read by `main`
@@ -62,6 +72,18 @@ pub(crate) fn tracy_profiler() -> bool {
     read_entries()
         .iter()
         .any(|(key, value)| key == TRACY_KEY && value == "true")
+}
+
+/// Whether the note about putting `review3d-cli` on the PATH was shown at an earlier
+/// launch.
+pub(crate) fn cli_notice_shown() -> bool {
+    notice_shown(&read_entries())
+}
+
+fn notice_shown(entries: &[(String, String)]) -> bool {
+    entries
+        .iter()
+        .any(|(key, value)| key == CLI_NOTICE_KEY && value == "true")
 }
 
 /// Restore the saved preferences into `ui`: the Tracy switch and the recent
@@ -80,7 +102,7 @@ fn apply_entries(ui: &mut UiState, entries: &[(String, String)]) {
         .any(|(key, value)| key == RELOAD_KEY && value == "false");
     ui.recent_files = entries
         .iter()
-        .filter(|(key, _)| key == RECENT_KEY)
+        .filter(|(key, value)| key == RECENT_KEY && !value.is_empty())
         .map(|(_, value)| PathBuf::from(value))
         .take(MAX_RECENT_FILES)
         .collect();
@@ -101,11 +123,21 @@ impl App {
     /// Write the settings file from the current state: the switch always, and the
     /// option-window values only while it is on — so turning it off is also what
     /// clears them, and the next launch starts from the defaults.
+    pub(crate) fn persist_settings(&self) {
+        self.rewrite_settings(|existing| settings_text(existing, &self.ui));
+    }
+
+    /// Note in the settings file that the user has been told about `review3d-cli`.
+    pub(crate) fn remember_cli_notice(&self) {
+        self.rewrite_settings(with_cli_notice);
+    }
+
+    /// Replace the settings file with what `rewrite` makes of it.
     ///
     /// A gate run neither reads nor writes it: the two builds being compared
     /// have to render the same thing, and whatever this box last remembered is
     /// not that.
-    pub(crate) fn persist_settings(&self) {
+    fn rewrite_settings(&self, rewrite: impl FnOnce(&str) -> String) {
         if self.gate.is_some() {
             return;
         }
@@ -127,23 +159,19 @@ impl App {
                 return;
             }
         };
-        let contents = settings_text(&existing, &self.ui);
+        let contents = rewrite(&existing);
 
-        if let Some(dir) = path.parent()
-            && let Err(error) = std::fs::create_dir_all(dir)
-        {
-            log::warn!(
-                "failed to create settings directory {}: {error}",
-                dir.display()
-            );
-            return;
-        }
-        // Replaced rather than overwritten, as `window.cfg` is: a process killed
-        // mid-write would otherwise leave half a file.
-        if let Err(error) = review_optimize::write_bytes_replacing(&path, &contents) {
-            log::warn!("failed to save settings {}: {error}", path.display());
+        if let Err(error) = write_config_file(&path, &contents) {
+            log::warn!("failed to save settings {error}");
         }
     }
+}
+
+/// `existing` with the CLI notice noted as shown.
+fn with_cli_notice(existing: &str) -> String {
+    let mut text: String = existing.lines().map(|line| format!("{line}\n")).collect();
+    text.push_str(&format!("{CLI_NOTICE_KEY}=true\n"));
+    text
 }
 
 /// The new file: every line of `existing` the viewer does not own, in order,
@@ -193,10 +221,7 @@ fn storable_path(path: &Path) -> Option<&str> {
 }
 
 pub(crate) fn settings_file() -> Option<PathBuf> {
-    let mut path = dirs::config_dir()?;
-    path.push(crate::APP_NAME);
-    path.push(SETTINGS_FILE);
-    Some(path)
+    config_file(SETTINGS_FILE)
 }
 
 /// The settings file's text: empty when there is no file yet, an error when
@@ -208,9 +233,11 @@ fn read_settings(path: &Path) -> std::io::Result<String> {
     }
 }
 
-/// Every `key=value` line of the file with a non-empty value, in file order. An
-/// absent file is simply empty; an unreadable one is too, with a warning, since
-/// the defaults are the only thing to start from either way.
+/// Every `key=value` line of the file, in file order. A value can be empty: a list
+/// the user has emptied is written as one, and it is for the reader of a key to say
+/// that nothing is no answer to it. An absent file is simply empty; an unreadable
+/// one is too, with a warning, since the defaults are the only thing to start from
+/// either way.
 fn read_entries() -> Vec<(String, String)> {
     let Some(path) = settings_file() else {
         return Vec::new();
@@ -227,7 +254,6 @@ fn read_entries() -> Vec<(String, String)> {
 fn parse_entries(text: &str) -> Vec<(String, String)> {
     text.lines()
         .filter_map(parse_line)
-        .filter(|(_, value)| !value.is_empty())
         .map(|(key, value)| (key.to_owned(), value.to_owned()))
         .collect()
 }
@@ -277,7 +303,44 @@ mod tests {
             [
                 ("unknown".to_owned(), "3".to_owned()),
                 ("locale".to_owned(), "pt-BR".to_owned()),
+                ("empty".to_owned(), String::new()),
             ]
+        );
+        assert_eq!(chosen_locale(&entries).as_deref(), Some("pt-BR"));
+    }
+
+    /// A list the user has emptied is an answer: it stays empty, rather than coming
+    /// back as the names the viewer starts with.
+    #[test]
+    fn an_emptied_list_of_collider_names_stays_empty() {
+        let mut ui = UiState {
+            remember_settings: true,
+            ..UiState::default()
+        };
+        assert!(!ui.colliders.names.is_empty(), "there are names to remove");
+        ui.colliders.names.clear();
+        let text = settings_text("", &ui);
+        let mut restored = UiState::default();
+        apply_entries(&mut restored, &parse_entries(&text));
+        assert_eq!(restored.remembered_options(), ui.remembered_options());
+        assert!(restored.colliders.names.is_empty());
+    }
+
+    /// Where nothing is no answer, a key left without a value is one that is not
+    /// there: no language, no recent file, the setting at its default.
+    #[test]
+    fn a_key_with_no_value_chooses_nothing() {
+        let entries = parse_entries(
+            "locale=\nrecent_file=\nremember_settings=true\n\
+             options.ambient_occlusion.radius=\noptions.wireframe.color=\noptions.tonemapper.enabled=\n",
+        );
+        assert_eq!(chosen_locale(&entries), None);
+        let mut restored = UiState::default();
+        apply_entries(&mut restored, &entries);
+        assert!(restored.recent_files.is_empty());
+        assert_eq!(
+            restored.remembered_options(),
+            UiState::default().remembered_options()
         );
     }
 
@@ -306,6 +369,18 @@ mod tests {
         apply_entries(&mut restored, &parse_entries(&text));
         assert!(restored.remember_settings);
         assert_eq!(restored.remembered_options(), ui.remembered_options());
+    }
+
+    /// The note about the command line tool is shown once: from then on the file
+    /// says so, whatever else later sessions save into it.
+    #[test]
+    fn the_cli_notice_is_noted_for_good() {
+        let shown = |text: &str| notice_shown(&parse_entries(text));
+        assert!(!shown(""));
+        let noted = with_cli_notice("locale=de");
+        assert_eq!(noted, "locale=de\ncli_notice_shown=true\n");
+        assert!(shown(&noted));
+        assert!(shown(&settings_text(&noted, &UiState::default())));
     }
 
     /// Turning the switch off is what drops the remembered values, so the next

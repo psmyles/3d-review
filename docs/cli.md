@@ -1,11 +1,12 @@
 # review3d-cli
 
 `review3d-cli` runs the Opt and Aud workspaces' work without opening the viewer:
-optimizing models into LODs and FBX files, checking them against an engine's
-rules, and reading their stats. It is a console program shipped beside the viewer,
-built for scripts, build pipelines and Launcher tools. Everything it does is a
-library call the viewer also makes, so a run measures and writes exactly what the
-viewer would.
+optimizing models into LODs, checking them against an engine's rules, reading
+their stats and drawing pictures of them. It is a console program shipped beside
+the viewer, built for scripts, build pipelines and Launcher tools. Everything it
+does is a library call the viewer also makes, so a run measures and writes exactly
+what the viewer would. **Copy review3d-cli command**, in the viewer's Opt list and
+audit profile, gives the command for the model and the settings on screen.
 
 Up to 0.8.0 it was called `review-cli`, and 0.9.0's pre-release builds called it
 `3d-review-cli` - a name PowerShell cannot run as typed, since it reads `3d` as a
@@ -19,6 +20,7 @@ folder, and on macOS **Install Command Line Tool...** removes an old
 review3d-cli optimize <models or folders>... --out <folder> [options]
 review3d-cli check    <models or folders>... | --staged [options]
 review3d-cli info     <models or folders>... [options]
+review3d-cli render   <models or folders>... --out <folder> [options]
 review3d-cli rules check <rules.json>
 review3d-cli rules explain <files>... --rules <rules.json>
 review3d-cli rules catalog
@@ -29,15 +31,20 @@ It is also the model half of **Asset Check**, which checks the art committed to 
 Unity project against a technical artist's rules: `check --rules`, `--results`,
 `--staged` and the `rules` commands (see [Asset Check](#asset-check) below). Up to
 0.10.0 `check` was called `audit`; every checker now has the same commands
-(Lookout's `docs/CHECKERS.md`).
+(Lookout's `docs/CHECKERS.md`). `audit` still runs it, with a line on standard error
+saying what it is called now.
 
 ## Where it is installed
 
 | | |
 |---|---|
 | Windows | `review3d-cli.exe` beside `3d-review.exe`, in the install folder the Uninstall key `{B6F4B0E9-2E1B-4C3A-9D2F-3D5E7A1C0F42}_is1` names as `InstallLocation` (`%LOCALAPPDATA%\Programs\3D Review` by default: the install is per-user only; an older all-users install was in `C:\Program Files\3D Review`). Setup's **Add 3D Review to my PATH** task, off by default, puts that folder on the user's PATH. |
-| macOS | `3D Review.app/Contents/MacOS/review3d-cli`. Find the app by its bundle id, `com.psmyles.3d-review` (`mdfind "kMDItemCFBundleIdentifier == 'com.psmyles.3d-review'"`). A `scripts/dev-app.sh` bundle has it too. The .dmg cannot install anything itself, so the app does it: **3D Review > Install Command Line Tool...** symlinks `/usr/local/bin/review3d-cli` to that binary, asking for an administrator password when the folder needs one, and a notice says so at launch while no `review3d-cli` is on the PATH. The link follows the app's updates, and breaks if the app is moved (the launch notice then comes back). |
+| macOS | `3D Review.app/Contents/MacOS/review3d-cli`. Find the app by its bundle id, `com.psmyles.3d-review` (`mdfind "kMDItemCFBundleIdentifier == 'com.psmyles.3d-review'"`). A `scripts/dev-app.sh` bundle has it too. The .dmg cannot install anything itself, so the app does it: **3D Review > Install Command Line Tool...** symlinks `/usr/local/bin/review3d-cli` to that binary, asking for an administrator password when the folder needs one. A notice says so once, at the first launch without a `review3d-cli` on the PATH. The link follows the app's updates, and breaks if the app is moved; installing again mends it. |
 | Linux | `review3d-cli` at the top of the folder `3d-review-<version>-linux-x86_64.tar.gz` unpacks to (`scripts/build-linux.sh` makes it). Unpack it anywhere, then put the folder on the PATH or have the tool that calls it name the binary's path. From a checkout, `cargo xtask register` installs that same folder for the current user in `~/.local/lib/3d-review` and links `~/.local/bin/review3d-cli` (and `3d-review`) to it; `cargo xtask unregister` takes it out. It needs glibc at least as new as the build machine's (the script prints the floor) and `libstdc++`. |
+
+The presets that come with it (see [optimize](#optimize)) are files as well, in a
+`presets` folder: beside the tool on Windows and Linux, and in
+`3D Review.app/Contents/Resources` on macOS.
 
 ## The contract
 
@@ -47,7 +54,8 @@ These rules hold for every command, and they are what a tool calling it can rely
   answer.
 - **Exit status 2**: the command line could not be followed (an unknown option, an
   option with no value, a value it does not take, no models given, `--rules`
-  with `--profile`). Nothing ran and no report was written, and a report or
+  with `--profile`, a `render` option that would do nothing with the others, such
+  as `--curves` without `--clip`). Nothing ran and no report was written, and a report or
   results an earlier run left at the line's `--report` or `--results` path are
   deleted.
 - **Exit status 0**: everything worked. Skipping a model under `--if-exists skip`
@@ -55,15 +63,28 @@ These rules hold for every command, and they are what a tool calling it can rely
 - **Exit status 1**: anything else. A model that could not be read or written, a
   preset or profile that could not be read, no models found, an audit finding at
   `--fail-on` or worse, or a report or results that could not be written.
+- **No option is ignored quietly.** One that would do nothing with the others given
+  is a line `render` can't follow. `optimize` can tell only once it has read the
+  preset and found the models, so it says so on standard error and goes on; it says
+  which of a preset's settings this version doesn't know in the same way. A preset
+  with an operation this version doesn't have (Shrinkwrap was removed in 0.12.0, and
+  a newer version may have more) can't be read: what it would write is not what the
+  preset is for.
 - **A batch never stops early.** Every model is tried, each failure is printed and
-  recorded, and the exit status gives the verdict at the end.
+  recorded, and the exit status gives the verdict at the end. A model that runs
+  into a bug in 3D Review itself is one more failure, and the rest still go on.
+- **Several models are worked on at once**, up to six on a machine with the cores
+  for it, and fewer when their files are big, so a folder of scans doesn't fill
+  the memory. (`render` draws one after another: there is one GPU.) Each model's lines come out together and in the models' order, so
+  the output, the report and the files are the same however the work fell.
 - **`--report <file.json>`** writes an account of the run (below). It is written
   whenever the command line was accepted, even when the run stopped before the
   first model, and a report left at that path by an earlier run is deleted first,
   on a refused command line too. So after any run, the file is this run's or is
   not there.
 - **Plain lines.** Results go to standard output, problems to standard error,
-  each a whole line in the reader's language. A line that reports a problem keeps
+  each a whole line in the reader's language. With `--report -` standard output
+  holds the report and nothing else, and all of it goes to standard error. A line that reports a problem keeps
   its wording from one release to the next, so a tool can match on it. Writes to a
   closed pipe are ignored, never fatal. Each model's first line (`[3/12]
   chair.fbx`) is yellow in a terminal known to show colour: on macOS and Linux,
@@ -79,7 +100,8 @@ Two rules make it easy to fill in a command line from a form:
 
 - **An empty value is the same as leaving the option out.** `--preset ""` means
   no preset, so a setting nobody filled in can still be passed.
-- **A list is one value, separated by commas.** `--lods 0.5,0.25`.
+- **A list is one value, separated by commas.** `--lods 0.5,0.25`. The last one
+  of an option wins, but for `render`'s lists, which go on.
 
 Option values may also be written `--option=value`. `--` ends the options, and
 everything after it is a model. Relative paths resolve against the working folder.
@@ -96,13 +118,13 @@ fetches it.
 
 ## Options every model command takes
 
-`optimize`, `check` and `info`; the `rules` commands take none of these.
+`optimize`, `check`, `info` and `render`; the `rules` commands take none of these.
 
 | Option | |
 |---|---|
 | `--files-from <list>` | Also work on the models and folders listed in this file, one per line. |
 | `--recurse` | Also look in the folders inside each folder. |
-| `--report <file>` | Write the run's report to this JSON file. Its folder is created if needed. |
+| `--report <file>` | Write the run's report to this JSON file. Its folder is created if needed. `-` writes it to standard output, for a pipe (a file of that name is `./-`). |
 | `--progress-bar auto\|on\|off` | `auto` (the default) shows the terminal's progress bar where it is known to be shown. |
 
 `--files-from` exists because Windows limits a command line to about 32,000
@@ -120,6 +142,7 @@ status 0, where models and folders on the line that hold none are a problem.
 ```text
 review3d-cli optimize props --recurse --out build/lods --lods 50%,25%,12.5%
 review3d-cli optimize hero.fbx --preset presets/hero.json --out build --if-exists replace
+review3d-cli optimize crate.fbx --preset collision --suffix _collision --out build
 ```
 
 Runs an operation stack over each model and writes the result as FBX or glb,
@@ -129,7 +152,7 @@ as the Opt workspace's Export does.
 |---|---|
 | `--out <folder>` | Required. Where the models are written. A model found in a folder keeps its place below it: `props/crates/a.fbx` under `--out build` is written to `build/crates/a.fbx`. |
 | `--jobs <file>` | Also work on the models this file lists, each with options of its own (see [A job list](#a-job-list)). |
-| `--preset <file>` | A preset saved from the Opt workspace (**Save preset**). Its per-object settings are matched to each model's objects by name, as **Load preset** does. One that matches nothing is dropped, with a warning. |
+| `--preset <name or file>` | One of [the presets that come with the tool](#the-presets-that-come-with-it), by name, or a preset saved from the Opt workspace (**Save preset**). A saved one's per-object settings are matched to each model's objects by name, as **Load preset** does. One that matches nothing is dropped, with a warning. A setting this version doesn't know, misspelt or from a newer one, does nothing, and a line names it. |
 | `--lods <targets>\|none` | The LOD chain, at most 8 levels: shares of the triangles (`0.5,0.25` or `50%,25%`), numbers of triangles (`750t,375t`), or a mix. Replaces the preset's chain. A level the preset already has keeps its error limit, and a new one gets the one before it (0.01 by default, at every level). `none` turns the preset's chain off. |
 | `--reduce <target>` | Simplify the model itself to this share of its triangles (`0.5`, `50%`), or to this many (`1500t`), before any LODs are made. Sets the preset's Reduce, or adds one before the chain. |
 | `--target-error <limit>` | The error limit of the Reduce and of every LOD level, `0` to `1`: how far the surface may move, as a share of the model's size (`0.01` by default), or in its own units with the `error-absolute` flag. A level stops short of its target rather than go past it, so `1` lets every level reach its target whatever it costs the shape. |
@@ -139,7 +162,7 @@ as the Opt workspace's Export does.
 | `--max-distance <share>\|none` | The farthest any object's surface may move from the model as it came, as a share of the object's size (`0.01`, `1%`). The same way. |
 | `--packaging single-file\|file-per-lod` | `single-file` writes one FBX holding `Name_LOD0`...`Name_LODn`. `file-per-lod` writes `name_LOD0.fbx`, `name_LOD1.fbx`... A run with no chain writes `name.fbx` either way. |
 | `--hierarchy rebuild\|flat` | `rebuild` keeps the model's hierarchy; `flat` writes every mesh at the top level, in world space. |
-| `--format binary\|ascii\|glb` | What to write: binary FBX (the default), ASCII FBX, or glb (binary glTF). A glb keeps a glTF model's extras, materials and custom attributes; see [glb output](#glb-output). |
+| `--format binary\|ascii\|glb` | What to write: binary FBX, ASCII FBX, or glb (binary glTF). Without it a glTF model is written as glb, which keeps its extras, materials and custom attributes (see [glb output](#glb-output)), and any other model as the preset says, or as binary FBX. |
 | `--tangents source\|mikktspace\|none` | What a glb writes as `TANGENT`: the source's own where it had them (the default), MikkTSpace tangents worked out from the written positions, normals and first UV set on every primitive with UVs, or none. |
 | `--strip-custom-attributes` | Leave the custom vertex attributes (glTF names starting with `_`, such as `_CAD_FACE`) out of a glb, for the files a game loads. |
 | `--suffix <text>` | Added to each file name, before the extension and any `_LOD<n>`. |
@@ -160,6 +183,25 @@ the shape, and an object never gains triangles. `--packaging`, `--hierarchy` and
 override the preset's export settings. Added operations go in front of any reorder
 operation (vertex cache, overdraw, vertex fetch), which only pays off when nothing
 changes the triangles after it.
+
+### The presets that come with it
+
+| `--preset` | What it does |
+|---|---|
+| `cleanup` | Merges the vertices that are the same in everything, drops empty and repeated triangles, and puts the rest in the order a GPU reads fastest. The model looks the same as before. |
+| `lod-chain` | `cleanup`, then LODs with 50%, 25% and 12.5% of the triangles, at error limits of 1%, 2% and 4% of the model's size. |
+| `mobile` | `cleanup`, with the model itself brought down to 25% of its triangles, at an error limit of 2% and with no object's volume changed by more than 5%. |
+| `collision` | Each object replaced by its convex hull, of at most 32 vertices: a collision mesh for a physics engine. A skinned object is left as it is, with a warning. |
+
+A level stops short of its target rather than pass its limit, so a model with little
+to spare keeps more triangles than the share says. `lod-chain` and `mobile` simplify
+across seams, where the texture layout or the shading breaks: without it a model with
+many seams stops far above its targets. The other options go on top of a preset as
+usual: `--preset lod-chain --lods 60%,30%` keeps everything but the shares.
+
+A name is taken in any case, and a file that is called the same is reached by a path:
+`./cleanup`. The same presets are files too, to open in the Opt workspace (**Load
+preset**) and go on from there; see [Where it is installed](#where-it-is-installed).
 
 ### A job list
 
@@ -218,7 +260,7 @@ an AO bake, exclude it in the preset.
 
 ### glb output
 
-`--format glb` writes binary glTF 2.0, from a glTF model or any other:
+A glTF model is written as binary glTF 2.0, and with `--format glb` any other is:
 
 - The scene graph as it was: every node, with its own translation, rotation and
   scale (or matrix) and its `extras`; each mesh's name and `extras`. A LOD chain
@@ -235,8 +277,14 @@ an AO bake, exclude it in the preset.
   so a glb run through a stack that changes nothing comes out byte for byte the
   same as it went in, once it has been through once.
 - A model from FBX is turned from its own axes into glTF's (+Y up), with its
-  material factors; its textures and user properties are not written, and the
-  notes say so. Skins, blend shapes and animation are not written yet.
+  material factors. Its textures, custom properties, pivots, smoothing and
+  creases are not written, and faces of more than three sides are split.
+- Skins, blend shapes and animation are not written yet.
+- A glb can hold 4 GB at most. A model that needs more fails, and none of its
+  files is written: use `--packaging file-per-lod`, or an FBX.
+
+Whatever a file leaves behind, glb or FBX, is printed once for the model and is
+in the report's `notices`; nothing is mentioned that the model did not have.
 
 The custom attributes are also what the simplifier keeps: a vertex whose
 `_CAD_FACE` differs from its neighbour's is never merged with it, so no triangle
@@ -268,11 +316,6 @@ one line per failing check, worst first. With `--rules`, the lines before them
 say the type the rules gave the model and why, or that it gets the Models
 defaults, its mode when it's Enforce, and the later types it also meets.
 
-Several models are checked at once, up to four on a machine with the cores for
-it: loading a model is one thread's work, so a batch finishes in a fraction of
-the time. Each model's lines are said in the models' order once it is done, so
-the output, the report and the results are the same however the work fell.
-
 ### A profile file
 
 **Save profile** writes every rule's setting, in the shape of a category's
@@ -281,7 +324,7 @@ the output, the report and the results are the same however the work fell.
 ```json
 {
   "version": 2,
-  "generator": "3D Review audit v0.11.0",
+  "generator": "3D Review audit v0.12.0",
   "name": "Prop",
   "set": "unity",
   "defaults": {
@@ -358,10 +401,15 @@ its Git LFS object; one that has not is read in place. Every other staged file i
 left out. A commit with no models in it is a run with nothing to do: exit status
 0, with no files in the results.
 
+A `.gltf` that keeps its geometry in a `.bin` is both files. A commit that touches
+only the `.bin`, or takes it away, checks the model, and the two are read as they
+are staged. A `.bin` that isn't in the commit is a problem, since the model would
+open for nobody else: the model is `unreadable` and the run fails.
+
 With `--rules`, each model's results are cached in `.git/asset-check/cache/`
 (the repository's common git folder, shared by its worktrees), keyed on the staged
-content, its path, the rules and this tool's version. A model
-already checked is not checked again: the Fork command's check fills the cache,
+content of every file it is made of, its path, the rules and this tool's version. A
+model already checked is not checked again: the Fork command's check fills the cache,
 and the hook's check of the same commit is then all but instant. A cached model's
 report entry says `"cached": true` and has no `audit` document; its lines say it
 is unchanged. Entries unused for 30 days are removed.
@@ -375,7 +423,7 @@ index a hook reads is the one git itself is committing.
 {
   "schema": "asset-check.results",
   "version": 2,
-  "tool": { "name": "review3d-cli", "version": "0.11.0" },
+  "tool": { "name": "review3d-cli", "version": "0.12.0" },
   "rules": { "commit": "1a2b3c4", "digest": "sha256:..." },
   "context": { "branch": "main" },
   "findings": [],
@@ -395,7 +443,7 @@ index a hook reads is the one git itself is committing.
           "rule": "geometry.triangle_budget", "severity": "error", "title": "Triangle budget",
           "what": "Parts, or the whole file, with more triangles than the profile allows. Found in one object. Measured 8200; the profile allows at most 5000.",
           "why": "Triangles cost memory and draw time on every frame the asset is seen.",
-          "how": "Reduce the mesh, or split detail into LODs. The Opt workspace can do both.",
+          "how": "Reduce the mesh, or split detail into LODs. In the Opt workspace, Reduce does the first and Generate LODs the second.",
           "note": "Quest budget for props.",
           "measured": { "value": 8200, "unit": "count", "total": 1 },
           "limit": { "max": 5000, "unit": "count" },
@@ -482,36 +530,93 @@ uploads, and the same as its GPU vertex count unless the file repeats a vertex.
 ## render
 
 ```text
-review3d-cli render parts/*.glb --frame each --views "iso;front" --look matte,uv-stretch --out sheets --report sheets/render.json
+review3d-cli render parts --frame each --views "iso;front" --look matte,uv-stretch --out sheets --report sheets/render.json
+review3d-cli render hero.fbx hero.fbx@lods:50%,25% --look shaded-wire --compare --out compare
 ```
 
-Pictures of models, drawn headlessly through the viewer's own renderer: one
+Pictures of models, drawn without a window through the viewer's own renderer: one
 contact sheet per look, a row per model (labelled with its size in metres) and a
 column per view. It needs a GPU, or on Linux a software Vulkan driver such as
 Mesa's lavapipe; one call starts it once for every model given.
 
+Each model is drawn as the viewer opens it. A skinned one stands in the pose its
+file leaves it in, not the pose it was bound to its bones in, unless
+`--clip <n>[:<frame>]` poses it on a frame of one of its animations.
+
 The drawing is done by the render engine, `review3d-render`, installed beside
-`review3d-cli`; every other command works without it, and without a GPU. The
-arguments after `render` are the engine's (`review3d-cli render --help` lists
-them all): models (`.fbx`, `.glb`, `.gltf`, each optionally `@<preset.json>` or
-`@lods` to render an operation stack's output, and `#<level>` for one level);
-`--views` (named views or `yaw,pitch[,zoom]`); `--look` (`shaded`, `matte`,
-`normals`, `wire`, `shaded-wire`, `checker`, `texel-density`, `uv-stretch`,
-`palette`, and `red`, `green` or `blue` for one vertex color channel alone as
-grey, as a bake into it reads);
-`--size`, `--background`, `--grid`, `--transparent`, `--singles` (each cell as
-its own image too); and:
+`review3d-cli`; every other command works without it, and without a GPU. It has no
+command line of its own.
+
+### What to draw of a model
+
+| Behind its name | |
+|---|---|
+| `@<preset>` | What this preset makes of it, a row per level: a file, or the name of one that comes with the tool, as `optimize --preset` takes them. A saved preset's per-object settings are matched to the model's objects by name, as `optimize` does. |
+| `@lods[:<targets>][/<error>]` | LODs of it at these targets, as `optimize --lods` takes them, and an error limit: `chair.fbx@lods:50%,1500t/0.02`. `0.5,0.25,0.125` when it names none. |
+| `#<n>` | One level: that LOD of what the preset or `@lods` makes, or the file's own `_LOD<n>` parts. `#LOD2` is the same as `#2`. |
+| `#all` | Each of the file's own levels, a row each. |
+
+A file or folder that is there under its whole name, `@` or `#` and all, is that
+file or folder. The same endings work in a `--files-from` list.
+
+A row's number, from 0, is what `--frame <n>` and the report call it by.
+
+### The pictures
 
 | Option | |
 |---|---|
-| `--frame each` | Frame each model on its own bounds, so a catalogue of parts of every size fills its cells. Without it every model is framed on all of them together, which keeps their sizes comparable; `--frame <n>` frames on model `n`. |
-| `--report <file>` | Write a JSON report: per model its file, triangles, GPU vertices and `bounds_m` (`min`, `max`, `size`, in metres and the file's own axes), the framing, and every image written. |
-| `--checker-square <m>`, `--uv-density <n>` | The `checker` look's squares at a size in metres, for a layout made at `n` UV units per metre; `--uv-density` also sets the `texel-density` look's target. |
-| `--index <r\|g\|b\|a>[:srgb]` | The vertex color channel the `palette` look reads as a palette index (index / 255; red to start with), shown in the viewer's built-in palette with magenta where a value is no index. `:srgb` when the index was painted as an sRGB color and stored linear. |
-| `--colliders <names>` | Draw the parts whose names match these comma-separated patterns (`*` and `?`) as their edges, faint where the model hides them, as the viewer draws collision meshes: `--colliders "*_hull,*_box,UCX_*"`. |
+| `--out <folder>` | Where they go. Needed, except with `--no-render`. |
+| `--name <text>` | What their names start with: `snap` gives `snap_wire.png`, and `snap_wire_2.png` once a sheet is over 16,384 pixels tall. |
+| `--look <looks>` | How the models are drawn, separated by commas (below): a sheet for each. `shaded` by default. |
+| `--views <views>` | Where from, separated by `;`: `iso`, `iso-back`, `front`, `back`, `left`, `right`, `top`, `bottom`, or `yaw,pitch[,zoom[,x,y,z]]` in degrees, with `x,y,z` the point to look at, from 0 to 1 across what is framed. `iso;iso-back` by default. |
+| `--size <WxH>` | The size of one view, `800x600` by default. |
+| `--frame all\|each\|<n>` | What each view is framed on. `all`, the default, is every model together, which keeps their sizes comparable. `each` frames each on its own, so parts of every size fill their cells, and reads the models one after another however many there are. A number frames every row on that one. |
+| `--singles` | Also write each view of each row as a picture of its own: `snap_wire_s0_v1.png`. |
+| `--if-exists fail\|skip\|replace` | When a sheet is already there: stop before anything is drawn (the default), leave that look out, or replace it. |
 
-Exit status: 0 when every picture was written, 1 when one was not, 2 when the
-render engine is missing.
+The looks:
+
+| | |
+|---|---|
+| `shaded` | As the viewer opens it: its own materials, lit. |
+| `matte` | Lit, in one plain grey. |
+| `normals` | The direction the surface faces, as a color, always on black. |
+| `wire`, `shaded-wire` | Its edges, alone or over plain grey. |
+| `checker` | A checker over its texture layout, sized by `--checker-square`. |
+| `texel-density`, `uv-stretch` | The heat maps of the UV checks. The first goes by `--uv-density`. |
+| `palette` | A vertex color channel read as a palette index (`--index`), in the viewer's built-in palette, with magenta where a value is no index. |
+| `red`, `green`, `blue` | That vertex color channel alone as grey, as a bake into it reads. |
+
+### What is in them
+
+| Option | |
+|---|---|
+| `--background <name>` | `black`, `grey25` (the default), `grey50`, `grey75`, `white` or `gradient`. |
+| `--transparent` | Leave the background out, so a view's alpha is the model's coverage. Sheets stay solid, so it goes with `--singles`. |
+| `--grid`, `--skeleton` | Draw the ground grid, or the bones. |
+| `--colliders none\|<names>` | The collision parts, by name patterns (`*` and `?`) separated by commas. They are drawn as their edges, faint where the model hides them, as the viewer draws them, and each model says which they are. Left out, it is the names engines and tools give them, the viewer's own list (`*_box`, `*_hull`, `UCX_*` and so on). `none` draws every part as it is. |
+| `--select <names>` | Mark these parts or bones, as a click in the Outliner does. A bone is marked on the skeleton, which is drawn for it. With `--curves`, only the curves of the marked ones are drawn. |
+| `--chrome <l,t,r,b>` | The pixels of each view something else will cover. The model is framed in the rest, and what is covered is dimmed. |
+| `--checker-square <m>`, `--uv-density <n>` | The `checker` look's squares at a size in metres, for a layout made at `n` UV units per metre; `--uv-density` also sets the `texel-density` look's target. |
+| `--index <r\|g\|b\|a>[:srgb]` | The vertex color channel the `palette` look reads (index / 255; red to start with). `:srgb` when the index was painted as an sRGB color and stored linear. |
+| `--clip <n>[:<frame>]` | Pose every model on this frame of this animation, both counted from 0, and frame it on the whole motion. A model without that animation didn't work. |
+| `--attach <files>` | With `--clip`: animation files to attach to every model first, as **File > Add Animations** does. Their clips are counted after the model's own. |
+| `--curves`, `--curve-style <style>` | With `--clip`: draw the animation curves, `straight` or `smooth`, then `:<width>:<opacity>:<dot size>`. |
+
+`--look`, `--views`, `--colliders`, `--select` and `--attach` go on when they are
+given again (`--look wire --look matte`), where any other option's last value wins.
+
+### Measuring against the first
+
+| Option | |
+|---|---|
+| `--compare` | Measure how far each row's shading normals are from the first one's, in the pixels both cover from the same cameras, and draw where on a sheet of its own, `snap_compare.png`. |
+| `--inspect` | Measure how each row's vertices relate to the first one's: which are on its positions, how far the others moved, and whose normals they carry. |
+| `--no-render` | Draw nothing, and need no GPU: only the counts, and `--inspect`. No option about the pictures goes with it. |
+
+Exit status 2 also stands for a missing render engine. Everything else is as in
+[the contract](#the-contract): a model that can't be read or drawn is left off the
+sheets, the rest are drawn, and the exit status is 1.
 
 ## The report
 
@@ -519,7 +624,7 @@ render engine is missing.
 {
   "schema": "3d-review.cli-report",
   "version": 1,
-  "generator": "review3d-cli 0.7.0",
+  "generator": "review3d-cli 0.12.0",
   "created_unix": 1791907669,
   "command": "optimize",
   "ok": false,
@@ -548,7 +653,7 @@ adds fields; a change to what one means is a new version.
 | `problem` | Why the run stopped before working on any model (an unreadable preset or profile, no models found), or `null`. |
 | `models` | How many models the run set out to work on, counting arguments that turned out not to be there. Always `done + skipped + failed`. |
 | `done`, `skipped`, `failed` | How many models came to each. |
-| `results` | One entry per model, in the order they were worked on: `file` (the path as reached), `status` (`done`, `skipped` or `failed`), `problem` (why, when it was not `done`), `notices` (warnings and notes that did not stop it, as printed). |
+| `results` | One entry per model, in the order they were worked on: `file` (the path as reached), `status` (`done`, `skipped` or `failed`), `problem` (why, when it was not `done`), `notices` (warnings and notes that did not stop it, as printed: the same one about many objects is one notice, with how many and the names of a few). |
 
 ### optimize
 
@@ -597,7 +702,10 @@ the next three),
 `passed`, `not_evaluated`, and `audit`, the full `3d-review.audit-report` document
 the Aud workspace's **Save report** writes, with every finding's objects, faces and
 points numbered as the modelling program numbers them. Its `source.unit_meters` and
-`source.up_axis` are written as `info`'s `unit_meters` and `up_axis` are.
+`source.up_axis` are written as `info`'s `unit_meters` and `up_axis` are, and its
+`source.collision_meshes` names the parts read as collision meshes, by their names
+and the profile's: the checks on UVs, shading and budgets leave those out, since
+they are never drawn.
 
 ### info
 
@@ -615,3 +723,20 @@ glTF file's is always `positive_y`),
 in the file's own axes, which `up_axis` names; `null` for a model with no
 geometry) and `node_bounds` (the same box for each object that owns triangles, with
 its `node` index and `name`, in node order).
+
+### render
+
+Top level: `written` (pictures written), `outputs` (every one, in order),
+`pictures` (the same with what each shows: `file`; `look`, or `compare`; `view`, or
+`null` for a sheet, which has them all; and `subjects`, the numbers of the rows on
+it) and `framing` (`all`, `each`, or the number of the row all are framed on). With
+`--no-render`, none of these.
+
+Each entry, when `done`: `subjects`, one for each row it gave: `index` (its number
+in the run), `label`, `triangles`, `gpu_vertices`, `bounds_m` (as `info` has it),
+and against the first row, `comparison` with `--compare` (`mean_degrees`,
+`median_degrees`, `p90_degrees`, `past_10_percent`, `past_20_percent`,
+`silhouette_percent`) and `inspection` with `--inspect` (`on_a_position_percent`,
+and the spread - `count`, `mean`, `median`, `p90`, `p99`, `max` - of
+`kept_normal_degrees`, `moved_distance` as a share of the first one's size,
+`moved_normal_degrees` and `own_faces_degrees`).

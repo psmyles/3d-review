@@ -98,7 +98,7 @@ mod linux {
             name: field("/productName")?,
             description: field("/description")?,
             exe: field("/exeName")?,
-            fbx_name: field("/fileAssociation/typeName")?,
+            fbx_name: field("/fileTypes/0/typeName")?,
         })
     }
 

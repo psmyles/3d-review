@@ -21,6 +21,7 @@ pub mod finding;
 pub use review_model::glob;
 pub mod profile;
 pub mod report;
+mod roles;
 pub mod rule;
 
 use std::time::Instant;
@@ -33,9 +34,9 @@ pub use finding::{
 pub use profile::{
     AuditProfile, Engine, ParamKind, ParamSpec, ParamValue, RuleConfig, param_specs,
 };
-pub use rule::{Category, DiagnosticView, ElementKind, Marker, RuleId, Severity};
+pub use rule::{Category, DiagnosticView, ElementKind, Marker, Parts, RuleId, Severity};
 
-use context::Context;
+use context::Tables;
 use review_model::CancelToken;
 
 /// Element lists are capped per rule so a pathological model cannot hold
@@ -67,8 +68,10 @@ pub struct RunOptions<'a> {
 ///
 /// `reuse` is the previous report *for the same model*: every rule whose
 /// settings are unchanged keeps its result (re-labelled with its current
-/// severity), so editing one threshold re-measures one rule. Passing a report
-/// for a different model gives wrong results — the caller drops it on a load.
+/// severity), so editing one threshold re-measures one rule. Editing the names
+/// that mark a collision mesh re-measures them all, since those decide which
+/// parts most rules look at. Passing a report for a different model gives wrong
+/// results — the caller drops it on a load.
 pub fn run(
     input: AuditInput<'_>,
     profile: &AuditProfile,
@@ -76,15 +79,16 @@ pub fn run(
     options: RunOptions<'_>,
 ) -> Result<AuditReport, AuditError> {
     let started = Instant::now();
-    let ctx = Context::new(input, options.cancel, options.threads);
+    let tables = Tables::new(input, profile, options.cancel, options.threads);
+    let names = roles::names_key(profile);
     let mut results = Vec::with_capacity(RuleId::ALL.len());
 
     for rule in RuleId::ALL {
-        if ctx.cancelled() {
+        if tables.cancelled() {
             return Err(AuditError::Cancelled);
         }
         let config = profile.rule(rule);
-        let key = finding_key(profile, rule, &config);
+        let key = finding_key(profile, rule, &config) ^ names;
         if let Some(previous) = reuse
             .and_then(|report| report.result(rule))
             .filter(|previous| previous.measure_key == key)
@@ -97,11 +101,11 @@ pub fn run(
 
         let _zone = review_prof::zone!("Audit Rule");
         let outcome = if config.enabled {
-            checks::evaluate(rule, &ctx, &config, profile)
+            checks::evaluate(rule, &tables.context(rule), &config, profile)
         } else {
             checks::Outcome::skip(Skip::Disabled)
         };
-        if outcome.status == Status::NotEvaluated(Skip::Cancelled) || ctx.cancelled() {
+        if outcome.status == Status::NotEvaluated(Skip::Cancelled) || tables.cancelled() {
             return Err(AuditError::Cancelled);
         }
         results.push(outcome.into_result(rule, &config, key));

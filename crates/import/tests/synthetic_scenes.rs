@@ -5,12 +5,10 @@
 //! under nodes whose transform is the thing under test: a centimetre unit, a
 //! non-uniform scale, a mirror.
 
-#![cfg(has_ufbx)]
-
 use std::path::PathBuf;
 
 use glam::Vec3;
-use review_import::{ImportError, load_model, load_model_full, load_model_staged};
+use review_import::{ImportWarning, load_model, load_model_full, load_model_staged};
 use review_model::ModelData;
 
 /// One second in FBX time units.
@@ -264,6 +262,137 @@ fn a_mirrored_node_flips_the_handedness_of_an_authored_tangent() {
     }
 }
 
+/// A part mirrored by its transform is turned inside out on its way to world
+/// space, so import turns each of its faces back: the model winds every face
+/// counter-clockwise about its outside, whatever its node does. A mirrored part
+/// used to be drawn with only its insides showing, fail the inside-out check
+/// nowhere, and be exported the wrong way round.
+#[test]
+fn a_mirrored_parts_faces_are_the_right_way_out() {
+    // A second colour set and per-edge smoothing, which the source capture reads
+    // corner by corner: both have to follow the turned corners. The colour of
+    // each corner is its UV.
+    let layers = r#"		Edges: *4 {
+			a: 0,1,2,3
+		}
+		LayerElementSmoothing: 0 {
+			Version: 102
+			Name: ""
+			MappingInformationType: "ByEdge"
+			ReferenceInformationType: "Direct"
+			Smoothing: *4 {
+				a: 1,0,0,0
+			}
+		}
+		LayerElementColor: 0 {
+			Version: 101
+			Name: "first"
+			MappingInformationType: "ByPolygonVertex"
+			ReferenceInformationType: "Direct"
+			Colors: *16 {
+				a: 0,0,1,1,1,0,1,1,1,1,1,1,0,1,1,1
+			}
+		}
+		LayerElementColor: 1 {
+			Version: 101
+			Name: "second"
+			MappingInformationType: "ByPolygonVertex"
+			ReferenceInformationType: "Direct"
+			Colors: *16 {
+				a: 0,0,1,1,1,0,1,1,1,1,1,1,0,1,1,1
+			}
+		}
+"#;
+    let objects = quad_geometry(
+        1000,
+        layers,
+        &["LayerElementSmoothing", "LayerElementColor"],
+    ) + &quad_geometry(
+        1001,
+        layers,
+        &["LayerElementSmoothing", "LayerElementColor"],
+    ) + &mesh_model(2000, "Plain", "")
+        + &mesh_model(2001, "Mirrored", &scaling([-1.0, 1.0, 1.0]));
+    let connections =
+        "\tC: \"OO\",1000,2000\n\tC: \"OO\",2000,0\n\tC: \"OO\",1001,2001\n\tC: \"OO\",2001,0\n";
+    let path = temp_fbx("mirrored-winding", &scene(100.0, &objects, connections));
+    let loaded = load_model_full(&path);
+    let _ = std::fs::remove_file(&path);
+    let (model, extras) = loaded.expect("the scene imports");
+    let extras = extras.expect("the capture is present");
+
+    let facing = |corners: &[u32]| {
+        let [a, b, c] = [0, 1, 2].map(|at| model.vertices[corners[at] as usize].position);
+        (b - a).cross(c - a).normalize()
+    };
+    for (triangle, corners) in model.indices.as_chunks::<3>().0.iter().enumerate() {
+        for &corner in corners {
+            let vertex = &model.vertices[corner as usize];
+            assert!(
+                facing(corners).dot(vertex.normal) > 0.99,
+                "triangle {triangle} of {:?} faces {:?}, its normal {:?}",
+                model.nodes[model.triangles.node[triangle] as usize].name,
+                facing(corners),
+                vertex.normal
+            );
+        }
+    }
+    for (index, face) in model.faces.iter().enumerate() {
+        let run: Vec<u32> = (face.first_index..face.first_index + face.index_count).collect();
+        assert!(
+            facing(&run).dot(model.vertices[run[0] as usize].normal) > 0.99,
+            "the corners of face {index} go round it the way its triangles do"
+        );
+    }
+
+    let part = |name: &str| {
+        extras
+            .meshes
+            .iter()
+            .find(|mesh| model.nodes[mesh.node as usize].name == name)
+            .unwrap_or_else(|| panic!("no captured part {name}"))
+    };
+    let edge_uvs = |name: &str| -> Vec<[[f32; 2]; 2]> {
+        part(name)
+            .edges
+            .iter()
+            .map(|ends| ends.map(|corner| model.vertices[corner as usize].uv.to_array()))
+            .collect()
+    };
+    assert_eq!(edge_uvs("Plain").len(), 4);
+    assert_eq!(
+        edge_uvs("Mirrored"),
+        edge_uvs("Plain"),
+        "each edge joins the corners the file joined"
+    );
+    assert_eq!(
+        part("Mirrored").edge_smoothing,
+        part("Plain").edge_smoothing
+    );
+    for name in ["Plain", "Mirrored"] {
+        let part = part(name);
+        let second = part
+            .color_sets
+            .iter()
+            .find(|set| set.name == "second")
+            .expect("the second colour set is captured");
+        assert_eq!(second.values.len(), part.corner_count as usize);
+        for (at, value) in second.values.iter().enumerate() {
+            let vertex = &model.vertices[part.corner_first as usize + at];
+            assert_eq!(
+                [value.x, value.y],
+                vertex.uv.to_array(),
+                "{name}: corner {at} has its own colour"
+            );
+            assert_eq!(
+                vertex.vertex_color.truncate().truncate(),
+                vertex.uv,
+                "{name}: and so has the first set"
+            );
+        }
+    }
+}
+
 /// One mesh with a tangent layer and one without, in one file: the first keeps
 /// its authored tangents and the second gains real ones. Asking whether *every*
 /// tangent was missing used to leave the second mesh with none at all.
@@ -444,11 +573,15 @@ fn a_value_that_is_not_a_number_costs_its_piece_not_the_model() {
     let staged = staged.unwrap_or_else(|error| panic!("the model must still load: {error}"));
     let warnings = staged.warnings();
     assert!(
-        warnings.iter().any(|line| line.contains("Slide")),
+        warnings.iter().any(
+            |warning| matches!(warning, ImportWarning::ClipKeys { clip, .. } if clip == "Slide")
+        ),
         "the clip's dropped key is reported: {warnings:?}"
     );
     assert!(
-        warnings.iter().any(|line| line.contains("Broken")),
+        warnings
+            .iter()
+            .any(|warning| matches!(warning, ImportWarning::BlendShape { shape } if shape.contains("Broken"))),
         "the dropped shape is reported: {warnings:?}"
     );
     let model = &staged.model;
@@ -508,7 +641,6 @@ fn embedded_content_is_stored_once_on_its_video() {
     let (_, extras) = match loaded {
         Ok((model, Some(extras))) => (model, extras),
         Ok((_, None)) => panic!("the capture is present"),
-        Err(ImportError::UfbxUnavailable) => return,
         Err(error) => panic!("the scene must import: {error}"),
     };
     assert_eq!(extras.videos.len(), 1);

@@ -245,7 +245,7 @@ pub(super) struct DerivedViews {
     /// of drop-in replacement for the mesh's vertex buffer); the model revision
     /// and the map it was built for. At most one of this and `weights_baked` is
     /// set.
-    pub(super) heat_baked: Option<(u64, crate::HeatMap, [[f32; 3]; 3])>,
+    pub(super) heat_baked: Option<(u64, crate::HeatMap)>,
     /// The vertex colours view's own buffer (a palette index or one channel),
     /// sharing `weights_buf`'s slot too: the model revision, the mode, the
     /// index channel and the palette it was built for.
@@ -316,6 +316,10 @@ pub(crate) enum SlotId {
     Source,
     Processed,
 }
+
+/// The revision of a slot that has never held a model. No mesh is ever issued it, so
+/// the first sync builds.
+pub(super) const NO_MODEL: u64 = u64::MAX;
 
 /// Everything cached *per model*: the uploaded mesh, the derived views, and the
 /// selection / visibility draw lists, each with the bake key it was built for.
@@ -403,18 +407,10 @@ pub(super) struct ModelSlot {
 impl ModelSlot {
     pub(super) fn new() -> Self {
         Self {
-            // A sentinel distinct from any real revision, so the first sync builds
-            // the mesh (or leaves it `None` for an empty model).
-            mesh_revision: u64::MAX,
-            views_revision: u64::MAX,
+            mesh_revision: NO_MODEL,
+            views_revision: NO_MODEL,
             ..Self::default()
         }
-    }
-
-    /// Whether this slot has a mesh uploaded — `mesh_revision` alone can't say,
-    /// since an empty model leaves the buffers `None` at a real revision.
-    pub(super) fn has_mesh(&self) -> bool {
-        self.mesh.is_some()
     }
 
     /// Drop every cached buffer and bake key, so the next sync rebuilds from
@@ -429,6 +425,36 @@ impl ModelSlot {
         let generation = self.visibility_generation;
         *self = ModelSlot::new();
         self.visibility_generation = generation.wrapping_add(1);
+    }
+
+    /// [`Self::release`] if the slot holds another model than `revision`, saying
+    /// whether it did.
+    pub(super) fn release_unless(&mut self, revision: u64) -> bool {
+        let outdated = self.mesh_revision != NO_MODEL && self.mesh_revision != revision;
+        if outdated {
+            self.release();
+        }
+        outdated
+    }
+
+    /// Drop what only a 3D frame draws, for a frame that shows this model flat or not
+    /// at all (invariant 3). Two things stay besides the mesh: the UV layout, which the
+    /// UV viewport is drawing, and the wireframe's edges, which outlive their toggle
+    /// for a reason that holds across workspaces too ([`DerivedViews::wireframe_edges`]).
+    pub(super) fn release_scene_views(&mut self) {
+        let views = std::mem::take(&mut self.views);
+        self.release_derived();
+        self.views = DerivedViews {
+            wireframe_edges: views.wireframe_edges,
+            wireframe_baked: views.wireframe_baked,
+            uv_wireframe_buf: views.uv_wireframe_buf,
+            uv_wireframe_baked: views.uv_wireframe_baked,
+            uv_fill_buf: views.uv_fill_buf,
+            uv_fill_baked: views.uv_fill_baked,
+            uv_audit_buf: views.uv_audit_buf,
+            uv_audit_baked: views.uv_audit_baked,
+            ..DerivedViews::default()
+        };
     }
 
     /// Drop everything derived from the mesh - the line views, the selection,
@@ -454,6 +480,17 @@ impl ModelSlot {
         self.visibility_baked = None;
         self.ghost_wireframe_edges = None;
         self.ghost_wireframe_baked = None;
+    }
+
+    /// Whether a data view that colours the surface is on and the device refused its
+    /// vertices ([`DerivedViews::weights_buf`]). The mesh's own cannot stand in: their
+    /// colours would be read as the view's.
+    pub(super) fn surface_refused(&self) -> bool {
+        let views = &self.views;
+        views.weights_buf.is_none()
+            && (views.weights_baked.is_some()
+                || views.heat_baked.is_some()
+                || views.indexed_baked.is_some())
     }
 
     /// The per-corner deform lanes the mesh-derived builders copy (empty for a

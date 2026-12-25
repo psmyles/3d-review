@@ -50,13 +50,13 @@ impl SceneGpu {
         self.sync_frame(frame, scene, material_states, material_revision, target)?;
         self.sync_ao_history(TargetSetId::Primary, camera, scene);
         self.sync_split_targets(target)?;
-        self.sync_uv_frame(uv, target)?;
+        self.sync_uv_frame(uv, target);
 
         let left = self.record_view(
             frame,
             scene,
             camera,
-            self.targets(),
+            self.target_set(TargetSetId::Primary)?,
             BackbufferRect {
                 x: viewport.x,
                 y: viewport.y,
@@ -68,7 +68,7 @@ impl SceneGpu {
             frame,
             uv,
             uv_camera,
-            self.split_targets(),
+            self.target_set(TargetSetId::Split)?,
             BackbufferRect {
                 x: viewport.x + half,
                 y: viewport.y,

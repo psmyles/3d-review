@@ -26,6 +26,7 @@ mod scene;
 mod skin;
 mod stats;
 pub mod topology;
+mod union_find;
 pub mod uv_islands;
 
 // The crate's whole surface is re-exported here, so every `review_model::X`
@@ -44,9 +45,9 @@ pub use clip::{
     AnimationClip, DEFAULT_FRAME_RATE, Key, MAX_CLIP_FRAMES, MorphTrack, NodeTrack,
     frame_rate_or_default,
 };
-pub use demo::demo_cube_model;
+pub use demo::{demo_cube_model, demo_skinned_cube_model};
 pub use extras::{ExtrasCounts, SourceExtras};
-pub use geometry::{Bounds, TopologyFace, TriangleData, Vertex};
+pub use geometry::{Bounds, TopologyFace, TriangleData, Vertex, mirrors};
 pub use morph::{MorphChannel, MorphData, MorphKeyframe, MorphShape};
 pub use pick::PosedScene;
 pub use scene::{
@@ -55,12 +56,19 @@ pub use scene::{
 };
 pub use skin::{SkinCluster, SkinData, SkinDeformerInfo, SkinningMethod};
 pub use stats::{ENGINE_VERTEX_BYTES, MeshGroupStats, ModelStats, ScopeStats, StatsScope};
+pub use union_find::UnionFind;
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ModelData {
     pub name: String,
     pub vertices: Vec<Vertex>,
+    /// Three corners per triangle, counter-clockwise about its outside **in
+    /// world space**, which is what the vertices are in. A node whose transform
+    /// mirrors turns its geometry inside out on the way there, so every importer
+    /// turns those faces back ([`mirrors`]): the viewport, the audit and every
+    /// operation read one winding, whatever the file or its transforms.
     pub indices: Vec<u32>,
+    /// The source polygons, each a run of corners wound as its triangles are.
     pub faces: Vec<TopologyFace>,
     /// Per-triangle metadata (face / material / node), grouped so the parallel
     /// arrays stay in lockstep — see [`TriangleData`].
@@ -132,9 +140,89 @@ impl ModelData {
         self.skin.is_some() || self.morph.is_some() || !self.animations.is_empty()
     }
 
-    /// The import-funnel lockstep guard for everything the deform path reads:
-    /// the corner→logical map, the skin, the blend shapes and every clip. Called
-    /// once at import (invariant 7) after [`TriangleData::validate`].
+    /// Whether every table of the model fits the others, so that everything after
+    /// may index one by another without checking: the guard both importers and the
+    /// optimizer hand a model through before anything draws, measures or writes it.
+    ///
+    /// Structure only. A position that is not a number is a value the file got
+    /// wrong, not a table that does not fit; the model carries it, and the audit
+    /// reports it.
+    pub fn validate(&self) -> Result<(), String> {
+        let vertex_count = self.vertices.len();
+        if !self.indices.len().is_multiple_of(3) {
+            return Err(format!(
+                "{} indices do not make whole triangles",
+                self.indices.len()
+            ));
+        }
+        if let Some(&index) = self
+            .indices
+            .iter()
+            .find(|&&index| index as usize >= vertex_count)
+        {
+            return Err(format!(
+                "index {index} for a mesh of {vertex_count} vertices"
+            ));
+        }
+        self.triangles.validate(
+            self.indices.len() / 3,
+            self.faces.len(),
+            self.materials.len(),
+            self.nodes.len(),
+        )?;
+        if let Some((face, run)) = self.faces.iter().enumerate().find(|(_, face)| {
+            face.first_index
+                .checked_add(face.index_count)
+                .is_none_or(|end| end as usize > vertex_count)
+        }) {
+            return Err(format!(
+                "face {face} runs {} corners from {} of {vertex_count}",
+                run.index_count, run.first_index
+            ));
+        }
+        if let Some((channel, uvs)) = self
+            .uv_channels
+            .iter()
+            .enumerate()
+            .find(|(_, uvs)| uvs.len() != vertex_count)
+        {
+            return Err(format!(
+                "UV channel {channel} has {} entries, expected {vertex_count}",
+                uvs.len()
+            ));
+        }
+        if let Some(attribute) = self
+            .custom_attributes
+            .iter()
+            .find(|attribute| attribute.values.len() != vertex_count * attribute.width())
+        {
+            return Err(format!(
+                "{} has {} values, expected {} for each of {vertex_count} vertices",
+                attribute.name,
+                attribute.values.len(),
+                attribute.width()
+            ));
+        }
+        // Parents first, which is the order every walk down the tree relies on.
+        if let Some((node, parent)) = self
+            .nodes
+            .iter()
+            .enumerate()
+            .find_map(|(node, entry)| Some((node, entry.parent?)).filter(|(at, up)| up >= at))
+        {
+            return Err(format!(
+                "node {node} comes before its parent, node {parent}"
+            ));
+        }
+        self.validate_deform()
+    }
+
+    /// The part of [`ModelData::validate`] the deform path reads: the
+    /// corner-to-logical map, the skin, the blend shapes and every clip.
+    ///
+    /// The tables are per logical vertex, so their length is checked against
+    /// `stats.vertex_count`: the count the panel shows and the count the tables
+    /// have cannot part ways.
     pub fn validate_deform(&self) -> Result<(), String> {
         let logical_count = self.stats.vertex_count;
         let node_count = self.nodes.len();
@@ -469,6 +557,81 @@ mod tests {
             indices,
             ..ModelData::default()
         }
+    }
+
+    /// One quad as two triangles under a root node, with a UV channel table and a
+    /// custom attribute: a value in every table [`ModelData::validate`] checks.
+    fn quad() -> ModelData {
+        let mut model = bare_model(vec![Vertex::default(); 4], vec![0, 1, 2, 0, 2, 3]);
+        model.faces = vec![TopologyFace {
+            first_index: 0,
+            index_count: 4,
+        }];
+        model.triangles = TriangleData {
+            to_face: vec![0, 0],
+            material: vec![u32::MAX; 2],
+            node: vec![1, 1],
+        };
+        model.nodes = vec![
+            SceneNode::default(),
+            SceneNode {
+                parent: Some(0),
+                ..SceneNode::default()
+            },
+        ];
+        model.uv_channels = vec![vec![Vec2::ZERO; 4]; 2];
+        model.custom_attributes = vec![CustomAttribute {
+            name: "_ID".to_owned(),
+            format: AttributeFormat {
+                component: ComponentType::U16,
+                components: 2,
+                normalized: false,
+            },
+            values: vec![0; 8],
+        }];
+        model
+    }
+
+    #[test]
+    fn validate_refuses_each_table_that_does_not_fit_the_others() {
+        assert_eq!(quad().validate(), Ok(()));
+        let broken = |what: &str, breaking: fn(&mut ModelData)| {
+            let mut model = quad();
+            breaking(&mut model);
+            let refused = model.validate().expect_err(what);
+            assert!(refused.contains(what), "{what}: {refused}");
+        };
+        broken("whole triangles", |model| {
+            model.indices.pop();
+        });
+        broken("index 4", |model| model.indices[5] = 4);
+        broken("face 0", |model| model.faces[0].index_count = 5);
+        broken("face 0", |model| model.faces[0].first_index = u32::MAX);
+        broken("UV channel 1", |model| {
+            model.uv_channels[1].pop();
+        });
+        broken("_ID", |model| {
+            model.custom_attributes[0].values.pop();
+        });
+        broken("before its parent", |model| model.nodes[0].parent = Some(1));
+        broken("before its parent", |model| model.nodes[1].parent = Some(1));
+        // One each of the guards it runs for the triangles and the deform data.
+        assert!(
+            {
+                let mut model = quad();
+                model.triangles.node[1] = 2;
+                model.validate().is_err()
+            },
+            "a triangle of a node that is not there"
+        );
+        assert!(
+            {
+                let mut model = quad();
+                model.corner_to_logical = vec![0; 3];
+                model.validate().is_err()
+            },
+            "a corner map of another length"
+        );
     }
 
     #[test]

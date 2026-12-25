@@ -3,21 +3,19 @@
 An operation is one step that changes the model. You build a list of them, and
 they run from top to bottom. You can drag them into a different order, and you
 can switch one off without removing it, which is handy for comparing the result
-with and without it.
+with and without it. Click one to change its settings in the Inspector; **Reset
+all** below them puts every setting back to its starting value.
 
 - **Weld Vertices** - joins points that sit in the same place. Every run
   already joins points that match in every way; this operation goes further, by
   ignoring the shading direction, the texture layout or the colors when
-  comparing, or by allowing a small gap. This one _does_ change the model.
+  comparing, or by letting them differ a little. Points any distance apart are
+  never joined. This one _does_ change the model.
 - **Filter Triangles** - removes broken triangles (ones squashed into a line)
   and exact copies of other triangles. Copies that face the other way are kept,
   because that is how double-sided surfaces are made.
 - **Prune Components** - removes small loose pieces below a size you choose:
   stray shells, and single faces left floating around by mistake.
-- **Shrinkwrap** - [replaces](shrinkwrap.md) each object with a single closed
-  skin that hugs it, fusing a pile of overlapping parts into one solid and
-  sealing holes. Usually first in the list, with a Remesh below it to make the
-  skin it produces even. Still objects only.
 - **Convex Hull** - [replaces](hull.md) the objects whose names say they are
   collision meshes (`*_hull` and `UCX_*` to start with) with their convex hull,
   within a vertex limit, as a physics engine wants one. Still objects only.
@@ -85,7 +83,7 @@ Each kind of operation handles that in its own way. One that keeps triangles
 whole (filter, prune, the reorders) keeps the original faces and simply drops
 any face that lost a triangle. A simplify throws the original faces away,
 because it rebuilds the surface, and the [export](export.md) saves that level
-as triangles with a note saying which operation was responsible.
+as triangles.
 
 [Recalculate Normals](normals.md) keeps the faces and edges but rewrites their
 hard and soft markings to agree with the new shading, and drops smoothing
