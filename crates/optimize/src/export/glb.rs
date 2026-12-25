@@ -42,8 +42,8 @@ use serde::Serialize;
 use serde_json::value::RawValue;
 
 use super::{
-    ExportReport, NodeGroup, NodeTree, TreeNode, check_cancel, dedup_notes, group_by_node, losses,
-    planned_files, written_version,
+    Authored, ExportReport, NodeGroup, NodeTree, TreeNode, check_cancel, dedup_notes,
+    group_by_node, losses, planned_files, written_version,
 };
 use crate::notice::ExportNote;
 use crate::process::ProcessedLod;
@@ -389,6 +389,7 @@ impl Bin {
 
 struct Writer<'a> {
     source: &'a ModelData,
+    extras: Option<&'a SourceExtras>,
     gltf: Option<&'a GltfSource>,
     options: &'a ExportOptions,
     tree: NodeTree<'a>,
@@ -407,7 +408,7 @@ impl<'a> Writer<'a> {
     /// `generated` and `chain` as [`NodeTree::new`] has them.
     fn new(
         source: &'a ModelData,
-        extras: Option<&SourceExtras>,
+        extras: Option<&'a SourceExtras>,
         options: &'a ExportOptions,
         generated: bool,
         chain: bool,
@@ -434,6 +435,7 @@ impl<'a> Writer<'a> {
         }
         Self {
             source,
+            extras,
             gltf: source.gltf.as_deref(),
             options,
             tree,
@@ -536,7 +538,9 @@ impl<'a> Writer<'a> {
         self.triangles += group.triangles.len();
         let primitives = by_material(&lod.model, &group.triangles)
             .into_iter()
-            .map(|(material, triangles)| self.write_primitive(lod, material, &triangles, &space))
+            .map(|(material, triangles)| {
+                self.write_primitive(lod, group.source_node, material, &triangles, &space)
+            })
             .collect();
         self.meshes.push(Mesh {
             name: gltf
@@ -552,6 +556,7 @@ impl<'a> Writer<'a> {
     fn write_primitive(
         &mut self,
         lod: &ProcessedLod,
+        node: Option<usize>,
         material: u32,
         triangles: &[usize],
         space: &Space,
@@ -603,12 +608,14 @@ impl<'a> Writer<'a> {
             local_space,
         };
 
+        let authored = Authored::new(source, self.extras, &lod.carry, node, order.iter().copied());
+        let uv_sets = authored.uv_sets(level, &order);
+
         // MikkTSpace tangents, when asked for: worked out per corner from what
         // the file will hold — local positions and normals, the first UV set as
         // stored — and a vertex split wherever its corners disagree (a UV mirror).
         let mut mikktspace: Option<Vec<Vec4>> = None;
-        let has_uvs = level.stats.uv_set_count > 0 || !level.uv_channels.is_empty();
-        if self.options.glb_tangents == GlbTangents::MikkTSpace && has_uvs {
+        if self.options.glb_tangents == GlbTangents::MikkTSpace && uv_sets > 0 {
             let positions: Vec<f32> = order
                 .iter()
                 .zip(&unchanged)
@@ -652,17 +659,6 @@ impl<'a> Writer<'a> {
             }
         }
 
-        // Whether the primitive's source vertices had something: any of them,
-        // when any is known; `otherwise` when none is (all made by an operation,
-        // or a source that is not glTF). A primitive that had no UVs, tangents or
-        // colours in the file gets none back.
-        let had = |has: &dyn Fn(usize) -> bool, otherwise: bool| -> bool {
-            let mut known = unchanged.iter().flatten().peekable();
-            if known.peek().is_none() {
-                return otherwise;
-            }
-            known.any(|&(_, logical)| has(logical))
-        };
         let mut attributes = BTreeMap::new();
 
         // POSITION.
@@ -708,16 +704,11 @@ impl<'a> Writer<'a> {
         let normal = self.bin.attribute(&normals, f32x(3), order.len(), None);
         attributes.insert("NORMAL".to_owned(), normal);
 
-        // TANGENT: where the source had tangents — every vertex of a non-glTF
-        // source, each glTF vertex whose primitive carried them.
-        let wants_tangents = match (self.options.glb_tangents, originals) {
-            (GlbTangents::Omit, _) => false,
-            (GlbTangents::MikkTSpace, _) => mikktspace.is_some(),
-            (GlbTangents::AsSource, None) => true,
-            (GlbTangents::AsSource, Some(originals)) => had(
-                &|logical| originals.tangents[logical].is_some(),
-                self.gltf.is_some_and(|gltf| gltf.tangents),
-            ),
+        // TANGENT.
+        let wants_tangents = match self.options.glb_tangents {
+            GlbTangents::Omit => false,
+            GlbTangents::MikkTSpace => mikktspace.is_some(),
+            GlbTangents::AsSource => authored.tangents(),
         };
         if wants_tangents {
             let mut tangents = Vec::with_capacity(order.len() * 16);
@@ -738,45 +729,7 @@ impl<'a> Writer<'a> {
         }
 
         // TEXCOORD_n, V turned back down.
-        let uv_sets = if level.uv_channels.is_empty() {
-            level.stats.uv_set_count.min(1)
-        } else {
-            level.uv_channels.len()
-        };
         for set in 0..uv_sets {
-            // A set the primitive's source vertices did not have is left out,
-            // unless an operation (an Unwrap) has given them one since.
-            let changed =
-                order
-                    .iter()
-                    .zip(&unchanged)
-                    .any(|(&vertex, unchanged)| match unchanged {
-                        Some((corner, _)) => {
-                            level
-                                .uv_for_channel(vertex as usize, set)
-                                .to_array()
-                                .map(f32::to_bits)
-                                != source
-                                    .uv_for_channel(*corner, set)
-                                    .to_array()
-                                    .map(f32::to_bits)
-                        }
-                        None => true,
-                    });
-            if let Some(originals) = originals
-                && !changed
-                && !had(
-                    &|logical| {
-                        originals
-                            .uvs
-                            .get(set)
-                            .is_some_and(|uvs| uvs[logical].is_some())
-                    },
-                    true,
-                )
-            {
-                continue;
-            }
             let mut uvs = Vec::with_capacity(order.len() * 8);
             for (slot, &vertex) in order.iter().enumerate() {
                 let written = view.uv(vertex, unchanged[slot], set);
@@ -791,12 +744,12 @@ impl<'a> Writer<'a> {
             attributes.insert(format!("TEXCOORD_{set}"), accessor);
         }
 
-        // COLOR_0, in the source's type. A primitive whose source vertices had
-        // none, and whose colours nothing has changed since, gets none.
-        let colored = order
-            .iter()
-            .any(|&vertex| level.vertices[vertex as usize].vertex_color != Vec4::ONE)
-            || originals.is_some_and(|originals| had(&|logical| originals.colored[logical], false));
+        // COLOR_0, in the source's type. A primitive that had none, and whose
+        // colours nothing has changed since, gets none.
+        let colored = authored.colors()
+            || order
+                .iter()
+                .any(|&vertex| level.vertices[vertex as usize].vertex_color != Vec4::ONE);
         let color_format = self
             .gltf
             .and_then(|gltf| gltf.color_format)

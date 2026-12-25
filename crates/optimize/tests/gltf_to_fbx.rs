@@ -12,7 +12,7 @@ use review_model::extras::{MeshExtras, Prop, PropType};
 use review_model::{ModelData, NodeKind, SourceExtras};
 use review_optimize::{
     ExportNote, ExportOptions, ExportReport, FbxFormat, HierarchyMode, LodLevel, LodParams, OpKind,
-    OptStack, export,
+    OptStack, UnwrapParams, export,
 };
 
 mod common;
@@ -99,6 +99,11 @@ const CAD_FACES: [f32; 3] = [7.0, 7.0, 7.0];
 
 /// [`SCENE`], read.
 fn scene(dir: &Path) -> ModelData {
+    read(dir, SCENE)
+}
+
+/// `text`, [`SCENE`] or a change of it, read.
+fn read(dir: &Path, text: &str) -> ModelData {
     let bytes: Vec<u8> = POSITIONS
         .iter()
         .chain(&UVS)
@@ -108,7 +113,7 @@ fn scene(dir: &Path) -> ModelData {
         .collect();
     std::fs::write(dir.join("scene.bin"), bytes).expect("write the buffer");
     let path = dir.join("scene.gltf");
-    std::fs::write(&path, SCENE).expect("write the scene");
+    std::fs::write(&path, text).expect("write the scene");
     reimport(&path)
 }
 
@@ -386,6 +391,22 @@ fn a_mesh_keeps_its_name_and_its_tangents() {
     };
     for (back, was) in tangents(&written).iter().zip(tangents(&source)) {
         assert!(back.abs_diff_eq(was, 1e-5), "{back}, was {was}");
+    }
+}
+
+#[test]
+fn a_part_without_uvs_gets_none_until_it_is_unwrapped() {
+    const BOARD: &str = r#""POSITION": 0, "TEXCOORD_0": 1 } }]"#;
+    assert_eq!(SCENE.matches(BOARD).count(), 1);
+    let dir = temp_dir("gltf_to_fbx_uvs");
+    let source = read(&dir, &SCENE.replace(BOARD, r#""POSITION": 0 } }]"#));
+    let mut unwrap = no_op();
+    unwrap.push_op(OpKind::Unwrap(UnwrapParams::default()));
+    for (stack, sets) in [(no_op(), 0), (unwrap, 1)] {
+        let path = dir.join("scene.fbx");
+        let (_, written, extras) = as_fbx(&source, &stack, HierarchyMode::Rebuild, &path);
+        assert_eq!(mesh(&written, &extras, "Body").uv_sets.len(), 1);
+        assert_eq!(mesh(&written, &extras, "Sign").uv_sets.len(), sets);
     }
 }
 

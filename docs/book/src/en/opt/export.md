@@ -75,8 +75,9 @@ For a glb, from an FBX model:
   becomes an empty in the same place.
 - **Materials** - their colour, metalness, roughness and glow. Their textures
   stay behind.
-- **Vertex data** - the normals, every UV set and the first vertex colour. Faces
-  with four or more sides are split into triangles.
+- **Vertex data** - the normals, every UV set, the first vertex colour, and
+  tangents where the file had them. Faces with four or more sides are split into
+  triangles.
 
 Custom properties, pivots, smoothing, creases, polygon groups, display layers and
 selection sets have no place in that glb.

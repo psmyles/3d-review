@@ -50,6 +50,7 @@ use crate::stack::{ExportFileType, ExportOptions, LodPackaging};
 use crate::{CancelToken, OptError};
 
 mod anim;
+mod authored;
 mod build;
 mod deform;
 mod glb;
@@ -66,6 +67,7 @@ mod util;
 mod write;
 
 pub(crate) use anim::*;
+pub(crate) use authored::*;
 pub(crate) use build::*;
 pub(crate) use deform::*;
 pub(crate) use glb::collect_extensions;

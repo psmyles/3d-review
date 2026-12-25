@@ -14,18 +14,18 @@
 
 use std::path::{Path, PathBuf};
 
-use glam::{Mat4, Vec3, Vec4};
+use glam::{Mat4, Vec2, Vec3, Vec4};
 use review_model::extras::{Synthetic, TextureKind};
 use review_model::{ModelData, NodeKind, SourceExtras};
 use review_optimize::{
-    ExportOptions, FbxFormat, HierarchyMode, LodLevel, LodPackaging, LodParams, OpKind, OptStack,
-    SimplifyAlgorithm, SimplifySettings, export_fbx,
+    ExportFileType, ExportOptions, FbxFormat, GlbTangents, HierarchyMode, LodLevel, LodPackaging,
+    LodParams, OpKind, OptStack, SimplifyAlgorithm, SimplifySettings, UnwrapParams, export_fbx,
 };
 
 mod common;
 
 use common::ascii_fbx::{import, layer, links, model, quad, scaling, scene, uv_layer};
-use common::{load_full, reload_full, run_with_extras, temp_dir};
+use common::{load_full, reimport, reload_full, run_with_extras, temp_dir};
 
 const S: f64 = std::f64::consts::FRAC_1_SQRT_2;
 
@@ -295,6 +295,150 @@ fn an_authored_tangent_basis_survives_its_node() {
                 "{label}: the re-imported basis {:?} is the imported one",
                 vertex.tangent
             );
+        }
+    }
+}
+
+/// Import works a tangent out for every vertex, and only the ones the FBX had
+/// itself are the source's.
+#[test]
+fn a_glb_has_tangents_where_the_fbx_had() {
+    let dir = temp_dir("fidelity_glb_tangents");
+    let bare = quad(1000, &uv_layer(0, "map1"), &[]) + &model(2000, "Panel", "");
+    let bare = scene(100.0, &bare, &links(&[(1000, 2000), (2000, 0)]));
+    for (name, text, had) in [
+        ("authored", tangent_scene([1.0; 3]), true),
+        ("none", bare, false),
+    ] {
+        let Some((source, extras)) = import(&dir, name, &text) else {
+            return;
+        };
+        let result = run_with_extras(&source, &extras, &reorder_only());
+        let path = dir.join("out.glb");
+        let options = ExportOptions {
+            file_type: ExportFileType::Glb,
+            ..ExportOptions::default()
+        };
+        review_optimize::export(&result.lods, &source, Some(&extras), &path, &options)
+            .expect("the export succeeds");
+        let written = reimport(&path).gltf.expect("a glTF source");
+        assert_eq!(written.tangents, had, "{name}");
+    }
+}
+
+/// Where each corner of the part named `name` is, and its coordinates in `set`.
+fn uvs_of(model: &ModelData, name: &str, set: usize) -> Vec<(Vec3, Vec2)> {
+    let node = model.nodes.iter().position(|node| node.name == name);
+    let node = node.unwrap_or_else(|| panic!("no node {name}"));
+    let triangles = model.indices.chunks(3).zip(&model.triangles.node);
+    triangles
+        .filter(|&(_, &owner)| owner as usize == node)
+        .flat_map(|(corners, _)| corners)
+        .map(|&corner| {
+            let position = model.vertices[corner as usize].position;
+            (position, model.uv_for_channel(corner as usize, set))
+        })
+        .collect()
+}
+
+/// Three parts with no UV set, one and two, which share a table as wide as the
+/// widest. Each goes out with the sets it had and no more, and with the one an
+/// Unwrap makes at the place that was asked for, whether it had that many or not.
+#[test]
+fn a_part_has_its_own_uv_sets_and_the_one_it_was_unwrapped_into() {
+    const OWN: [(&str, &[&str]); 3] = [
+        ("Bare", &[]),
+        ("One", &["paint"]),
+        ("Two", &["map1", "lightmap"]),
+    ];
+    let mut objects = String::new();
+    let mut connections = String::new();
+    for (id, (name, sets)) in (1000..).zip(OWN) {
+        let layers: String = (0..).zip(sets).map(|(at, set)| uv_layer(at, set)).collect();
+        let bindings: Vec<(u32, &[&str])> = (0..sets.len() as u32)
+            .map(|at| (at, &["LayerElementUV"][..]))
+            .collect();
+        objects += &(quad(id, &layers, &bindings) + &model(id + 1000, name, ""));
+        connections += &links(&[(id, id + 1000), (id + 1000, 0)]);
+    }
+    let dir = temp_dir("fidelity_unwrapped_sets");
+    let text = scene(100.0, &objects, &connections);
+    let Some((source, extras)) = import(&dir, "parts", &text) else {
+        return;
+    };
+
+    for target in [None, Some(0), Some(1), Some(2)] {
+        let mut stack = reorder_only();
+        if let Some(target_set) = target {
+            stack.push_op(OpKind::Unwrap(UnwrapParams {
+                target_set,
+                ..UnwrapParams::default()
+            }));
+        }
+        let result = run_with_extras(&source, &extras, &stack);
+        let write = |file_type: ExportFileType| {
+            let path = dir.join("out").with_extension(file_type.extension());
+            let options = ExportOptions {
+                file_type,
+                glb_tangents: GlbTangents::MikkTSpace,
+                ..ExportOptions::default()
+            };
+            review_optimize::export(&result.lods, &source, Some(&extras), &path, &options)
+                .expect("the export succeeds");
+            path
+        };
+        let (fbx, written) = reload_full(&write(ExportFileType::Fbx));
+        let glb = reimport(&write(ExportFileType::Glb));
+        let gltf = &glb.gltf.as_deref().expect("a glTF source").vertices;
+
+        for (name, own) in OWN {
+            let label = format!("{name} unwrapped into {target:?}");
+            let count = own.len().max(target.map_or(0, |set| set as usize + 1));
+            let node = fbx.nodes.iter().position(|node| node.name == name);
+            let part = written.mesh_of_node(node.expect("the part") as u32);
+            let names: Vec<&str> = part
+                .expect("its mesh")
+                .uv_sets
+                .iter()
+                .map(|set| set.name.as_str())
+                .collect();
+            // A place the part had no set at is called what it is elsewhere.
+            let expected: Vec<&str> = (0..count)
+                .map(|set| {
+                    let shared = ["map1", "lightmap", "TEXCOORD_2"][set];
+                    own.get(set).copied().unwrap_or(shared)
+                })
+                .collect();
+            assert_eq!(names, expected, "{label}");
+
+            let corner = glb.nodes.iter().position(|node| node.name == name);
+            let corner = corner.and_then(|node| {
+                let mut nodes = glb.triangles.node.iter();
+                nodes.position(|&owner| owner as usize == node)
+            });
+            let corner = glb.indices[corner.expect("a triangle") * 3];
+            let vertex = glb.corner_to_logical[corner as usize] as usize;
+            let sets = gltf.uvs.iter().filter(|set| set[vertex].is_some()).count();
+            assert_eq!(sets, count, "{label}, in the glb");
+            // Only UVs can give a part a MikkTSpace tangent.
+            assert_eq!(gltf.tangents[vertex].is_some(), count > 0, "{label}");
+
+            let Some(set) = target.map(|set| set as usize) else {
+                continue;
+            };
+            let made = uvs_of(&result.lods[0].model, name, set);
+            for back in [&fbx, &glb] {
+                let back = uvs_of(back, name, set);
+                assert_eq!(back.len(), made.len(), "{label}");
+                for (position, uv) in back {
+                    let mut made = made.iter();
+                    assert!(
+                        made.any(|made| position.abs_diff_eq(made.0, 1e-5)
+                            && uv.abs_diff_eq(made.1, 1e-5)),
+                        "{label}: {uv} at {position}"
+                    );
+                }
+            }
         }
     }
 }
