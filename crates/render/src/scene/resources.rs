@@ -50,7 +50,8 @@ impl SceneGpu {
             slot.views.uv_audit_buf = None;
             slot.views.uv_audit_baked = None;
         }
-        self.uv_texture = None;
+        // What was refused holds no memory, and is still not news on the next visit.
+        self.uv_texture.take_if(|texture| !texture.is_refused());
         self.uv_checker = None;
     }
 

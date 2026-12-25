@@ -572,7 +572,8 @@ drops the levels above `max_image_size_2d` from the image's chain and makes the
 first that fits the base. An upload that is refused all the same, for want of
 memory, costs that texture alone: the slot draws its fallback, the refusal is
 remembered for as long as the decoded image is, so nothing retries it, and
-`Renderer::take_refused_textures` names the file once for the viewer's notice.
+`Renderer::take_refused_textures` names the file once for the viewer's notice. The
+UV and Tex viewports treat the picture they were asked to show the same way.
 
 ---
 
