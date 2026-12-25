@@ -1,8 +1,9 @@
 # Workspaces
 
 A workspace is a way of looking at your model. There are five of them, and you
-switch between them with the buttons in the middle of the toolbar. The toolbar
-changes its tools to match the workspace you are in.
+switch between them with the buttons in the middle of the toolbar, or with
+`Ctrl` and the keys `1` to `5` (`Cmd` on a Mac). The toolbar changes its tools to
+match the workspace you are in.
 
 - **3D** - looking at the model itself: turning it around, changing how it is
   lit and drawn, checking materials, playing animations.

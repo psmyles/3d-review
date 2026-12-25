@@ -62,6 +62,27 @@ ui-toolbar-menu-check-for-updates = Check for Updates
 ui-toolbar-menu-report-issue = Report an Issue
 ui-toolbar-menu-credits = Credits
 
+## The workspace buttons
+
+# The full names of the five workspaces, whose buttons have room for only "3D", "UV",
+# "Tex", "Opt" and "Aud" (`ui-enums-workspace-*`). They are also the items of the Mac
+# menu bar's Workspace menu.
+ui-toolbar-workspace-3d = 3D
+    .description = Look at the model itself: turn it around, change how it is lit and
+        drawn, check its materials and play its animations.
+ui-toolbar-workspace-uv = UV
+    .description = Look at the texture layout, the flat map that says which part of a
+        picture goes on which part of the model.
+ui-toolbar-workspace-texture = Texture
+    .description = Look at the texture images themselves, one at a time and up close.
+ui-toolbar-workspace-opt = Optimization
+    .description = Make the model lighter for a game to draw, with a view of before and
+        after side by side.
+ui-toolbar-workspace-aud = Audit
+    .description = Check the model for problems before it goes to an engine, and see where
+        they are. The number on the button is how many checks it fails, not counting the
+        ones that are only Info.
+
 ## Shading modes
 
 ui-toolbar-wireframe-only = Wireframe Only
@@ -199,6 +220,10 @@ ui-toolbar-folded = Click to open them. A wider window shows them side by side.
 ui-toolbar-has-options = Right-click for options.
 # Appended to a tool whose left-click cycles through several values.
 ui-toolbar-cycles = Click again to cycle.
+# Appended to a button a key does the same as. $keys is that key, or the chord below.
+ui-toolbar-shortcut = Shortcut: { $keys }
+# A key pressed while the platform's own modifier is held, such as "Ctrl+1".
+ui-toolbar-chord = { $modifier }+{ $key }
 
 ## Why a viewport tool is greyed out: another view on screen overrides it
 

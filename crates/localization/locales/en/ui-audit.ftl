@@ -34,16 +34,14 @@ ui-audit-status-passed = Passed
 
 ## The toolbar's findings count
 
-ui-audit-bubble = { $errors ->
+ui-audit-bubble = Audit: { $errors ->
         [one] One error
        *[other] { $errors } errors
     }, { $warnings ->
         [one] one warning
        *[other] { $warnings } warnings
     }
-    .description = Checks the model fails, from the Audit workspace. Info findings are not
-        counted.
-ui-audit-bubble-running = Checking the model...
+ui-audit-bubble-running = Audit: checking the model...
 ui-audit-bubble-running-text = ...
 
 ## Diagnostic views and their legend

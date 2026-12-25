@@ -53,6 +53,8 @@ panel.
 - `Esc` - clear the selection, in the viewport or the Outliner. In UV it also
   takes away the texture behind the layout. In Aud it lets go of the picked
   finding.
+- Primary + `1` to `5` - switch to the 3D, UV, Tex, Opt or Aud
+  [workspace](workspaces.md), in the order of their buttons.
 - Primary + `N` - start over with an empty viewer.
 - Primary + `O` - open a model.
 - Primary + `W` - close the viewer.

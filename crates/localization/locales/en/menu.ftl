@@ -3,6 +3,8 @@
 ### the toolbar's menu (`ui-toolbar-menu-*`), placed where a Mac puts them.
 
 menu-file = File
+# Its items are the five workspaces, by the names their buttons' tooltips give.
+menu-workspace = Workspace
 menu-debug = Debug
 menu-window = Window
 menu-help = Help

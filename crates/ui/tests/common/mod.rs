@@ -123,6 +123,20 @@ impl Harness {
             .map(|&(_, rect)| rect)
     }
 
+    /// Whether anything painted has `words` in it.
+    pub fn says(&self, words: &str) -> bool {
+        self.texts.iter().any(|(text, _)| text.contains(words))
+    }
+
+    /// Rest the pointer at `pos` for as long as it takes a tooltip to come up.
+    pub fn hover(&mut self, pos: Pos2) {
+        self.pass(vec![Event::PointerMoved(pos)]);
+        for _ in 0..3 {
+            self.time += 1.0;
+            self.pass(Vec::new());
+        }
+    }
+
     /// Press and release the primary button over `text`.
     pub fn click_text(&mut self, text: &str) {
         let pos = self

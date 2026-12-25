@@ -907,10 +907,12 @@ impl ApplicationHandler<UserEvent> for App {
             return;
         }
         if let Some(proxy) = self.menu_proxy.take() {
-            self.menu_bar = review_shell_macos::install_menu_bar(APP_NAME, move |command| {
-                // A closed event loop means the app is already exiting.
-                let _ = proxy.send_event(UserEvent::MenuCommand(command));
-            });
+            let workspaces = review_ui::WorkspaceMode::ALL.map(review_ui::workspace_name);
+            self.menu_bar =
+                review_shell_macos::install_menu_bar(APP_NAME, workspaces, move |command| {
+                    // A closed event loop means the app is already exiting.
+                    let _ = proxy.send_event(UserEvent::MenuCommand(command));
+                });
         }
         self.suggest_cli_install();
     }

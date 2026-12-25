@@ -54,6 +54,11 @@ fn repeats(key: &str, primary: bool) -> bool {
     }
 }
 
+/// The workspace `key` switches to while the primary modifier is held.
+fn workspace_for(key: &str) -> Option<WorkspaceMode> {
+    WorkspaceMode::numbered(key.parse().ok()?)
+}
+
 impl App {
     /// Dispatch a viewport keyboard shortcut. Keys modified by the primary
     /// modifier ([`primary_held`]) are file commands; the bare keys are view /
@@ -141,7 +146,12 @@ impl App {
                 "z" if self.modifiers.shift_key() => self.redo(),
                 "z" => self.undo(),
                 "y" => self.redo(),
-                _ => {}
+                key => {
+                    if let Some(workspace) = workspace_for(key) {
+                        self.ui.mode = workspace;
+                        self.redraw.requested = true;
+                    }
+                }
             }
             return;
         }
@@ -328,7 +338,8 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::repeats;
+    use super::{repeats, workspace_for};
+    use review_ui::WorkspaceMode;
 
     /// Holding a step command walks through its steps, as in every editor.
     #[test]
@@ -346,10 +357,19 @@ mod tests {
         for key in ["`", "1", "2", "3", "g", "i", "x", "q", "f", "r"] {
             assert!(!repeats(key, false), "{key} must not repeat");
         }
-        for chord in ["n", "o", "w"] {
+        for chord in ["n", "o", "w", "1", "5"] {
             assert!(!repeats(chord, true), "primary+{chord} must not repeat");
         }
         // The frame steps are bare keys; chorded, they are not bound at all.
         assert!(!repeats(".", true));
+    }
+
+    #[test]
+    fn the_number_keys_pick_the_workspaces_in_the_toolbars_order() {
+        let picked = ["1", "2", "3", "4", "5"].map(workspace_for);
+        assert_eq!(picked, WorkspaceMode::ALL.map(Some));
+        for key in ["0", "6", "n", "", "12"] {
+            assert_eq!(workspace_for(key), None, "{key}");
+        }
     }
 }

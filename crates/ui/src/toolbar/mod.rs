@@ -1254,19 +1254,19 @@ fn aud_segment(ui: &mut egui::Ui, state: &mut UiState) {
     let warnings = summary.map_or(0, |summary| {
         summary.failed[review_audit::Severity::Warning.index()]
     });
-    let tooltip = if state.aud.running {
-        Tip::new(crate::keys::ui_audit::BUBBLE_RUNNING)
+    let title: egui::WidgetText = if state.aud.running {
+        keys::ui_audit::BUBBLE_RUNNING.into()
+    } else if summary.is_some() {
+        keys::ui_audit::Bubble {
+            errors: f64::from(errors),
+            warnings: f64::from(warnings),
+        }
+        .text()
+        .into()
     } else {
-        Tip::new(
-            crate::keys::ui_audit::Bubble {
-                errors: f64::from(errors),
-                warnings: f64::from(warnings),
-            }
-            .text(),
-        )
-        .describe(crate::keys::ui_audit::BUBBLE_DESCRIPTION)
+        labels::workspace_tip(WorkspaceMode::Aud).0.into()
     };
-    if tip(response, tooltip.page(Page::AudIndex)).clicked() {
+    if tip(response, workspace_tooltip(WorkspaceMode::Aud, title)).clicked() {
         state.mode = WorkspaceMode::Aud;
     }
 }
@@ -1274,9 +1274,19 @@ fn aud_segment(ui: &mut egui::Ui, state: &mut UiState) {
 fn mode_segment(ui: &mut egui::Ui, mode: &mut WorkspaceMode, value: WorkspaceMode) {
     let width = size::MODE_SEGMENT_WIDTH;
     let label = review_localization::tr(labels::workspace(value));
-    if segment_button(ui, label.as_ref(), *mode == value, width).clicked() {
+    let response = segment_button(ui, label.as_ref(), *mode == value, width);
+    let title = labels::workspace_tip(value).0;
+    if tip(response, workspace_tooltip(value, title)).clicked() {
         *mode = value;
     }
+}
+
+/// What a workspace's button says it is for, under `title`.
+fn workspace_tooltip(mode: WorkspaceMode, title: impl Into<egui::WidgetText>) -> Tip {
+    Tip::new(title)
+        .describe(labels::workspace_tip(mode).1)
+        .primary_shortcut(mode.number().to_string())
+        .page(crate::workspace_help_page(mode))
 }
 
 /// The channels the viewed texture has to show. `A` is one of them only when the
