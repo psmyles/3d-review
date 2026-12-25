@@ -94,11 +94,6 @@ pub struct ExportReport {
     pub notes: Vec<ExportNote>,
 }
 
-/// True when this build has the vendored ufbx_write compiled in.
-pub const fn available() -> bool {
-    cfg!(has_ufbxw)
-}
-
 /// Write `lods` to `path` in the file type `options` names. `extras` is only an
 /// FBX's to give: an FBX is written from it, and a glb says what of it there is
 /// no place for.
@@ -171,9 +166,6 @@ fn fbx(
 ) -> Result<ExportReport, OptError> {
     let _z = crate::prof::zone!("Export FBX");
 
-    if !available() {
-        return Err(OptError::Unavailable);
-    }
     if lods.is_empty() {
         return Err(OptError::EmptyMesh);
     }
@@ -401,7 +393,6 @@ mod tests {
         assert_eq!(c_string("Bo\0dy", "Mesh").to_bytes(), b"Body");
     }
 
-    #[cfg(has_ufbxw)]
     #[test]
     fn error_message_reads_the_bridge_text_and_explains_its_absence() {
         let mut buffer = [0; crate::export_ffi::ERROR_LENGTH];

@@ -5,8 +5,6 @@
 //! bounds check cannot see: the geometry round-trips either way, and it is the
 //! posed mesh that breaks, so the matrices are compared numerically.
 
-#![cfg(all(has_meshopt, has_ufbxw))]
-
 use review_model::ModelData;
 use review_optimize::{
     FbxFormat, LodLevel, OpKind, OptStack, ReduceParams, SimplifySettings, WeldParams,
@@ -29,7 +27,7 @@ fn cluster_key(model: &ModelData, cluster: &review_model::SkinCluster) -> (Strin
 /// matrix scaled by the unit the wrong way shows — loaded as a skin, never as
 /// the writer described it.
 #[cfg(has_ufbxw_probe)]
-fn probe(dir: &std::path::Path) -> Option<(ModelData, review_model::SourceExtras)> {
+fn probe(dir: &std::path::Path) -> (ModelData, review_model::SourceExtras) {
     let probe_path = dir.join("probe.fbx");
     review_optimize::probe::write_patch_probe(&probe_path, false).expect("probe written");
     load(&probe_path)
@@ -41,9 +39,7 @@ fn probe(dir: &std::path::Path) -> Option<(ModelData, review_model::SourceExtras
 #[test]
 fn skin_survives_with_its_authored_cluster_matrices() {
     let dir = temp_dir("extras_skin");
-    let Some((model, extras)) = probe(&dir) else {
-        return;
-    };
+    let (model, extras) = probe(&dir);
     assert!(
         (model.stats.source_unit_meters - 0.01).abs() < 1e-6,
         "the probe is centimeters, so the unit scaling is exercised"
@@ -185,9 +181,7 @@ fn skin_survives(model: &ModelData, extras: &review_model::SourceExtras, dir: &s
 #[ignore = "export bug: an extra skin layer is written without its bind pose, so ufbx_write adds one"]
 fn bind_poses_survive() {
     let dir = temp_dir("extras_poses");
-    let Some((model, extras)) = probe(&dir) else {
-        return;
-    };
+    let (model, extras) = probe(&dir);
     bind_poses_survive_round_trip(&model, &extras, &dir);
 }
 
@@ -247,9 +241,7 @@ fn dual_quaternion_weights_skin_layers_and_blend_shapes_survive() {
     let dir = temp_dir("extras_deform");
     let probe_path = dir.join("probe.fbx");
     review_optimize::probe::write_patch_probe(&probe_path, false).expect("probe written");
-    let Some((model, extras)) = load(&probe_path) else {
-        return;
-    };
+    let (model, extras) = load(&probe_path);
     let quad = node_by_name(&model, "Quad").unwrap().0 as u32;
     let source_part = extras.mesh_of_node(quad).unwrap();
     assert_eq!(source_part.dq_weights.len(), 2);

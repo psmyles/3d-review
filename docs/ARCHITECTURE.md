@@ -864,10 +864,8 @@ it hands back plain `ModelData` and never touches GPU or UI types.
 Layers, bottom up:
 
 1. `ffi.rs` (raw `extern "C"` declarations) and `meshopt/` (the checked safe
-   wrappers) — together the entire unsafe surface for meshoptimizer. The option
-   bitmasks (`meshopt/options.rs`) sit outside the `has_meshopt` gate, since the
-   stack's parameter types need them in either build; `build.rs` pins the header
-   version and every bound declaration.
+   wrappers) — together the entire unsafe surface for meshoptimizer. `build.rs`
+   refuses a header of another release than the bindings were written for.
 2. `submesh/` — splits a `ModelData` into per-(node, material) pieces, the unit
    that can survive a simplify, since meshoptimizer returns a new index buffer
    with no triangle correspondence.
@@ -1427,10 +1425,11 @@ line and a terminal's, not the viewer's chrome.
 | `third_party/ufbx` | `ufbx.c` / `ufbx.h` — FBX reading |
 | `third_party/meshoptimizer` | The Opt operations |
 | `third_party/ufbx-write` | `ufbx_write.c` / `.h` — the Opt FBX export. **Patched** (`review.patch`, listed in `NOTICE.txt`): property flags + explicit values, the `Null` attribute, topology layers, LOD groups + layered textures, curve nodes with only the curves asked for |
+| `third_party/xatlas` | The packing of the Unwrap operation. **Patched** (`NOTICE.txt`) |
 | `vendor/sokol-rust` | The graphics API bindings |
 
-The first three are compiled only if present, and the workspace still builds
-without them; the dependent features report themselves unavailable.
+The build script of the crate that binds a C library compiles it: `import`'s for
+ufbx, `optimize`'s for the other three.
 
 ---
 
@@ -1604,9 +1603,7 @@ The sanctioned exceptions:
   instead `export_bridge.c` does the whole write in one call taking flat arrays,
   validating the payload up front and freeing the scene on every path. Those
   modules plus `export/write.rs`'s single call site are the whole unsafe surface:
-  `ops`, `process`, `stack`, `preset` and `submesh` are ordinary safe Rust, and
-  the crate `forbid`s `unsafe_code` outright when neither vendored tree is
-  present.
+  `ops`, `process`, `stack`, `preset` and `submesh` are ordinary safe Rust.
 - **The platform GPU leaf** (`crates/render/src/rhi/backend/`) is the only place
   the renderer's unsafe lives, and it is a few hundred lines per OS. Everything
   sokol_gfx draws with — pipelines, buffers, targets, textures, samplers — is safe

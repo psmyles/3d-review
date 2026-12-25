@@ -27,8 +27,8 @@
 //! A failure inside one operation on one submesh is recorded as a warning and
 //! that submesh is left as it was; the rest of the model still processes. A
 //! preview that shows most of the asset plus a clear warning is far more useful
-//! while tweaking sliders than no preview at all. Only a whole-run failure
-//! (meshoptimizer missing, empty model) returns `Err`.
+//! while tweaking sliders than no preview at all. Only a run with no mesh to work
+//! on, or one that was cancelled, returns `Err`.
 //!
 //! ## Layout
 //!
@@ -42,7 +42,6 @@ use std::time::{Duration, Instant};
 use review_model::{ModelData, SourceExtras};
 
 use crate::cancel::CancelToken;
-use crate::meshopt;
 use crate::notice::OptWarning;
 use crate::stack::{OpInstance, OpKind, OptStack};
 use crate::submesh;
@@ -210,9 +209,6 @@ pub fn process_progressive(
     let run = RunContext::new(progress, cancel);
     let started = Instant::now();
 
-    if !meshopt::available() {
-        return Err(OptError::Unavailable);
-    }
     if input.model.indices.is_empty() || input.model.vertices.is_empty() {
         return Err(OptError::EmptyMesh);
     }
@@ -546,7 +542,7 @@ pub(crate) fn resolve_op<'a>(stack: &'a OptStack, op: &'a OpInstance, node: u32)
         .map_or(&op.kind, |candidate| &candidate.kind)
 }
 
-#[cfg(all(test, has_meshopt))]
+#[cfg(test)]
 mod tests {
     use review_model::demo_cube_model;
 
@@ -1277,9 +1273,6 @@ mod tests {
     /// while the others are still being unwrapped, and no other level is.
     #[test]
     fn an_unwrap_below_the_chain_previews_the_watched_level() {
-        if !crate::xatlas::available() {
-            return;
-        }
         let model = corner_split_grids(4, 6);
         let mut stack = OptStack::default();
         stack.push_op(OpKind::SimplifyLod(crate::stack::LodParams::default()));

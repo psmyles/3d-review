@@ -16,7 +16,6 @@
     unsafe_code,
     reason = "invariant 9: the raw export bridge declarations"
 )]
-#![cfg(has_ufbxw)]
 
 use std::ffi::{c_char, c_int};
 

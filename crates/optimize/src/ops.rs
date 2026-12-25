@@ -1091,7 +1091,7 @@ fn close<const N: usize>(a: [f32; N], b: [f32; N], tolerance: f32) -> bool {
         .all(|(&a, &b)| (a - b).abs() <= tolerance)
 }
 
-#[cfg(all(test, has_meshopt))]
+#[cfg(test)]
 mod tests {
     use std::collections::HashMap;
 

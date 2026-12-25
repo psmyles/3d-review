@@ -1,8 +1,6 @@
 //! Convex Hull on a real part: the object it selects becomes a closed convex
 //! shape of at most the vertices it is allowed, and the rest pass through.
 
-#![cfg(has_meshopt)]
-
 use std::collections::HashSet;
 
 use review_model::ModelData;

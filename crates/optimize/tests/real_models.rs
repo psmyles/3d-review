@@ -16,10 +16,8 @@
 //! need, so those run on [`smooth_torus`], built here exactly the way import
 //! lays a mesh out (every polygon corner its own vertex).
 //!
-//! Each test skips itself when its fixture or the vendored meshoptimizer sources
-//! are absent, so a checkout without them still passes.
-
-#![cfg(has_meshopt)]
+//! Each test skips itself when its fixture is absent, so a checkout without them
+//! still passes.
 
 use glam::{Mat4, Vec2, Vec3, Vec4};
 use review_model::{

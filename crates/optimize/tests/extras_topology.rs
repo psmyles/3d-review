@@ -5,8 +5,6 @@
 //! through every operation that keeps triangles whole, and the topology layers
 //! and extra color sets beside them.
 
-#![cfg(all(has_meshopt, has_ufbxw))]
-
 use review_model::extras::{AttributeKind, ElementRef};
 use review_model::{ModelData, NodeKind};
 use review_optimize::{
@@ -27,9 +25,7 @@ fn nulls_lod_groups_cameras_and_user_properties_survive() {
     let dir = temp_dir("extras_probe");
     let probe_path = dir.join("probe.fbx");
     review_optimize::probe::write_patch_probe(&probe_path, false).expect("probe written");
-    let Some((model, extras)) = load(&probe_path) else {
-        return;
-    };
+    let (model, extras) = load(&probe_path);
     let (_, loaded, loaded_extras) = round_trip(&model, &extras, &dir, FbxFormat::Ascii);
 
     // The Null and its Size.
@@ -217,9 +213,7 @@ fn topology_layers_and_extra_color_sets_survive() {
     let dir = temp_dir("extras_layers");
     let probe_path = dir.join("probe.fbx");
     review_optimize::probe::write_patch_probe(&probe_path, false).expect("probe written");
-    let Some((model, extras)) = load(&probe_path) else {
-        return;
-    };
+    let (model, extras) = load(&probe_path);
     let source = extras
         .mesh_of_node(node_by_name(&model, "Quad").unwrap().0 as u32)
         .unwrap();

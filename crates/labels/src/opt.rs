@@ -73,7 +73,6 @@ pub fn op_description(kind: &OpKind) -> Key {
 /// What to show the user for an optimizer error.
 pub fn explain_opt_error(error: &OptError) -> String {
     match error {
-        OptError::Unavailable => tr(k::OPT_UNAVAILABLE).into_owned(),
         OptError::PresetVersion { found, supported } => k::PresetNewer {
             found: f64::from(*found),
             supported: f64::from(*supported),
@@ -437,9 +436,6 @@ mod tests {
     /// `Display`, and everything else must.
     #[test]
     fn only_the_actionable_variants_are_rewritten() {
-        let unavailable = explain_opt_error(&OptError::Unavailable);
-        assert_ne!(unavailable, OptError::Unavailable.to_string());
-
         let versioned = OptError::PresetVersion {
             found: 4,
             supported: 3,

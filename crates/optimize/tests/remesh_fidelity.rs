@@ -32,8 +32,6 @@
 //! remains; the wall fixture is 95 pieces each too small to rebuild, so a
 //! Remesh hands it back untouched and it measures nothing here.
 
-#![cfg(has_meshopt)]
-
 mod common;
 mod shapes;
 
