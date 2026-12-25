@@ -18,6 +18,11 @@ common-help = Help
 common-help-open = Open the manual page for this tool.
 common-learn-more = Learn more
 
+# One of a model's UV sets in a dropdown, by its place in the file and its name, and
+# the place after its last, where an unwrap can add one.
+common-uv-set = { $index }: { $name }
+common-uv-set-new = { $index }: new set
+
 common-copied = Copied to clipboard
 
 # The button that stops the job a Working card describes, and the one that leaves a

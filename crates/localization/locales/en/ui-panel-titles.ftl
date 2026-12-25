@@ -19,4 +19,4 @@ ui-panel-titles-anti-aliasing = Anti Aliasing
 ui-panel-titles-background = Background
 ui-panel-titles-environment = Environment
 ui-panel-titles-gtao = Ambient Occlusion
-ui-panel-titles-tonemap = Tonemapper
+ui-panel-titles-tonemap = Tone Mapping

@@ -563,7 +563,7 @@ fn remesh_params(ui: &mut egui::Ui, params: RemeshParams) -> Option<RemeshParams
 }
 
 /// The Unwrap operation's settings, in the order an unwrap runs and the way
-/// Blender's and Maya's unwrap options read: which UV map to write and which
+/// Blender's and Maya's unwrap options read: which UV set to write and which
 /// existing UVs to learn from, then where to cut (**Seams**), how to flatten
 /// (**Unfold**) and where the islands go (**Layout**). The attribute choice
 /// lists what `model` carries — its custom attributes and its UV sets — plus
@@ -591,8 +591,8 @@ fn unwrap_params(
     panel_grid(ui, "opt_unwrap", |ui| {
         uv_set_row(
             ui,
-            Tip::new(keys::ui_opt::UNWRAP_UV_MAP)
-                .describe(keys::ui_opt::UNWRAP_UV_MAP_DESCRIPTION)
+            Tip::new(keys::ui_opt::UNWRAP_TARGET_SET)
+                .describe(keys::ui_opt::UNWRAP_TARGET_SET_DESCRIPTION)
                 .page(Page::OptUnwrap),
             "opt_unwrap_target_set",
             &mut edited.target_set,
@@ -818,11 +818,7 @@ fn existing_uvs_row(ui: &mut egui::Ui, reference: &mut Option<u32>, model: &Mode
     let name = |set: Option<u32>| -> String {
         match set {
             None => review_localization::tr(keys::ui_opt::UNWRAP_EXISTING_NONE).into_owned(),
-            Some(set) => keys::ui_opt::UnwrapUvSet {
-                index: f64::from(set),
-                name: model.uv_set_label(set as usize),
-            }
-            .text(),
+            Some(set) => labels::uv_set(set, Some(&model.uv_set_label(set as usize))),
         }
     };
     let mut choices: Vec<Option<u32>> = std::iter::once(None).chain((0..count).map(Some)).collect();
@@ -858,15 +854,8 @@ fn uv_set_row(
 ) {
     let count = (model.stats.uv_set_count as u32).min(UV_SET_MAX + 1);
     let name = |set: u32| -> String {
-        if set < count {
-            keys::ui_opt::UnwrapUvSet {
-                index: f64::from(set),
-                name: model.uv_set_label(set as usize),
-            }
-            .text()
-        } else {
-            keys::ui_opt::unwrap_new_uv_set(f64::from(set))
-        }
+        let name = (set < count).then(|| model.uv_set_label(set as usize));
+        labels::uv_set(set, name.as_deref())
     };
     let mut choices: Vec<u32> = (0..count).collect();
     if offer_new && count <= UV_SET_MAX {

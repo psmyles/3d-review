@@ -18,7 +18,7 @@ so an exported quad keeps its shape in the texture.
 
 Adding the operation switches the comparison to the
 [UV view](comparison.md#layouts): the result under the checker beside its
-layout, in the UV map the operation writes. While it runs, each object appears
+layout, in the UV set the operation writes. While it runs, each object appears
 with its new UVs as soon as it is done.
 
 Put it after **Generate LODs** in the list and it runs on every level, so each
@@ -27,11 +27,11 @@ simplifier. It never changes the shape.
 
 ## Which UVs to write and learn from
 
-**UV index to write** - which UV map the unwrap writes: one of the model's own,
+**UV set to write** - which UV set the unwrap writes: one of the model's own,
 listed by number and name and replaced, or **new set**, added after its last.
-In a glTF file, map 0 is `TEXCOORD_0`.
+In a glTF file, set 0 is `TEXCOORD_0`.
 
-**Use existing UVs from** - which of the model's own UV maps to learn from, if
+**Use existing UVs from** - which of the model's own UV sets to learn from, if
 they are worth learning from. Their seams can guide the new ones or cut outright
 (**Existing seams**), and tiled islands can be turned to lie the way they did.
 Choose **None** for a model whose UVs are missing or no use.
@@ -56,7 +56,7 @@ angle, as a hard-surface model wants.
 **Cut along attribute** - cut wherever a value the model carries per vertex
 changes: a CAD face id (`_CAD_FACE` in a glTF file), a CAD region id
 (`_CAD_REGION`: faces joined across smooth, straight edges, such as a fillet
-and the faces either side of it), or the U of a UV map when a pipeline carries
+and the faces either side of it), or the U of a UV set when a pipeline carries
 the id that way in an FBX file.
 
 **Max stretch** - how far an island may stretch the texture before the unwrap

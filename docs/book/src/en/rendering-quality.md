@@ -36,7 +36,7 @@ Real light has a far wider range of brightness than a screen can show. Tone
 mapping is the recipe that squeezes that range into what your screen can
 display. You can choose between several recipes: Khronos PBR Neutral, Linear,
 Reinhard, ACES and AgX. Turning it off shows the raw values. It is on to begin
-with. See [Tonemapper](panels/tonemapper.md).
+with. See [Tone Mapping](panels/tone-mapping.md).
 
 ## Anti-aliasing
 

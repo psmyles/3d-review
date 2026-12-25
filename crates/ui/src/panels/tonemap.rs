@@ -1,9 +1,9 @@
-//! Tonemapper options: which tone-map operator the composite pass applies when
+//! Tone Mapping options: which tone-map operator the composite pass applies when
 //! converting the scene's linear HDR radiance to display range.
 //!
 //! Writes straight into [`UiState::tonemap`], which the viewport callback reads
 //! each frame; there is no separate commit step. The tone-mapping on/off master
-//! toggle is the tonemapper button in the status bar (see `status_bar.rs`), not a
+//! toggle is the tone mapping button in the status bar (see `status_bar.rs`), not a
 //! row here.
 
 use review_render::{TonemapOperator, TonemapSettings};
@@ -15,7 +15,7 @@ use crate::state::UiState;
 use crate::widgets::{Tip, labeled_combo, panel_footer, panel_grid};
 
 /// This panel's page in the manual, opened by its footer's `?`.
-const PAGE: Page = Page::PanelsTonemapper;
+const PAGE: Page = Page::PanelsToneMapping;
 
 pub(super) fn body(ui: &mut egui::Ui, state: &mut UiState) {
     panel_grid(ui, "tonemap", |ui| {
