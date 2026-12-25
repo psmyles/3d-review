@@ -156,6 +156,29 @@ struct Work {
     cancelled: bool,
 }
 
+/// One island being planned, handed in when it is dropped — so also when planning
+/// it panics. The threads waiting for the pieces it might make would otherwise
+/// wait for good, and the panic never leave the scope they are in.
+struct Planning<'a> {
+    work: &'a Mutex<Work>,
+    changed: &'a Condvar,
+    /// What planning came to. `None` ends the run.
+    outcome: Option<Outcome>,
+}
+
+impl Drop for Planning<'_> {
+    fn drop(&mut self) {
+        let mut state = self.work.lock().unwrap_or_else(PoisonError::into_inner);
+        state.busy -= 1;
+        match self.outcome.take() {
+            Some(Outcome::Charts(found)) => state.charts.extend(found),
+            Some(Outcome::Split(pieces)) => state.pending.extend(pieces),
+            None => state.cancelled = true,
+        }
+        self.changed.notify_all();
+    }
+}
+
 /// Plan every island on up to `threads` threads, the pieces a split makes
 /// going back on the one queue — so the pieces of one large island spread
 /// over every thread rather than queueing behind each other on the one that
@@ -198,15 +221,12 @@ fn run(
                 changed.notify_all();
                 return;
             };
-            let outcome = plan(&island);
-            let mut state = work.lock().unwrap_or_else(PoisonError::into_inner);
-            state.busy -= 1;
-            match outcome {
-                Some(Outcome::Charts(found)) => state.charts.extend(found),
-                Some(Outcome::Split(pieces)) => state.pending.extend(pieces),
-                None => state.cancelled = true,
-            }
-            changed.notify_all();
+            let mut planning = Planning {
+                work: &work,
+                changed: &changed,
+                outcome: None,
+            };
+            planning.outcome = plan(&island);
         }
     };
     let workers = threads.max(1);
@@ -298,6 +318,26 @@ mod tests {
         let charts = run_charts(&positions, &triangles, true, 1.1);
         assert_unfolded(&charts, triangles.len());
         assert!(charts.len() <= 3, "{} charts", charts.len());
+    }
+
+    /// A panic while planning an island leaves as one. The other thread has
+    /// nothing left to plan and waits for the pieces that island might make, so a
+    /// panic nobody told it about left the run waiting for good.
+    #[test]
+    fn a_panic_while_planning_ends_the_run() {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let ended = std::panic::catch_unwind(|| {
+                run(vec![vec![0], vec![1]], 2, |island| {
+                    assert_ne!(island, [0], "this island cannot be planned");
+                    Some(Outcome::Charts(Vec::new()))
+                })
+                .is_some()
+            });
+            let _ = sender.send(ended.is_err());
+        });
+        let panicked = receiver.recv_timeout(std::time::Duration::from_secs(30));
+        assert_eq!(panicked, Ok(true), "the run is still waiting");
     }
 
     /// A quad's two triangles are never parted, however the seams fall.

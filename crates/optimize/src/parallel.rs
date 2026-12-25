@@ -157,6 +157,47 @@ pub(crate) fn default_threads() -> usize {
     std::thread::available_parallelism().map_or(1, std::num::NonZero::get)
 }
 
+/// Hand every one of `jobs` to `work`, on up to `threads` threads.
+///
+/// For jobs of much the same size, such as fixed runs of vertices: they are dealt
+/// round-robin before the threads start, so there is no queue to share and nothing
+/// to balance. A job owns what it writes — a disjoint `&mut` slice, usually — so
+/// the borrow checker is the proof that the parallelism is sound, and scheduling
+/// cannot reach the result.
+///
+/// A superseded run stops between jobs, with the rest never started: the caller
+/// asks `cancel` again before it trusts what they wrote.
+pub(crate) fn share<J: Send>(
+    jobs: Vec<J>,
+    threads: usize,
+    cancel: Option<&CancelToken>,
+    work: impl Fn(J) + Sync,
+) {
+    let work_through = |jobs: &mut dyn Iterator<Item = J>| {
+        for job in jobs {
+            if cancelled(cancel) {
+                return;
+            }
+            work(job);
+        }
+    };
+    let workers = threads.min(jobs.len());
+    if workers <= 1 {
+        work_through(&mut jobs.into_iter());
+        return;
+    }
+    let mut dealt: Vec<Vec<J>> = (0..workers).map(|_| Vec::new()).collect();
+    for (index, job) in jobs.into_iter().enumerate() {
+        dealt[index % workers].push(job);
+    }
+    std::thread::scope(|scope| {
+        for jobs in dealt {
+            let work_through = &work_through;
+            scope.spawn(move || work_through(&mut jobs.into_iter()));
+        }
+    });
+}
+
 /// Fill `out` in parallel, one [`CHUNK`] at a time: `body(base, chunk)` writes
 /// `chunk[i]` for the element whose global index is `base + i`.
 ///
@@ -327,6 +368,33 @@ mod tests {
             |_, (): ()| panic!("nothing previews here"),
         );
         assert_eq!(landed, 0);
+    }
+
+    /// Every shared job is done once, on however many threads.
+    #[test]
+    fn every_shared_job_is_done_once() {
+        for threads in [0, 1, 3, 64] {
+            let mut done = vec![0; 20];
+            let jobs: Vec<&mut i32> = done.iter_mut().collect();
+            share(jobs, threads, None, |job| *job += 1);
+            assert_eq!(done, [1; 20], "on {threads} threads");
+        }
+    }
+
+    /// A run superseded part way stops at the job each thread is on.
+    #[test]
+    fn a_superseded_run_starts_no_more_shared_jobs() {
+        for threads in [1, 3] {
+            let current = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(1));
+            let token = CancelToken::new(std::sync::Arc::clone(&current), 1);
+            let started = AtomicUsize::new(0);
+            share(vec![(); 300], threads, Some(&token), |()| {
+                started.fetch_add(1, Ordering::Relaxed);
+                current.store(2, Ordering::Relaxed);
+            });
+            let started = started.into_inner();
+            assert!(started <= threads, "{started} jobs on {threads} threads");
+        }
     }
 
     #[test]
