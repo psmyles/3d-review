@@ -35,6 +35,7 @@ cli-help-group-pictures = The pictures:
 cli-help-group-scene = What is in them:
 cli-help-group-animation = The pose:
 cli-help-group-measured = Measuring each model against the first:
+cli-help-group-starters = Presets that come with 3D Review, for --preset:
 cli-help-group-looks = Looks, for --look:
 cli-help-group-endings = Behind a model's name, for what to draw of it (chair.fbx@lods#1):
 cli-help-group-models = Options of every command that works on models:
@@ -62,9 +63,10 @@ cli-help-value-files = files
 cli-help-value-style = style
 # Asset Check's configuration file, which keeps this name in every language.
 cli-help-value-rules = rules.json
+cli-help-value-preset = name or file
 
 cli-help-option-out = The folder the optimized models go in. Models found in a folder keep their subfolders.
-cli-help-option-preset = A preset saved from 3D Review's Opt workspace: the operations to run.
+cli-help-option-preset = The operations to run: a preset saved from 3D Review's Opt workspace, or the name of one of those below.
 cli-help-option-lods = The LODs to make, as shares of the triangles (0.5,0.25 or 50%,25%) or as numbers of triangles (750t,375t), in any mix. none makes no LODs.
 cli-help-option-target-error = The error limit of the Reduce and of every LOD level: how far the surface may move, as a share of the model's size (0.01 by default), or in the model's own units with the error-absolute flag. A level stops short of its target rather than go past it.
 cli-help-option-simplifier = The simplifier the Reduce and the LOD chain use: preserve-attributes (the default), standard or sloppy.
@@ -112,7 +114,7 @@ cli-help-option-curve-style = How --curves draws them: straight (the default) or
 cli-help-option-compare = Measure how far each model's normals are from the first one's, and draw where, on a sheet of its own.
 cli-help-option-inspect = Measure which of the first model's vertices and normals each other model kept.
 cli-help-option-no-render = Draw nothing: only count the models' triangles, or measure them with --inspect.
-cli-help-ending-preset = What this preset, saved from 3D Review's Opt workspace, makes of it.
+cli-help-ending-preset = What this preset makes of it: a file, or a name that optimize --preset takes.
 cli-help-ending-lods = LODs of it, with the targets of optimize --lods and an error limit. Either can be left out.
 cli-help-ending-level = One level: its LOD<n> parts, or that LOD of what a preset or @lods makes.
 cli-help-ending-all = Every level, a row each.
@@ -163,7 +165,7 @@ cli-usage-not-above-zero = { $option } takes a number above 0, not "{ $value }".
 cli-usage-bad-name = { $option } takes the start of a file's name, not "{ $value }".
 cli-usage-bad-pattern = { $option } can't read the name { $value }.
 # `$ending` is what was written behind a model's name on the command line.
-cli-usage-bad-ending = Behind a model's name goes @<preset.json> or @lods, then #<level> or #all, not "{ $ending }".
+cli-usage-bad-ending = Behind a model's name goes @<preset> or @lods, then #<level> or #all, not "{ $ending }".
 cli-usage-rules-and-profile = Give --rules or --profile, not both: with --rules, each model's profile comes from the rules.
 cli-usage-staged-and-models = --staged checks the models staged for the next commit, so give no models or --files-from with it.
 cli-usage-rules-no-command = Say what to do: rules check, rules explain or rules catalog.

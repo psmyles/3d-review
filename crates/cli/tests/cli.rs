@@ -16,6 +16,7 @@ use asset_rules::results::{
 use asset_rules::rules::{FileMatch, Mode, NoProperties, RulesRepo};
 use review_audit::profile::{Engine, envelope};
 use review_audit::{AuditProfile, RuleId};
+use review_batch::starters::STARTERS;
 use review_optimize::preset::to_json;
 use review_optimize::{OpKind, OptStack, ReduceParams};
 use serde_json::{Map, Value, json};
@@ -226,6 +227,31 @@ fn what_a_run_has_no_use_for_is_said_once() {
     }
     let lines = said(&[&idle[..], &["--reduce", "0.5", "--format", "glb"]].concat());
     assert!(!lines.contains("does nothing without"), "{lines}");
+}
+
+/// The presets that come with the tool run by name, `--help` lists each, and a name it
+/// doesn't have is answered with the ones it does.
+#[test]
+fn a_starter_preset_runs_by_its_name() {
+    let help = run(&["optimize", "--help"]);
+    let help = String::from_utf8_lossy(&help.stdout).into_owned();
+    let Some(cube) = cube() else { return };
+    let out = scratch("starters");
+    let optimize = |preset: &str| {
+        let line = ["optimize", text(&cube), "--out", text(&out)];
+        run(&[&line[..], &["--preset", preset, "--suffix", preset]].concat())
+    };
+    for name in STARTERS.iter().map(|starter| starter.name) {
+        let listed = |line: &str| line.trim_start().starts_with(name);
+        assert!(help.lines().any(listed), "{name}: {help}");
+        let output = optimize(name);
+        assert_eq!(status(&output), 0, "{name}: {output:?}");
+        assert!(out.join(format!("meter_cube{name}.fbx")).is_file());
+    }
+    let output = optimize("cleenup");
+    assert_eq!(status(&output), 1);
+    let said = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(said.contains("cleanup"), "{said}");
 }
 
 #[test]

@@ -80,7 +80,7 @@ die() { echo "error: $*" >&2; exit 1; }
 # reads, so the bundle cannot drift from the binary it wraps. plutil reads JSON, so
 # this needs nothing installed.
 meta() { plutil -extract "$1" raw -o - "$repo/product.json"; }
-# shipped_programs and build_programs: product.json's list of what a release ships.
+# shipped_programs, build_programs and ship_presets: what product.json lists for a release.
 . "$repo/scripts/programs.sh"
 name="$(meta productName)"
 version="$(meta version)"
@@ -239,6 +239,7 @@ for program in $(shipped_programs macos); do
         beside+=("$app/Contents/MacOS/$program")
     fi
 done
+ship_presets "$app/Contents/Resources"
 cp "$icns" "$app/Contents/Resources/$name.icns"
 cp "$car" "$app/Contents/Resources/Assets.car"
 

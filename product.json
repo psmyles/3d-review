@@ -13,6 +13,7 @@
     { "package": "review-snapshot", "name": "review3d-render" },
     { "package": "review-update", "name": "review3d-update", "on": "windows" }
   ],
+  "presets": "presets",
   "fileAssociation": {
     "extension": ".fbx",
     "progId": "3DReview.fbx",

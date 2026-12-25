@@ -51,7 +51,7 @@ exe="$(plutil -extract exeName raw -o - "$repo/product.json")"
 content_type="$(plutil -extract fileAssociation.macContentType raw -o - "$repo/product.json")"
 file_type_name="$(plutil -extract fileAssociation.typeName raw -o - "$repo/product.json")"
 
-# shipped_programs and build_programs: product.json's list of what a release ships.
+# shipped_programs, build_programs and ship_presets: what product.json lists for a release.
 . "$repo/scripts/programs.sh"
 
 if [[ $build -eq 1 ]]; then
@@ -77,6 +77,7 @@ for program in $(shipped_programs macos); do
         cp "$repo/target/$profile/$program" "$app/Contents/MacOS/$program"
     fi
 done
+ship_presets "$app/Contents/Resources"
 
 # NSHighResolutionCapable is not optional: without it macOS runs the window through 1x scaling and
 # every pixel is blurry on a Retina display, which would make the scene look like the port had

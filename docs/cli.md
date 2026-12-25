@@ -42,6 +42,10 @@ saying what it is called now.
 | macOS | `3D Review.app/Contents/MacOS/review3d-cli`. Find the app by its bundle id, `com.psmyles.3d-review` (`mdfind "kMDItemCFBundleIdentifier == 'com.psmyles.3d-review'"`). A `scripts/dev-app.sh` bundle has it too. The .dmg cannot install anything itself, so the app does it: **3D Review > Install Command Line Tool...** symlinks `/usr/local/bin/review3d-cli` to that binary, asking for an administrator password when the folder needs one. A notice says so once, at the first launch without a `review3d-cli` on the PATH. The link follows the app's updates, and breaks if the app is moved; installing again mends it. |
 | Linux | `review3d-cli` at the top of the folder `3d-review-<version>-linux-x86_64.tar.gz` unpacks to (`scripts/build-linux.sh` makes it). Unpack it anywhere, then put the folder on the PATH or have the tool that calls it name the binary's path. From a checkout, `cargo xtask register` installs that same folder for the current user in `~/.local/lib/3d-review` and links `~/.local/bin/review3d-cli` (and `3d-review`) to it; `cargo xtask unregister` takes it out. It needs glibc at least as new as the build machine's (the script prints the floor) and `libstdc++`. |
 
+The presets that come with it (see [optimize](#optimize)) are files as well, in a
+`presets` folder: beside the tool on Windows and Linux, and in
+`3D Review.app/Contents/Resources` on macOS.
+
 ## The contract
 
 These rules hold for every command, and they are what a tool calling it can rely on.
@@ -135,6 +139,7 @@ status 0, where models and folders on the line that hold none are a problem.
 ```text
 review3d-cli optimize props --recurse --out build/lods --lods 50%,25%,12.5%
 review3d-cli optimize hero.fbx --preset presets/hero.json --out build --if-exists replace
+review3d-cli optimize crate.fbx --preset collision --suffix _collision --out build
 ```
 
 Runs an operation stack over each model and writes the result as FBX or glb,
@@ -144,7 +149,7 @@ as the Opt workspace's Export does.
 |---|---|
 | `--out <folder>` | Required. Where the models are written. A model found in a folder keeps its place below it: `props/crates/a.fbx` under `--out build` is written to `build/crates/a.fbx`. |
 | `--jobs <file>` | Also work on the models this file lists, each with options of its own (see [A job list](#a-job-list)). |
-| `--preset <file>` | A preset saved from the Opt workspace (**Save preset**). Its per-object settings are matched to each model's objects by name, as **Load preset** does. One that matches nothing is dropped, with a warning. A setting this version doesn't know, misspelt or from a newer one, does nothing, and a line names it. |
+| `--preset <name or file>` | One of [the presets that come with the tool](#the-presets-that-come-with-it), by name, or a preset saved from the Opt workspace (**Save preset**). A saved one's per-object settings are matched to each model's objects by name, as **Load preset** does. One that matches nothing is dropped, with a warning. A setting this version doesn't know, misspelt or from a newer one, does nothing, and a line names it. |
 | `--lods <targets>\|none` | The LOD chain, at most 8 levels: shares of the triangles (`0.5,0.25` or `50%,25%`), numbers of triangles (`750t,375t`), or a mix. Replaces the preset's chain. A level the preset already has keeps its error limit, and a new one gets the one before it (0.01 by default, at every level). `none` turns the preset's chain off. |
 | `--reduce <target>` | Simplify the model itself to this share of its triangles (`0.5`, `50%`), or to this many (`1500t`), before any LODs are made. Sets the preset's Reduce, or adds one before the chain. |
 | `--target-error <limit>` | The error limit of the Reduce and of every LOD level, `0` to `1`: how far the surface may move, as a share of the model's size (`0.01` by default), or in its own units with the `error-absolute` flag. A level stops short of its target rather than go past it, so `1` lets every level reach its target whatever it costs the shape. |
@@ -175,6 +180,25 @@ the shape, and an object never gains triangles. `--packaging`, `--hierarchy` and
 override the preset's export settings. Added operations go in front of any reorder
 operation (vertex cache, overdraw, vertex fetch), which only pays off when nothing
 changes the triangles after it.
+
+### The presets that come with it
+
+| `--preset` | What it does |
+|---|---|
+| `cleanup` | Merges the vertices that are the same in everything, drops empty and repeated triangles, and puts the rest in the order a GPU reads fastest. The model looks the same as before. |
+| `lod-chain` | `cleanup`, then LODs with 50%, 25% and 12.5% of the triangles, at error limits of 1%, 2% and 4% of the model's size. |
+| `mobile` | `cleanup`, with the model itself brought down to 25% of its triangles, at an error limit of 2% and with no object's volume changed by more than 5%. |
+| `collision` | Each object replaced by its convex hull, of at most 32 vertices: a collision mesh for a physics engine. A skinned object is left as it is, with a warning. |
+
+A level stops short of its target rather than pass its limit, so a model with little
+to spare keeps more triangles than the share says. `lod-chain` and `mobile` simplify
+across seams, where the texture layout or the shading breaks: without it a model with
+many seams stops far above its targets. The other options go on top of a preset as
+usual: `--preset lod-chain --lods 60%,30%` keeps everything but the shares.
+
+A name is taken in any case, and a file that is called the same is reached by a path:
+`./cleanup`. The same presets are files too, to open in the Opt workspace (**Load
+preset**) and go on from there; see [Where it is installed](#where-it-is-installed).
 
 ### A job list
 
@@ -524,7 +548,7 @@ command line of its own.
 
 | Behind its name | |
 |---|---|
-| `@<preset.json>` | What this preset, saved from the Opt workspace, makes of it: a row per level. Its per-object settings are matched to the model's objects by name, as `optimize` does. |
+| `@<preset>` | What this preset makes of it, a row per level: a file, or the name of one that comes with the tool, as `optimize --preset` takes them. A saved preset's per-object settings are matched to the model's objects by name, as `optimize` does. |
 | `@lods[:<targets>][/<error>]` | LODs of it at these targets, as `optimize --lods` takes them, and an error limit: `chair.fbx@lods:50%,1500t/0.02`. `0.5,0.25,0.125` when it names none. |
 | `#<n>` | One level: that LOD of what the preset or `@lods` makes, or the file's own `_LOD<n>` parts. `#LOD2` is the same as `#2`. |
 | `#all` | Each of the file's own levels, a row each. |

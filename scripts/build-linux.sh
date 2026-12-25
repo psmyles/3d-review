@@ -59,7 +59,7 @@ die() { echo "error: $*" >&2; exit 1; }
 meta() {
     sed -n "s/^  \"$1\": *\"\\([^\"]*\\)\".*/\\1/p" "$repo/product.json" | head -n 1
 }
-# shipped_programs and build_programs: product.json's list of what a release ships.
+# shipped_programs, build_programs and ship_presets: what product.json lists for a release.
 . "$repo/scripts/programs.sh"
 version="$(meta version)"
 exe="$(meta exeName)"
@@ -96,6 +96,7 @@ else
 fi
 mkdir -p "$folder/licenses"
 cp "${programs[@]}" "$folder/"
+ship_presets "$folder"
 # The manual's pictures, when it has any (its text is compiled into the viewer); the
 # Windows installer skips them the same way when there are none.
 if [[ -d "$repo/docs/book/src/en/images" ]]; then

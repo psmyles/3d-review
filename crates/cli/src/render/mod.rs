@@ -175,7 +175,7 @@ impl ModelCommand for Render {
             .iter()
             .map(|look| (look.name().to_owned(), tr(look.about()).into_owned()));
         let endings = [
-            ("@<preset.json>", k::HELP_ENDING_PRESET),
+            ("@<preset>", k::HELP_ENDING_PRESET),
             ("@lods:0.5,0.25/0.02", k::HELP_ENDING_LODS),
             ("#<n>", k::HELP_ENDING_LEVEL),
             ("#all", k::HELP_ENDING_ALL),
