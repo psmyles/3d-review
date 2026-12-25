@@ -311,18 +311,12 @@ pub(super) fn missing_tangents(ctx: &Context<'_>) -> Outcome {
     mesh_flag_rule(ctx, |mesh| mesh.tangents_authored)
 }
 
-/// Faces whose winding disagrees with their own normals. A mirrored object's
-/// winding is flipped by its transform while its normals are not (ufbx
-/// sign-corrects them), so the comparison is made in the object's own
-/// handedness.
+/// Faces whose winding disagrees with their own normals. Both are in the world,
+/// where a mirrored object's faces are already turned the right way out
+/// (`ModelData::indices`), so they compare directly.
 pub(super) fn inverted_normals(ctx: &Context<'_>) -> Outcome {
     let model = ctx.model;
     let Some(per_node) = ctx.par_nodes(|node| {
-        let mirror = if ctx.geometry_to_world(node).determinant() < 0.0 {
-            -1.0
-        } else {
-            1.0
-        };
         let inverted: HashSet<u32> = ctx.node_faces()[node]
             .iter()
             .copied()
@@ -350,7 +344,7 @@ pub(super) fn inverted_normals(ctx: &Context<'_>) -> Outcome {
                 if winding.length_squared() <= 1.0e-20 {
                     return false;
                 }
-                let facing = (winding * mirror).normalize();
+                let facing = winding.normalize();
                 // Inverted means *every* corner normal points against the
                 // winding. A smooth surface's averaged normals routinely lean
                 // across a small face, so one disagreeing corner — or a mean

@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use glam::Vec2;
 use review_model::extras::UvSetExtras;
+use review_model::mirrors;
 use review_model::uv_islands::{UvIslands, uv_islands};
 
 use super::{Outcome, count_param, offenders_from_flags};
@@ -293,6 +294,10 @@ pub(super) fn overlap_per_material(ctx: &Context<'_>, config: &RuleConfig) -> Ou
 }
 
 /// Mirrored islands, and triangles folded against their own island.
+///
+/// Judged as the mesh was unwrapped, in its own space: an object mirrored by its
+/// transform shows its texture backwards, but its UVs are not what was mirrored,
+/// and [`negative_scale`](super::transforms::negative_scale) is what reports it.
 pub(super) fn flipped(ctx: &Context<'_>) -> Outcome {
     if !has_channel(ctx, 0) {
         return Outcome::skip(Skip::NoUvSet);
@@ -300,8 +305,20 @@ pub(super) fn flipped(ctx: &Context<'_>) -> Outcome {
     let model = ctx.model;
     let islands: UvIslands = uv_islands(model, 0, |_| false);
     let triangle_count = model.indices.len() / 3;
+    let mirrored: Vec<bool> = (0..model.nodes.len())
+        .map(|node| mirrors(ctx.geometry_to_world(node)))
+        .collect();
     let areas: Vec<f32> = (0..triangle_count)
-        .map(|triangle| review_model::measure::triangle_uv_area(model, triangle, 0))
+        .map(|triangle| {
+            let area = review_model::measure::triangle_uv_area(model, triangle, 0);
+            let turned = model
+                .triangles
+                .node
+                .get(triangle)
+                .and_then(|&node| mirrored.get(node as usize))
+                .is_some_and(|&mirrored| mirrored);
+            if turned { -area } else { area }
+        })
         .collect();
     let mut island_area = vec![0.0_f64; islands.count as usize];
     let island_of: Vec<Option<u32>> = (0..triangle_count)

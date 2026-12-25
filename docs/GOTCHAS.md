@@ -626,6 +626,23 @@ changed its shading. The export inverts it with `Lᵀ / |det L|^(1/3)` and must 
 normalize the result — a delta is a difference of normals, and its length is the
 shape's.
 
+### Faces are wound in the world, whatever their node does
+
+`ModelData`'s vertices are in world space, so its winding is too: every triangle
+and every polygon's run of corners goes counter-clockwise about its outside
+*there*. A node whose transform mirrors (`review_model::mirrors`, a negative
+determinant) turns its geometry inside out on the way, so both importers turn each
+of its faces back, and a writer putting geometry into that node's own space turns
+them again. In the FBX bridge the turn is one function, `review_import_turned`,
+because the source capture numbers corners by the order the geometry pass filled
+them: its edges and its colour sets are wrong the moment the two disagree.
+
+The FBX path used to keep the file's order and leave the correction to whoever
+read it. The inside-out check made it; the viewport and the exporter did not, so
+a mirrored part passed its audit, was drawn with only its insides showing, and
+left as glTF the wrong way out. Don't add a mirror sign to a new reader of the
+winding - if one seems to need it, the importer is what is wrong.
+
 ### Tangents ride the positions' map, and a mirroring node flips their handedness
 
 A tangent lies in the surface, so it transforms like a position difference —
@@ -1388,14 +1405,14 @@ object reads as several open ones. Weld by position first — `welded_edge_uses`
 
 ## The Aud workspace
 
-- **Inverted normals are judged against the mirror-corrected winding.** Import
-  copies a face's winding as authored but sign-corrects the normals on a mirrored
-  node, so `geometry.inverted_normals` multiplies the winding by
-  `sign(det(node × geometry_to_node))`; without it every mirrored half of a model
-  reads as inside out. And a face is inverted only when *every* corner normal
-  opposes the winding by more than `INVERTED_COS` — averaged normals on a smooth
-  surface routinely lean across a small face, and one disagreeing corner is
-  shading, not a flipped face. Both were false positives on real fixtures.
+- **A face is inverted only when *every* corner normal opposes its winding**, by
+  more than `INVERTED_COS`: averaged normals on a smooth surface routinely lean
+  across a small face, and one disagreeing corner is shading, not a flipped face.
+  The two are compared as they stand, with no correction for a mirrored node -
+  the model's winding is already
+  [the world's](#faces-are-wound-in-the-world-whatever-their-node-does).
+  `uv.flipped` is the opposite case: it is about the unwrap, so it undoes that
+  turn and judges each triangle as its own mesh was unwrapped.
 - **`SceneFrame::with_model` resets `audit` to `None`.** The highlight's lists
   index the *source* model's triangles and corners. The Opt workspace hands the
   renderer its processed mesh through `with_model`, and an inherited overlay

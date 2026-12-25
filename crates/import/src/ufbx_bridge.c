@@ -919,7 +919,7 @@ static int review_import_alloc_geometry(
    points relative to the surface it was authored on). */
 static float review_import_unauthored_handedness(const ufbx_matrix *geometry_to_world)
 {
-    return ufbx_matrix_determinant(geometry_to_world) < 0.0 ? -1.0f : 1.0f;
+    return review_import_mirrors(geometry_to_world) ? -1.0f : 1.0f;
 }
 
 /* Fill one expanded corner vertex (position / normal / uv / tangent /
@@ -1078,6 +1078,7 @@ static int review_import_fill_pass(
         ufbx_mesh *mesh = node ? node->mesh : NULL;
         ufbx_matrix normal_matrix;
         float unauthored_handedness;
+        int mirrored;
         uint32_t *triangle_buffer = NULL;
         size_t triangle_buffer_size = 0;
         size_t triangle_buffer_bytes = 0;
@@ -1089,6 +1090,7 @@ static int review_import_fill_pass(
 
         normal_matrix = ufbx_matrix_for_normals(&node->geometry_to_world);
         unauthored_handedness = review_import_unauthored_handedness(&node->geometry_to_world);
+        mirrored = review_import_mirrors(&node->geometry_to_world);
         if (review_import_mul_overflows(mesh->max_face_triangles > 0 ? mesh->max_face_triangles : 1, 3, &triangle_buffer_size) ||
             review_import_mul_overflows(triangle_buffer_size, sizeof(uint32_t), &triangle_buffer_bytes)) {
             review_import_set_error(out_error, "FBX face is too large to triangulate");
@@ -1121,7 +1123,8 @@ static int review_import_fill_pass(
             out_scene->faces[face_offset].index_count = face.num_indices;
 
             for (corner_index = 0; corner_index < face.num_indices; corner_index++) {
-                size_t mesh_index = (size_t)face.index_begin + corner_index;
+                size_t mesh_index = (size_t)face.index_begin +
+                    review_import_turned(face.num_indices, corner_index, mirrored);
                 uint32_t logical_vertex;
                 if (!review_import_fill_vertex(
                         out_scene, mesh, &node->geometry_to_world, &normal_matrix,
@@ -1179,9 +1182,17 @@ static int review_import_fill_pass(
                     }
                 }
 
-                for (triangle_index = 0; triangle_index < triangle_count * 3; triangle_index++) {
-                    out_scene->indices[index_offset++] = (uint32_t)local_face_first_vertex +
-                        (triangle_buffer[triangle_index] - face.index_begin);
+                /* The triangulation names the face's corners as the file orders
+                   them: each is read where the face's own turning put it, and
+                   the triangle is turned with it. */
+                for (triangle_index = 0; triangle_index < triangle_count; triangle_index++) {
+                    for (corner_index = 0; corner_index < 3; corner_index++) {
+                        uint32_t local = triangle_buffer[
+                            triangle_index * 3 + review_import_turned(3, corner_index, mirrored)
+                        ] - face.index_begin;
+                        out_scene->indices[index_offset++] = (uint32_t)local_face_first_vertex +
+                            (uint32_t)review_import_turned(face.num_indices, local, mirrored);
+                    }
                 }
 
                 for (triangle_index = 0; triangle_index < triangle_count; triangle_index++) {

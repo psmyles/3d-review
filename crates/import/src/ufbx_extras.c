@@ -876,6 +876,9 @@ static int review_extras_capture_mesh(review_extras_builder *b, const ufbx_node 
     size_t face_index;
     size_t running = 0;
     size_t index;
+    /* The geometry pass turns a mirrored node's faces the right way out, so its
+       corners are numbered in that order. */
+    int mirrored = review_import_mirrors(&node->geometry_to_world);
 
     memset(&dst, 0, sizeof(dst));
     dst.node = bases->node;
@@ -916,7 +919,8 @@ static int review_extras_capture_mesh(review_extras_builder *b, const ufbx_node 
         ufbx_face face = mesh->faces.data[face_index];
         size_t corner;
         for (corner = 0; corner < face.num_indices; corner++) {
-            size_t mesh_index = (size_t)face.index_begin + corner;
+            size_t mesh_index = (size_t)face.index_begin +
+                review_import_turned(face.num_indices, corner, mirrored);
             if (mesh_index < mesh->num_indices && running < bases->corner_count) {
                 corner_of_index[mesh_index] = (uint32_t)(bases->corner_first + running);
             }
@@ -953,7 +957,9 @@ static int review_extras_capture_mesh(review_extras_builder *b, const ufbx_node 
                     ufbx_face face = mesh->faces.data[face_index];
                     size_t corner;
                     for (corner = 0; set_ok && corner < face.num_indices; corner++) {
-                        ufbx_vec4 color = review_extras_get_vec4(&set->vertex_color, (size_t)face.index_begin + corner, &set_ok);
+                        size_t mesh_index = (size_t)face.index_begin +
+                            review_import_turned(face.num_indices, corner, mirrored);
+                        ufbx_vec4 color = review_extras_get_vec4(&set->vertex_color, mesh_index, &set_ok);
                         double values[4];
                         values[0] = color.x;
                         values[1] = color.y;

@@ -411,7 +411,7 @@ impl<'a> Reader<'a> {
         material_count: usize,
     ) -> Result<usize, ImportError> {
         let linear = Mat3::from_mat4(world);
-        let mirrored = linear.determinant() < 0.0;
+        let mirrored = review_model::mirrors(world);
         let normal_matrix = {
             let inverse = linear.inverse().transpose();
             if inverse.is_finite() { inverse } else { linear }
@@ -661,9 +661,9 @@ impl<'a> Reader<'a> {
         }
 
         for corners in &primitive.triangles {
-            // A mirroring transform turns the winding over; reversing it keeps
-            // the front faces in front (the glTF spec's rule for a negative
-            // determinant).
+            // A mirroring transform turns the face inside out; reversing it
+            // keeps the outside out (`ModelData::indices`, and the glTF spec's
+            // rule for a negative determinant).
             let corners = if mirrored {
                 [corners[0], corners[2], corners[1]]
             } else {

@@ -42,6 +42,7 @@ pub(crate) fn build_mesh(
         to_local,
         normal_to_local,
         direction_to_local,
+        mirrored,
     } = local_frame(hierarchy, source_node, group, extras);
 
     let channel_count = model.uv_channels.len();
@@ -250,7 +251,13 @@ pub(crate) fn build_mesh(
                          indices: &mut Vec<i32>,
                          face_offsets: &mut Vec<i32>| {
         let first = indices.len();
+        // The model winds every face outwards in the world; back in a mirroring
+        // node's own space the same face runs the other way. From the same first
+        // corner, so a face that only passed through goes out as it came in.
         indices.extend_from_slice(corners);
+        if mirrored {
+            indices[first + 1..].reverse();
+        }
         face_offsets.push(indices.len() as i32);
         face_materials.push(material);
         if any_face_smoothing {
@@ -262,8 +269,9 @@ pub(crate) fn build_mesh(
         if any_face_group {
             face_group.push(layers.2);
         }
-        for (offset, &corner) in corners.iter().enumerate() {
-            let next = corners[(offset + 1) % corners.len()];
+        let written = &indices[first..];
+        for (offset, &corner) in written.iter().enumerate() {
+            let next = written[(offset + 1) % written.len()];
             corner_of_edge
                 .entry((corner, next))
                 .or_insert((first + offset) as i32);
@@ -508,8 +516,9 @@ fn uv_plan(
 
 /// The maps that take world-baked geometry back into its node's local space.
 ///
-/// All three are `None` when the geometry stays in world space — a flattened
-/// hierarchy, a node with no inverse, or no source node at all.
+/// All three are `None`, and nothing is mirrored, when the geometry stays in
+/// world space — a flattened hierarchy, a node with no inverse, or no source
+/// node at all.
 struct LocalFrame {
     /// Positions.
     to_local: Option<Mat4>,
@@ -517,6 +526,8 @@ struct LocalFrame {
     normal_to_local: Option<Mat3>,
     /// Tangents and other surface directions.
     direction_to_local: Option<Mat3>,
+    /// Whether the way back mirrors, which turns every face over with it.
+    mirrored: bool,
 }
 
 /// Build the [`LocalFrame`] for one node's geometry.
@@ -555,6 +566,7 @@ fn local_frame(
         // Tangents are directions along the surface, so they take the same map
         // as the positions (without the translation), not the normal's.
         direction_to_local: to_local.map(Mat3::from_mat4),
+        mirrored: node_world.is_some_and(review_model::mirrors),
     }
 }
 

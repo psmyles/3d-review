@@ -440,39 +440,64 @@ fn ngons_are_counted_by_polygon() {
     assert!(matches!(&result.offenders[0].elements, ElementSet::Triangles(set) if set.len() == 3));
 }
 
+/// The model's faces are wound in the world, so whether an object's transform
+/// mirrors makes no difference to which of them are inside out.
 #[test]
-fn a_flipped_face_is_inverted_but_a_mirrored_object_is_not() {
-    let mut model = build(vec![mesh_node("M")], vec![quad(0, [0.0, 0.0, 0.0])]);
-    assert_eq!(
+fn a_flipped_face_is_inverted_whether_or_not_its_object_is_mirrored() {
+    let inverted = |model: &ModelData| {
         total(
-            &audit_one(&model, RuleId::InvertedNormals, |_| {}),
-            RuleId::InvertedNormals
-        ),
-        0
+            &audit_one(model, RuleId::InvertedNormals, |_| {}),
+            RuleId::InvertedNormals,
+        )
+    };
+    let healthy = build(vec![mesh_node("M")], vec![quad(0, [0.0, 0.0, 0.0])]);
+    let mut flipped = healthy.clone();
+    for vertex in &mut flipped.vertices {
+        vertex.normal = -vertex.normal;
+    }
+    assert_eq!(inverted(&healthy), 0);
+    assert_eq!(inverted(&flipped), 1);
+
+    for model in [&healthy, &flipped] {
+        let mut mirrored = model.clone();
+        mirrored.nodes[0].transform = Mat4::from_scale(Vec3::new(-1.0, 1.0, 1.0));
+        assert_eq!(inverted(&mirrored), inverted(model));
+    }
+}
+
+/// An object mirrored by its transform is reported for that, not for its UVs:
+/// the same unwrap on the same mesh is no more flipped than it was.
+#[test]
+fn mirroring_an_object_does_not_flip_its_uvs() {
+    let flipped = |model: &ModelData| {
+        total(
+            &audit_one(model, RuleId::UvFlipped, |_| {}),
+            RuleId::UvFlipped,
+        )
+    };
+    let mut model = build(vec![mesh_node("M")], vec![quad(0, [0.0, 0.0, 0.0])]);
+    assert_eq!(flipped(&model), 0);
+
+    // As import hands over a mirroring node: the corners moved, and each face
+    // turned back the right way out.
+    let mirror = Mat4::from_scale(Vec3::new(-1.0, 1.0, 1.0));
+    model.nodes[0].transform = mirror;
+    for vertex in &mut model.vertices {
+        vertex.position = mirror.transform_point3(vertex.position);
+    }
+    for corners in model.indices.as_chunks_mut::<3>().0 {
+        corners.swap(1, 2);
+    }
+    assert_eq!(
+        flipped(&model),
+        0,
+        "the mesh is unwrapped the right way round"
     );
 
     for vertex in &mut model.vertices {
-        vertex.normal = -vertex.normal;
+        vertex.uv.x = 1.0 - vertex.uv.x;
     }
-    assert_eq!(
-        total(
-            &audit_one(&model, RuleId::InvertedNormals, |_| {}),
-            RuleId::InvertedNormals
-        ),
-        1
-    );
-
-    // The same flip, but the object is mirrored: its winding is flipped by the
-    // transform while import keeps the normals pointing out, so this is a
-    // healthy mirrored mesh.
-    model.nodes[0].transform = Mat4::from_scale(Vec3::new(-1.0, 1.0, 1.0));
-    assert_eq!(
-        total(
-            &audit_one(&model, RuleId::InvertedNormals, |_| {}),
-            RuleId::InvertedNormals
-        ),
-        0
-    );
+    assert_eq!(flipped(&model), 2, "and here its UVs really are mirrored");
 }
 
 #[test]

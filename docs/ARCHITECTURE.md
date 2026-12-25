@@ -237,8 +237,9 @@ bytes, by content (`gltf::sniff`).
 
 `src/gltf/mod.rs` walks the default scene parents first and bakes each triangle
 primitive into world space one vertex per corner, as the FBX path does, with
-`corner_to_logical` naming the glTF vertex; a node whose transform mirrors has its
-triangles' winding reversed (the glTF rule for a negative determinant). V is
+`corner_to_logical` naming the glTF vertex; as on the FBX path, the faces of a node
+whose transform mirrors are turned back the right way out
+([GOTCHAS](GOTCHAS.md#faces-are-wound-in-the-world-whatever-their-node-does)). V is
 flipped once, into `ModelData`'s V-up. It reads every attribute through its own
 accessor reader (`src/gltf/accessor.rs`), not the crate's typed ones, which assume
 `f32` and would misread a quantized mesh: every component type, normalized or

@@ -335,6 +335,71 @@ fn an_fbx_is_written_in_gltf_axes() {
     assert_eq!(written.materials.len(), source.materials.len());
 }
 
+/// How many triangles of `model` face away from every one of their own normals.
+/// A reduction of a flat grid leaves slivers with no area to speak of, whose
+/// direction is rounding: those are not counted.
+fn inside_out(model: &ModelData) -> usize {
+    const SLIVER: f32 = 1.0e-6;
+    let (triangles, _) = model.indices.as_chunks::<3>();
+    triangles
+        .iter()
+        .filter(|corners| {
+            let [a, b, c] = corners.map(|corner| model.vertices[corner as usize].position);
+            let facing = (b - a).cross(c - a);
+            facing.length() > SLIVER
+                && corners
+                    .iter()
+                    .all(|&corner| facing.dot(model.vertices[corner as usize].normal) < 0.0)
+        })
+        .count()
+}
+
+/// A part mirrored by its transform is the right way out in every file written
+/// from it, whichever format it came from and whichever it goes to. `mirror` in
+/// `hierarchy.glb` is the part: written as FBX first, so the FBX routes start
+/// from a mirrored FBX.
+#[test]
+fn a_mirrored_part_is_written_the_right_way_out_on_every_route() {
+    let dir = temp_dir("mirrored_routes");
+    let from_glb = hierarchy();
+    let fbx = ExportOptions {
+        hierarchy: HierarchyMode::Rebuild,
+        ..ExportOptions::default()
+    };
+    let from_fbx = load(&write(&from_glb, &no_op(), &fbx, &dir, "source.fbx")[0]);
+
+    let mut halved = no_op();
+    halved.push_op(OpKind::Reduce(ReduceParams::default()));
+    for (source_name, source) in [("glb", &from_glb), ("fbx", &from_fbx)] {
+        assert!(
+            source
+                .nodes
+                .iter()
+                .any(|node| node.mesh_part.is_some() && review_model::mirrors(node.transform)),
+            "the {source_name} source still has its mirrored part"
+        );
+        assert_eq!(inside_out(source), 0, "the {source_name} source");
+        for (format, options) in [("glb", glb()), ("fbx", fbx)] {
+            for (tree, hierarchy) in [
+                ("rebuilt", HierarchyMode::Rebuild),
+                ("flat", HierarchyMode::FlatBaked),
+            ] {
+                for (what, stack) in [("untouched", no_op()), ("reduced", halved.clone())] {
+                    let route = format!("{source_name}-{format}-{tree}-{what}");
+                    let options = ExportOptions {
+                        hierarchy,
+                        ..options
+                    };
+                    let name = format!("{route}.{format}");
+                    let written = load(&write(source, &stack, &options, &dir, &name)[0]);
+                    assert!(!written.indices.is_empty(), "{route}: a mesh was written");
+                    assert_eq!(inside_out(&written), 0, "{route}");
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn a_single_file_chain_names_each_level() {
     let source = hierarchy();

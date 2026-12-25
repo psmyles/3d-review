@@ -682,7 +682,7 @@ impl<'a> Writer<'a> {
                 Space::Local {
                     inverse,
                     linear: Mat3::from_mat4(world),
-                    mirrored: Mat3::from_mat4(world).determinant() < 0.0,
+                    mirrored: review_model::mirrors(world),
                 }
             } else {
                 self.notes.push(ExportNote::NonInvertibleTransform {
@@ -737,8 +737,8 @@ impl<'a> Writer<'a> {
         for &triangle in triangles {
             let corners = &level.indices[triangle * 3..triangle * 3 + 3];
             let corners = if space.mirrored() {
-                // Undo the import's reversal (`import::gltf`, a negative
-                // determinant).
+                // Back in a mirroring node's own space, the outside is wound
+                // the other way (`ModelData::indices`).
                 [corners[0], corners[2], corners[1]]
             } else {
                 [corners[0], corners[1], corners[2]]

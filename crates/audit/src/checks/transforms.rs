@@ -2,7 +2,7 @@
 //! pivots, where the asset sits, and the file's unit and up axis.
 
 use glam::{Mat4, Vec3};
-use review_model::NodeKind;
+use review_model::{NodeKind, mirrors};
 
 use super::Outcome;
 use crate::context::Context;
@@ -42,10 +42,10 @@ pub(super) fn negative_scale(ctx: &Context<'_>) -> Outcome {
     let offenders = ctx
         .authored_nodes()
         .filter_map(|index| {
-            let own = ctx.geometry_to_world(index).determinant() < 0.0;
+            let own = mirrors(ctx.geometry_to_world(index));
             let parent = model.nodes[index]
                 .parent
-                .is_some_and(|parent| model.nodes[parent].transform.determinant() < 0.0);
+                .is_some_and(|parent| mirrors(model.nodes[parent].transform));
             (own && !parent).then(|| {
                 Offender::node(
                     index,

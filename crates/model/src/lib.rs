@@ -46,7 +46,7 @@ pub use clip::{
 };
 pub use demo::demo_cube_model;
 pub use extras::{ExtrasCounts, SourceExtras};
-pub use geometry::{Bounds, TopologyFace, TriangleData, Vertex};
+pub use geometry::{Bounds, TopologyFace, TriangleData, Vertex, mirrors};
 pub use morph::{MorphChannel, MorphData, MorphKeyframe, MorphShape};
 pub use pick::PosedScene;
 pub use scene::{
@@ -60,7 +60,13 @@ pub use stats::{ENGINE_VERTEX_BYTES, MeshGroupStats, ModelStats, ScopeStats, Sta
 pub struct ModelData {
     pub name: String,
     pub vertices: Vec<Vertex>,
+    /// Three corners per triangle, counter-clockwise about its outside **in
+    /// world space**, which is what the vertices are in. A node whose transform
+    /// mirrors turns its geometry inside out on the way there, so every importer
+    /// turns those faces back ([`mirrors`]): the viewport, the audit and every
+    /// operation read one winding, whatever the file or its transforms.
     pub indices: Vec<u32>,
+    /// The source polygons, each a run of corners wound as its triangles are.
     pub faces: Vec<TopologyFace>,
     /// Per-triangle metadata (face / material / node), grouped so the parallel
     /// arrays stay in lockstep — see [`TriangleData`].
