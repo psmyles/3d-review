@@ -4,7 +4,7 @@
 
 use crate::Warnings;
 use crate::notice::OptWarning;
-use crate::stack::{OpInstance, OpKind, OptStack};
+use crate::stack::{OpInstance, OpKind, OptStack, RemeshTopology};
 
 /// Report what the order of `stack`'s enabled operations is worth saying.
 pub(super) fn on_order(stack: &OptStack, warnings: &mut Warnings) {
@@ -25,6 +25,7 @@ pub(super) fn on_order(stack: &OptStack, warnings: &mut Warnings) {
         .rposition(|op| matches!(op.kind, OpKind::Remesh(_)));
     if let (Some(remesh), Some(simplify)) = (last_remesh, last_simplify)
         && remesh < simplify
+        && makes_quads(stack, ops[remesh])
     {
         warnings.push(OptWarning::QuadsLostToSimplify);
     }
@@ -41,6 +42,14 @@ pub(super) fn on_order(stack: &OptStack, warnings: &mut Warnings) {
     {
         warnings.push(OptWarning::ShrinkwrapBelowShapeChange);
     }
+}
+
+/// Whether `remesh` makes quads of any object: all of them, or one whose own
+/// settings ask for it.
+fn makes_quads(stack: &OptStack, remesh: &OpInstance) -> bool {
+    let quads = |op: &OpInstance| matches!(&op.kind, OpKind::Remesh(params) if params.topology == RemeshTopology::Quads);
+    let overrides = stack.overrides.iter().flat_map(|entry| &entry.ops);
+    quads(remesh) || overrides.filter(|op| op.id == remesh.id).any(quads)
 }
 
 /// What a bake with a simplifier somewhere below it is told. The points that
@@ -69,7 +78,7 @@ fn baked_too_early(kind: &OpKind) -> Option<OptWarning> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::stack::{BakeAoParams, BakeWearParams, LodParams, ReduceParams};
+    use crate::stack::{BakeAoParams, BakeWearParams, LodParams, ReduceParams, RemeshParams};
 
     /// What `ops`' order is told, top to bottom, all of them switched on.
     fn advice(ops: &[OpKind]) -> Vec<OptWarning> {
@@ -124,5 +133,36 @@ mod tests {
                 }
             }
         }
+    }
+    /// Quads are said to be lost only where there were quads to lose: a Remesh to
+    /// triangles loses nothing to a simplifier below it.
+    #[test]
+    fn quads_are_lost_only_where_there_were_quads() {
+        let remesh = |topology| {
+            OpKind::Remesh(RemeshParams {
+                topology,
+                ..RemeshParams::default()
+            })
+        };
+        let (triangles, quads) = (
+            remesh(RemeshTopology::Triangles),
+            remesh(RemeshTopology::Quads),
+        );
+        let reduce = OpKind::Reduce(ReduceParams::default());
+        let lost = [OptWarning::QuadsLostToSimplify];
+        assert_eq!(advice(&[quads.clone(), reduce.clone()]), lost);
+        assert_eq!(advice(&[triangles.clone(), reduce.clone()]), []);
+        assert_eq!(advice(&[reduce.clone(), quads.clone()]), []);
+
+        // One object made of quads by its own settings.
+        let mut stack = OptStack::default();
+        let id = stack.push_op(triangles);
+        stack.push_op(reduce);
+        stack.node_override_mut(5).ops.push(OpInstance {
+            id,
+            enabled: true,
+            kind: quads,
+        });
+        assert_eq!(advice_of(&stack), lost);
     }
 }
