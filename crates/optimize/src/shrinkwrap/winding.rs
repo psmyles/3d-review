@@ -136,10 +136,11 @@ impl Tree {
         while sp > 0 {
             sp -= 1;
             let node = self.nodes[stack[sp] as usize];
-            let offset = query - node.centroid;
+            let offset = node.centroid - query;
             let distance = offset.length();
             if node.count == 0 && distance > node.radius * FAR_FIELD_RATIO && distance > 0.0 {
-                // Far field: one dipole stands in for the whole cluster.
+                // Far field: one dipole stands in for the whole cluster. From inside
+                // the surface it points away from the query, and counts for it.
                 total += INVERSE_SOLID_ANGLE * node.moment.dot(offset)
                     / (distance * distance * distance);
                 continue;
@@ -344,6 +345,58 @@ mod tests {
                 tree.winding(outside)
             );
         }
+    }
+
+    /// The cube is few enough triangles to be summed one by one. A ball of 1,500
+    /// is mostly read as clusters, which have to say what their triangles do.
+    #[test]
+    fn a_cluster_seen_from_afar_counts_as_its_triangles_do() {
+        use std::f32::consts::{PI, TAU};
+        const RINGS: u32 = 20;
+        const SEGMENTS: u32 = 40;
+        let mut positions = Vec::new();
+        for ring in 0..=RINGS {
+            let (across, up) = (PI * ring as f32 / RINGS as f32).sin_cos();
+            for segment in 0..SEGMENTS {
+                let (sin, cos) = (TAU * segment as f32 / SEGMENTS as f32).sin_cos();
+                positions.extend([across * cos, up, across * sin]);
+            }
+        }
+        let mut indices = Vec::new();
+        for ring in 0..RINGS {
+            for segment in 0..SEGMENTS {
+                let at = |ring: u32, segment: u32| ring * SEGMENTS + segment % SEGMENTS;
+                let (a, b) = (at(ring, segment), at(ring, segment + 1));
+                let (c, d) = (at(ring + 1, segment + 1), at(ring + 1, segment));
+                indices.extend([a, b, c, a, c, d]);
+            }
+        }
+        let tree = Tree::build(&positions, &indices);
+
+        let (mut inside, mut outside, mut worst) = (0, 0, 0.0f32);
+        for x in -7..=7 {
+            for y in -7..=7 {
+                for z in -7..=7 {
+                    let query = Vec3::new(x as f32, y as f32, z as f32) * 0.21;
+                    let each: f32 = tree
+                        .triangles
+                        .iter()
+                        .map(|&[a, b, c]| INVERSE_SOLID_ANGLE * solid_angle(query, a, b, c))
+                        .sum();
+                    let read = tree.winding(query);
+                    worst = worst.max((read - each).abs());
+                    if query.length() < 0.95 {
+                        inside += 1;
+                        assert!(tree.is_inside(query), "{query} reads {read}");
+                    } else if query.length() > 1.05 {
+                        outside += 1;
+                        assert!(!tree.is_inside(query), "{query} reads {read}");
+                    }
+                }
+            }
+        }
+        assert!(inside > 300 && outside > 1000, "{inside} in, {outside} out");
+        assert!(worst < 0.05, "off its triangles' own sum by {worst}");
     }
 
     #[test]

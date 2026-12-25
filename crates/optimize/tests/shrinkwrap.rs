@@ -7,7 +7,7 @@
 
 #![cfg(has_meshopt)]
 
-use glam::Vec3;
+use glam::{Quat, Vec3};
 use review_model::ModelData;
 use review_optimize::{
     OpKind, OptStack, OptWarning, RemeshDensity, RemeshParams, ShellTarget, ShrinkwrapMethod,
@@ -15,6 +15,7 @@ use review_optimize::{
 };
 
 mod common;
+mod shapes;
 
 use common::{fixture, run};
 
@@ -160,6 +161,56 @@ fn a_kitbashed_prop_comes_back_as_closed_shells() {
         before.min.abs_diff_eq(after.min, slack) && before.max.abs_diff_eq(after.max, slack),
         "the shell is not where the object is: {before:?} -> {after:?}"
     );
+}
+
+/// The volume a closed mesh holds.
+fn volume(model: &ModelData) -> f64 {
+    model
+        .indices
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|corners| {
+            let [a, b, c] =
+                corners.map(|corner| model.vertices[corner as usize].position.as_dvec3());
+            a.dot(b.cross(c)) / 6.0
+        })
+        .sum()
+}
+
+/// A solid object comes back as solid as it was: one skin around the outside,
+/// holding what the object held. Round and of several thousand triangles, so that
+/// what is inside is read from the whole far side of it at once.
+#[test]
+fn a_solid_object_comes_back_solid() {
+    for (label, radii) in [
+        ("ball", Vec3::ONE),
+        ("pebble", Vec3::new(1.0, 0.35, 0.8)),
+        ("plate", Vec3::new(3.0, 0.35, 3.0)),
+    ] {
+        let model = shapes::model(
+            label,
+            &[shapes::Object {
+                name: "Solid",
+                radii,
+                rotation: Quat::IDENTITY,
+                center: Vec3::new(4.0, 1.0, -2.0),
+                rings: 32,
+                segments: 64,
+                materials: [0, 0],
+            }],
+            1,
+        );
+        let result = run(&model, &wrap_stack(ShrinkwrapParams::default()));
+        assert!(result.warnings.is_empty(), "{label}: {:?}", result.warnings);
+        let level = &result.lod(0).expect("the stack produced a level").model;
+        assert_closed_per_node(level, label);
+        let (before, after) = (volume(&model), volume(level));
+        assert!(
+            (0.97..1.01).contains(&(after / before)),
+            "{label}: it held {before:.3} cubic meters and holds {after:.3}"
+        );
+    }
 }
 
 /// Every chunk of a real wall comes back closed: 94 irregular pieces with faces
