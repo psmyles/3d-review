@@ -16,7 +16,8 @@ knowing (Info) are not counted there.
 
 Aud never changes the model. It tells you what to fix, and where; the fixing
 happens in your modelling program, or for some problems in the
-[Opt workspace](../opt/index.md).
+[Opt workspace](../opt/index.md), which such a finding has
+[a button for](issues.md#fixing-it-in-opt).
 
 ## How the work goes
 

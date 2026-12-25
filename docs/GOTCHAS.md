@@ -246,13 +246,15 @@ rig is saved at 24 fps and its animations at 30 — so a caller-supplied rate wa
 standing invitation to number one file's clip by the other's. `ModelData::
 frame_rate` is still there, but only as the scene setting a re-export declares.
 
-### A drop of several files is several events
+### Several files opened at once are several events
 
 winit delivers a multi-file drop as one `DroppedFile` per file, back to back.
 Opening each as it arrived made every file supersede the one before it, so a
 rig and its animations dropped together loaded only the last of them. The paths
-are gathered in `LoadQueue::dropped` and opened as one request from
-`about_to_wait`, by which point the whole drop has been delivered.
+are gathered by `LoadQueue::gather` and opened as one request from
+`about_to_wait`, by which point the whole drop has been delivered. Files opened
+together from Finder (`UserEvent::OpenPath`, D14) arrive the same way and are
+gathered the same way.
 
 ### Name matching takes exact names first, across the whole file
 
@@ -356,6 +358,24 @@ sokol checks bindings against the shader's *declared* slots: leaving a declared
 slot empty fails validation, a bound slot the shader does not declare is ignored,
 and applying a uniform block it does not declare fails. That is why the clip
 passes can bind the whole material set where the program reads only its opacity.
+
+### Lines draw after the MSAA pass, and their depth is a redraw
+
+At 2x and up every line view goes in `record_line_pass`, a single-sample pass over
+the *resolved* colour and ambient, opened after the mesh, the hover and selection
+fills and the x-ray ghost. At 1x there is no such pass, so the same lines are drawn
+**last** in the scene pass; drawn between the fills there, the two would layer
+differently and the picture would change with the anti-aliasing level. What has to
+lie *under* a later draw cannot be in the line pass: the UV view's 0..1 grid, under
+the texture and the island fill, is drawn in the MSAA pass through
+`ScenePipelineSet::underlay_line`, and it is the only one.
+
+sokol resolves no depth, and a multisampled depth buffer cannot be sampled
+portably, so `draw_depth_prepass` draws the mesh again, depth only, with the draw
+list, the culling, the alpha cut-out and the depth bias of the shaded mesh. Give one
+of the two something the other does not have and lines show through a surface or
+vanish into it. It draws into `TargetSet::scratch_depth`, which the GTAO G-buffer
+pass clears and uses as well: the line pass closes before that one opens.
 
 ### A GTAO depth chain cannot live in one image's mips
 
@@ -1080,7 +1100,7 @@ can be used twice in each direction. Its closedness is *balanced* directed edges
 (each matched by as many reversed ones), not one edge one twin — the distance
 field's test would reject a correct result. The same sheets z-fight when
 back-face rendering is on, and are why the method defaults to generated normals:
-projection would read one side's shading onto both.
+a sheet with one side has one shading, and projection reads it onto both.
 
 ### No unwrap seam may run inside a source polygon
 
@@ -1394,6 +1414,19 @@ nothing to read, and the object was replaced by an empty piece without a word.
 `ProjectionSource` now searches unbounded, and a face that still cannot be placed
 leaves the object as it was, with a warning.
 
+### The nearest source triangle can be a thin wall's other side
+
+A new face is a chord of the surface it was made from, so in a thin wall its middle
+is often nearer to the other side: two thirds of the outside of a 1 cm pipe came
+back from a Remesh with the inside's material. `ProjectionSource::nearest` passes
+over a triangle that faces away from the new surface for the nearest that does not,
+no further off than the longest new edge there. The distance is what keeps a
+one-sided sheet's back reading the sheet rather than whatever lies behind it, and
+the longest edge *around* a face is needed, not its own: a wrap's slivers have none
+long enough. A wrap and a hull face out whatever the source does, so both turn the
+source's inside-out parts around first (`outward.rs`), or every face of one would
+read its far side.
+
 ### A distance-field wrap closes an opening because every block has a value
 
 Blocks used to be allocated only near triangles, so the winding-number surface
@@ -1558,6 +1591,12 @@ width the user dragged it to; `the_inspector_is_one_width_in_every_workspace`
 pins it. Long text that would overflow should still be made to fit —
 `labeled_combo` truncates its selected text, which was the export settings'
 29pt — because what overflows the pinned body is cut off at the panel's edge.
+
+### A floating card goes at the top of the viewport
+
+The bottom centre is where notifications come up, so a legend or a key anchored
+there is covered by the next one. The Opt overlay's legend and the Aud views' keys
+are `StatsCardSide::TopCenter` for that reason.
 
 ### A view setting the view on screen ignores must never be shown lit
 

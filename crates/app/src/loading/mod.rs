@@ -111,13 +111,25 @@ pub(crate) struct LoadQueue {
     /// a counter of its own its worker stops on — so a card's Cancel stops that
     /// job alone. An entry goes when its job says it is done.
     measuring: Vec<(ActivityId, Arc<AtomicU64>)>,
-    /// Model files dropped on the window this turn of the event loop. A drop of
-    /// several files arrives as one event per file, so they are gathered here and
-    /// opened together once the loop goes idle ([`App::flush_dropped_files`]).
-    dropped: Vec<PathBuf>,
+    /// Model files that arrived this turn of the event loop. A drop of several files
+    /// on the window arrives as one event per file, and so do several files opened
+    /// together from Finder, so they are gathered here and opened as the one request
+    /// they are once the loop goes idle ([`App::open_gathered_files`]).
+    gathered: Vec<LoadRequest>,
 }
 
 impl LoadQueue {
+    /// Hold `path` until every file that came with it has arrived.
+    pub(crate) fn gather(&mut self, path: PathBuf, intent: OpenIntent) {
+        match self.gathered.last_mut() {
+            Some(request) if request.intent == intent => request.paths.push(path),
+            _ => self.gathered.push(LoadRequest {
+                paths: vec![path],
+                intent,
+            }),
+        }
+    }
+
     /// Whether the model's changed file may be read now. Not while other files
     /// are being opened, or are waiting to be: a reload would take their place,
     /// and what was asked for would never open. Another reload it does take the
@@ -145,17 +157,16 @@ impl App {
         if is_image_path(&path) {
             self.import_texture_path(path);
         } else {
-            self.loads.dropped.push(path);
+            self.loads.gather(path, OpenIntent::Drop);
         }
     }
 
-    /// Open the model files dropped since the last call as one request. Called
-    /// when the event loop goes idle, by which time every file of a drop has been
-    /// delivered.
-    pub(crate) fn flush_dropped_files(&mut self) {
-        if !self.loads.dropped.is_empty() {
-            let paths = std::mem::take(&mut self.loads.dropped);
-            self.open_files(paths, OpenIntent::Drop);
+    /// Open the model files gathered since the last call. Called when the event loop
+    /// goes idle, by which time every file of a drop, or of an open from Finder, has
+    /// been delivered.
+    pub(crate) fn open_gathered_files(&mut self) {
+        for request in std::mem::take(&mut self.loads.gathered) {
+            self.open_files(request.paths, request.intent);
         }
     }
 
@@ -227,11 +238,6 @@ impl App {
     /// Ask for animation files to attach to the model on screen.
     pub(crate) fn add_animations_from_dialog(&mut self) {
         self.ask(Dialog::AddAnimations);
-    }
-
-    /// Open `path` as a new session — the command line, the OS file association.
-    pub(crate) fn open_model_from_path(&mut self, path: &Path) {
-        self.open_files(vec![path.to_path_buf()], OpenIntent::NewSession);
     }
 
     /// Open `paths` the way `intent` says. A new session starts at once,
@@ -727,6 +733,27 @@ mod tests {
         });
         app.reload_if_due(settled);
         part(&app, "Door");
+    }
+
+    /// Finder hands over the files opened together one at a time, and a new session
+    /// takes the place of the one before it: opened as they come, only the last of
+    /// them would be. The same goes for the files of a drop.
+    #[test]
+    fn files_that_arrive_together_are_one_request() {
+        for intent in [OpenIntent::NewSession, OpenIntent::Drop] {
+            let scene = TestScene::new("open_together");
+            scene.export(&[named("Body")], &PAINT);
+            let walk = scene.file("Walk.fbx");
+            std::fs::copy(scene.model(), &walk).expect("copy the model");
+            let mut app = viewer();
+            app.loads.gather(scene.model(), intent);
+            app.loads.gather(walk, intent);
+            app.open_gathered_files();
+            assert_eq!(app.loads.next_id, 1, "{intent:?}");
+            assert_eq!(app.scene_files[0], scene.model(), "{intent:?}");
+            app.open_gathered_files();
+            assert_eq!(app.loads.next_id, 1, "nothing is left to open");
+        }
     }
 
     /// The change was to a file that is no longer open.

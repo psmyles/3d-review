@@ -7,10 +7,12 @@
 //! File IO lives with the caller (`app` owns the file dialogs); this module
 //! only converts between a stack and a string.
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
 use crate::OptError;
-use crate::stack::{OptStack, StackRepairs};
+use crate::stack::{NodeOverride, OpInstance, OpKind, OptStack, StackRepairs, UnknownSetting};
 
 /// Envelope version this build writes and is willing to read.
 pub const PRESET_VERSION: u32 = 1;
@@ -53,12 +55,13 @@ pub fn to_json(stack: &OptStack) -> Result<String, OptError> {
 /// setting is clamped into the range the inspector offers
 /// ([`OptStack::sanitize`]). Nothing a file can say makes this panic.
 ///
-/// [`from_json_with_repairs`] also says what had to be removed.
+/// [`from_json_with_repairs`] also says what had to be removed, and which of the
+/// file's settings this version does not have.
 pub fn from_json(json: &str) -> Result<OptStack, OptError> {
     from_json_with_repairs(json).map(|(stack, _)| stack)
 }
 
-/// [`from_json`], with what the load had to remove so the caller can say so.
+/// [`from_json`], with what the load left out so the caller can say so.
 pub fn from_json_with_repairs(json: &str) -> Result<(OptStack, StackRepairs), OptError> {
     let preset: Preset =
         serde_json::from_str(json).map_err(|error| OptError::Preset(error.to_string()))?;
@@ -72,10 +75,114 @@ pub fn from_json_with_repairs(json: &str) -> Result<(OptStack, StackRepairs), Op
 
     let mut stack = preset.stack;
     stack.reassign_ids();
-    let repairs = stack.enforce_rules();
+    let mut repairs = stack.enforce_rules();
     stack.prune_overrides();
     stack.sanitize();
+    if let Ok(document) = serde_json::from_str(json) {
+        repairs.unknown_settings = unknown_settings(document);
+    }
     Ok((stack, repairs))
+}
+
+/// The settings of a preset that reading it passed over.
+///
+/// Read an operation at a time, so a long list of per-object settings costs what
+/// it holds and no more.
+fn unknown_settings(mut document: Value) -> Vec<UnknownSetting> {
+    let mut take_list = |place: &str| match document.pointer_mut(place) {
+        Some(Value::Array(items)) => std::mem::take(items),
+        _ => Vec::new(),
+    };
+    let mut ops = take_list("/stack/ops");
+    let mut overrides = take_list("/stack/overrides");
+    for entry in &mut overrides {
+        if let Some(Value::Array(items)) = entry.get_mut("ops") {
+            ops.append(items);
+        }
+    }
+
+    let mut found: Vec<UnknownSetting> = Vec::new();
+    let mut note = |op: Option<OpKind>, names: Vec<String>| {
+        for name in names {
+            let known = |setting: &UnknownSetting| {
+                setting.name == name
+                    && setting.op.as_ref().map(std::mem::discriminant)
+                        == op.as_ref().map(std::mem::discriminant)
+            };
+            if !found.iter().any(known) {
+                found.push(UnknownSetting {
+                    op: op.clone(),
+                    name,
+                });
+            }
+        }
+    };
+    note(None, unread::<Preset>(document));
+    for op in ops {
+        let kind = OpInstance::deserialize(&op).ok().map(|op| op.kind);
+        note(kind, unread::<OpInstance>(op));
+    }
+    for entry in overrides {
+        note(None, unread::<NodeOverride>(entry));
+    }
+    found
+}
+
+/// The names in `given` that reading it as a `T` ignores.
+///
+/// Found by trying: each value is replaced in turn, and a name nobody reads takes
+/// anything. What a `T` has cannot be asked for instead, since a name can also be
+/// an older spelling, which is read and never written.
+fn unread<T: DeserializeOwned>(mut given: Value) -> Vec<String> {
+    fn search<T: DeserializeOwned>(whole: &mut Value, at: &str, names: &mut Vec<String>) {
+        let keys: Vec<String> = match whole.pointer(at) {
+            Some(Value::Object(fields)) => fields
+                .keys()
+                .map(|key| key.replace('~', "~0").replace('/', "~1"))
+                .collect(),
+            Some(Value::Array(items)) => (0..items.len()).map(|at| at.to_string()).collect(),
+            _ => return,
+        };
+        for key in keys {
+            let place = format!("{at}/{key}");
+            let mut accepts = |instead: Value| {
+                let Some(kept) = whole
+                    .pointer_mut(&place)
+                    .map(|slot| std::mem::replace(slot, instead))
+                else {
+                    return false;
+                };
+                let read = T::deserialize(&*whole).is_ok();
+                if let Some(slot) = whole.pointer_mut(&place) {
+                    *slot = kept;
+                }
+                read
+            };
+            // No setting is both a word and a fraction.
+            if accepts(json!("")) && accepts(json!(-0.5)) {
+                names.push(readable(&place));
+            } else {
+                search::<T>(whole, &place, names);
+            }
+        }
+    }
+    let mut names = Vec::new();
+    search::<T>(&mut given, "", &mut names);
+    names
+}
+
+/// A place in an operation as its setting's name: without the wire name of the
+/// operation in front, or which entry of a list it is.
+fn readable(place: &str) -> String {
+    let place = place.strip_prefix("/kind/").map_or(place, |settings| {
+        settings.split_once('/').map_or("", |(_, name)| name)
+    });
+    place
+        .split('/')
+        .filter(|step| !step.is_empty() && step.parse::<usize>().is_err())
+        .map(|step| step.replace("~1", "/").replace("~0", "~"))
+        .collect::<Vec<_>>()
+        .join(".")
 }
 
 #[cfg(test)]
@@ -520,7 +627,8 @@ mod tests {
             repairs,
             StackRepairs {
                 lods_removed: 1,
-                overrides_dropped: 1
+                overrides_dropped: 1,
+                unknown_settings: Vec::new(),
             }
         );
         assert_eq!(stack.ops.len(), 2);
@@ -530,6 +638,92 @@ mod tests {
             stack.overrides
         );
         assert_eq!(from_json(json).expect("loads").ops, stack.ops);
+    }
+
+    /// A misspelt setting, or one from a newer version, still loads, and the load
+    /// names each: beside the operations, on one, in a group of its settings, in a
+    /// list of them, and on a single object.
+    #[test]
+    fn settings_this_version_does_not_know_are_named() {
+        let json = r#"{
+            "version": 1,
+            "author": "me",
+            "stack": {
+                "ops": [
+                    { "id": 1, "enabled": true, "muted": true, "kind": { "Reduce": {
+                        "ratoi": 0.1, "target_ratio": 0.5,
+                        "limits": { "max_volume": 0.1, "max_distance": 0.02 }
+                    } } },
+                    { "id": 2, "enabled": true, "kind": { "SimplifyLod": {
+                        "levels": [{ "ratio": 0.5 }, { "ratio": 0.25, "target_ratio": 0.25 }]
+                    } } },
+                    { "id": 3, "enabled": true, "kind": "VertexCache" }
+                ],
+                "overrides": [{ "node": 2, "nmae": "wheel", "ops": [
+                    { "id": 1, "enabled": true, "kind": { "Reduce": { "ratoi": 0.2, "a/b~c": [1] } } }
+                ] }],
+                "export": { "format": "Ascii", "axis": "z" }
+            }
+        }"#;
+        let (stack, repairs) = from_json_with_repairs(json).expect("a preset loads");
+        assert_eq!(stack.ops.len(), 3);
+        let OpKind::Reduce(reduce) = &stack.ops[0].kind else {
+            panic!("a Reduce");
+        };
+        assert_eq!(reduce.target.target_ratio, 0.5, "the rest is read");
+        assert_eq!(reduce.simplify.limits.max_distance, Some(0.02));
+
+        let named: Vec<(&str, &str)> = repairs
+            .unknown_settings
+            .iter()
+            .map(|setting| {
+                let op = match &setting.op {
+                    Some(OpKind::Reduce(_)) => "Reduce",
+                    Some(OpKind::SimplifyLod(_)) => "SimplifyLod",
+                    None => "",
+                    other => panic!("nothing is wrong with {other:?}"),
+                };
+                (op, setting.name.as_str())
+            })
+            .collect();
+        assert_eq!(
+            named,
+            [
+                ("", "author"),
+                ("", "stack.export.axis"),
+                ("Reduce", "limits.max_volume"),
+                ("Reduce", "ratoi"),
+                ("Reduce", "muted"),
+                ("SimplifyLod", "levels.ratio"),
+                ("Reduce", "a/b~c"),
+                ("", "nmae"),
+            ]
+        );
+    }
+
+    /// Nothing this version writes is unknown to it, whatever the operation, nor
+    /// any older spelling it still answers to.
+    #[test]
+    fn settings_this_version_knows_are_not_named() {
+        let mut stack = OptStack::default();
+        for make in OpKind::ALL {
+            let id = stack.push_op(make());
+            let op = stack.op(id).expect("just added").clone();
+            stack.node_override_mut(3).ops.push(op);
+        }
+        stack.node_override_mut(4).exclude = true;
+        let (_, repairs) =
+            from_json_with_repairs(&to_json(&stack).expect("serializes")).expect("parses");
+        assert!(repairs.is_empty(), "{repairs:?}");
+
+        let older = r#"{ "version": 1, "stack": { "ops": [
+            { "id": 1, "enabled": true, "kind": { "Unwrap": {
+                "split_at_reference_seams": true, "island_stretch_limit": 0.4
+            } } },
+            { "id": 2, "enabled": true, "kind": { "Remesh": { "topology": "PureQuads" } } }
+        ] } }"#;
+        let (_, repairs) = from_json_with_repairs(older).expect("parses");
+        assert!(repairs.is_empty(), "{repairs:?}");
     }
 
     #[test]

@@ -466,18 +466,29 @@ impl Swapchain {
     }
 
     /// Acquire this frame's render target and point `sc` at it, reporting whether
-    /// there is a frame to draw. `false` (logged) means the device refused — a
-    /// device-removed reset — and the frame is skipped rather than drawn into
-    /// nothing. Nothing here waits on the display; a D3D11 frame blocks in
-    /// [`Self::present`] instead.
-    pub(crate) fn acquire(&mut self, sc: &mut sg::Swapchain) -> bool {
-        match self.render_view() {
-            Some(view) => {
-                sc.d3d11.render_view = view;
-                true
-            }
-            None => false,
+    /// there is a frame to draw. `false` (logged) means skip it rather than draw into
+    /// nothing; a device that is gone is an error, since there will be no more frames.
+    /// A resize can be the first call to find that out, before any present does.
+    ///
+    /// Nothing here waits on the display; a D3D11 frame blocks in [`Self::present`]
+    /// instead.
+    pub(crate) fn acquire(&mut self, sc: &mut sg::Swapchain) -> GpuResult<bool> {
+        if let Some(view) = self.render_view() {
+            sc.d3d11.render_view = view;
+            return Ok(true);
         }
+        match self.removed_reason() {
+            Some(reason) => Err(GpuError::DeviceLost { reason }),
+            None => Ok(false),
+        }
+    }
+
+    /// Why the device is gone (hung, reset, a driver error...), as the driver's own
+    /// code, or `None` while it is there.
+    fn removed_reason(&self) -> Option<i32> {
+        // SAFETY: a pure query on the live device.
+        let there = unsafe { self.device.GetDeviceRemovedReason() };
+        there.err().map(|err| err.code().0)
     }
 
     /// The render-target view of the current backbuffer, as the raw pointer
@@ -542,11 +553,7 @@ impl Swapchain {
         // SAFETY: presenting the live swapchain; no resources are mapped.
         let hr = unsafe { chain.Present(u32::from(vsync), flags) };
         if hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET {
-            // SAFETY: pure query on the live device; returns the driver's root cause
-            // for the removal (hung, reset, driver error, ...).
-            let reason = unsafe { self.device.GetDeviceRemovedReason() }
-                .err()
-                .map_or(hr.0, |err| err.code().0);
+            let reason = self.removed_reason().unwrap_or(hr.0);
             return PresentStatus::DeviceLost { reason };
         }
         PresentStatus::Presented

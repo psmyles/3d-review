@@ -26,9 +26,14 @@ ui-toolbar-menu-add-animations = Add Animations...
         matches nothing is not loaded.
 ui-toolbar-menu-open-recent = Open Recent
 ui-toolbar-menu-clear-recent-files = Clear Recent Files
+ui-toolbar-menu-export = Export...
+    .description = Saves the model as the Opt workspace's operations leave it, to an FBX or
+        glb file. Goes to that workspace and its export settings, and asks where to save if
+        the result is ready.
 ui-toolbar-menu-close-file = Close File
 ui-toolbar-menu-close-file-shortcut = { $modifier }+N
 ui-toolbar-menu-exit = Exit
+ui-toolbar-menu-exit-shortcut = { $modifier }+W
 
 ui-toolbar-menu-remember-settings = Remember Settings
     .description = When this is ticked, the choices you make in the tools' options windows,

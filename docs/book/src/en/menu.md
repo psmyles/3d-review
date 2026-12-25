@@ -20,9 +20,15 @@ workspace, and has four parts.
   The list is kept between sessions whether or not **Remember Settings** is
   on, in the same settings file (see [below](#remember-settings)), and it is
   greyed out until you have opened something.
+- **Export...** saves the model as the operations in the
+  [Opt workspace](opt/index.md) leave it. It works from every workspace: it goes to
+  Opt, opens the [export settings](opt/export.md), and asks where to save. If the
+  result is not ready yet, press **Export...** in the Inspector when it is. With no
+  operation in the list there is nothing to export, and the viewer says so. It is
+  greyed out while no model is open.
 - **Close File** puts the viewer back the way it was when it started: no
-  model, and the camera in its home position. It is the same as the new-file
-  shortcut, and is greyed out while no model is open.
+  model, and the camera in its home position. It is greyed out while no model is
+  open.
 - **Exit** closes the viewer.
 
 ## Preferences

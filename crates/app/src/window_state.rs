@@ -11,10 +11,10 @@
 //!
 //! The format is a tiny `key=value` text file — deliberately dependency-free
 //! (no serde) for a five-field record. A missing, unreadable, or malformed file
-//! is never fatal: load returns `None` and the window falls back to OS defaults,
-//! as it does for a saved placement no connected monitor can show any more
-//! ([`placement_is_visible`]). The monitor refresh-rate query the redraw pacing
-//! uses lives here too, beside the rest of the monitor geometry.
+//! is never fatal: load returns `None` and the window opens as on a first launch
+//! ([`with_first_bounds`]), as it does for a saved placement no connected monitor can
+//! show any more ([`placement_is_visible`]). The monitor refresh-rate query the redraw
+//! pacing uses lives here too, beside the rest of the monitor geometry.
 //!
 //! On Wayland the placement has no position. A client there can neither read
 //! where its window is nor choose where it goes, because the compositor places
@@ -24,9 +24,9 @@
 
 use std::time::Duration;
 
-use winit::dpi::{PhysicalPosition, PhysicalSize};
+use winit::dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event_loop::ActiveEventLoop;
-use winit::window::Window;
+use winit::window::{Window, WindowAttributes};
 
 use crate::paths::{config_file, write_config_file};
 use crate::{App, FALLBACK_REFRESH_HZ};
@@ -345,38 +345,63 @@ fn fills(
         && placement.height as f32 >= size.height as f32 * MIN_HEIGHT_FRACTION
 }
 
-/// A comfortable centered restored window, used as the un-maximize target when the
-/// saved bounds are unusable (they described maximized geometry — see
-/// [`placement_fills_monitor`]). Sized to a fraction of the primary monitor and
-/// centered on it, keeping `maximized` so the window still opens maximized. Falls
-/// back to the original placement if no monitor can be enumerated.
-pub(crate) fn default_windowed_placement(
-    event_loop: &ActiveEventLoop,
-    fallback: &WindowPlacement,
-) -> WindowPlacement {
-    /// Fraction of the monitor a default restored window occupies.
-    const SIZE_FRACTION: f32 = 0.7;
+/// The smallest the window goes, inside its frame, in points: below this the chrome
+/// collapses.
+pub(crate) const MIN_SIZE: LogicalSize<f64> = LogicalSize::new(960.0, 640.0);
 
+/// `attributes` with the bounds of a window that has none to go back to: on a first
+/// launch, or when the saved ones are maximized geometry ([`placement_fills_monitor`]).
+/// See [`first_bounds`]; the primary monitor is the one measured.
+pub(crate) fn with_first_bounds(
+    attributes: WindowAttributes,
+    event_loop: &ActiveEventLoop,
+) -> WindowAttributes {
     let Some(monitor) = event_loop
         .primary_monitor()
         .or_else(|| event_loop.available_monitors().next())
     else {
-        return *fallback;
+        return attributes.with_inner_size(FIRST_SIZE);
     };
-
-    let pos = monitor.position();
-    let size = monitor.size();
-    let width = (size.width as f32 * SIZE_FRACTION) as u32;
-    let height = (size.height as f32 * SIZE_FRACTION) as u32;
-    WindowPlacement {
-        position: Some((
-            pos.x + (size.width.saturating_sub(width) / 2) as i32,
-            pos.y + (size.height.saturating_sub(height) / 2) as i32,
-        )),
-        width,
-        height,
-        maximized: fallback.maximized,
+    let scale = monitor.scale_factor();
+    let (offset, size) = first_bounds(monitor.size().to_logical(scale));
+    let attributes = attributes.with_inner_size(size);
+    // AppKit centres a window that is given no position, and knows where the Dock is.
+    if cfg!(target_os = "macos") {
+        return attributes;
     }
+    let corner = monitor.position();
+    let offset: PhysicalPosition<i32> = offset.to_physical(scale);
+    attributes.with_position(PhysicalPosition::new(
+        corner.x.saturating_add(offset.x),
+        corner.y.saturating_add(offset.y),
+    ))
+}
+
+/// The size a first launch opens at, in points, where the monitor has room for it.
+const FIRST_SIZE: LogicalSize<f64> = LogicalSize::new(1440.0, 900.0);
+
+/// How large a window opens on a monitor of `monitor` points, and how far from that
+/// monitor's top left: [`FIRST_SIZE`], or less so the desktop still shows around it,
+/// and centred above the taskbar.
+///
+/// winit reports the whole monitor and not the part a window may cover, so the title
+/// bar and the taskbar are counted at the height Windows 11 gives them.
+fn first_bounds(monitor: LogicalSize<f64>) -> (LogicalPosition<f64>, LogicalSize<f64>) {
+    const TITLE_BAR: f64 = 32.0;
+    const TASKBAR: f64 = 48.0;
+    /// What stays free beside the window, and above and below it.
+    const MARGIN: LogicalSize<f64> = LogicalSize::new(80.0, 100.0);
+
+    let usable = LogicalSize::new(monitor.width, monitor.height - TITLE_BAR - TASKBAR);
+    let size = LogicalSize::new(
+        (usable.width - MARGIN.width).clamp(MIN_SIZE.width, FIRST_SIZE.width),
+        (usable.height - MARGIN.height).clamp(MIN_SIZE.height, FIRST_SIZE.height),
+    );
+    let offset = LogicalPosition::new(
+        ((usable.width - size.width) / 2.0).max(0.0),
+        ((usable.height - size.height) / 2.0).max(0.0),
+    );
+    (offset, size)
 }
 
 /// The active monitor's refresh interval, used to cap continuous redraw. Falls
@@ -557,5 +582,39 @@ mod tests {
         assert!(!fills(&placement(100, 100, 1280, 720), origin, size));
         // A snapped half-width window is at the origin but not full width.
         assert!(!fills(&placement(0, 0, 960, 1040), origin, size));
+    }
+
+    #[test]
+    fn a_first_launch_opens_at_a_comfortable_size_in_the_middle() {
+        for monitor in [(2560.0, 1440.0), (1920.0, 1080.0)] {
+            let (offset, size) = first_bounds(monitor.into());
+            assert_eq!(size, LogicalSize::new(1440.0, 900.0), "{monitor:?}");
+            assert_eq!(offset.x, (monitor.0 - 1440.0) / 2.0, "{monitor:?}");
+        }
+    }
+
+    /// With its title bar and above a Windows 11 taskbar, down to a full-HD laptop at
+    /// 150%, where there is room for the smallest window and nothing more.
+    #[test]
+    fn a_first_launch_fits_the_monitor() {
+        for monitor in [
+            (1280.0, 720.0),
+            (1366.0, 768.0),
+            (1470.0, 956.0),
+            (1536.0, 864.0),
+            (1920.0, 1080.0),
+        ] {
+            let (offset, size) = first_bounds(monitor.into());
+            let (right, bottom) = (offset.x + size.width, offset.y + 32.0 + size.height);
+            assert!(offset.x >= 0.0 && right <= monitor.0, "{monitor:?}");
+            assert!(offset.y >= 0.0 && bottom <= monitor.1 - 48.0, "{monitor:?}");
+        }
+    }
+
+    #[test]
+    fn a_monitor_too_small_for_the_window_gets_the_smallest_one_at_its_corner() {
+        let (offset, size) = first_bounds(LogicalSize::new(800.0, 600.0));
+        assert_eq!(size, MIN_SIZE);
+        assert_eq!(offset, LogicalPosition::new(0.0, 0.0));
     }
 }

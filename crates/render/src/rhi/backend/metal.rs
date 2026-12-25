@@ -406,12 +406,13 @@ impl Swapchain {
 
     /// Acquire this frame's drawable and point `sc` at it, reporting whether there is
     /// a frame to draw. `false` (the drawable timed out, or the window is off-screen)
-    /// means skip the frame rather than draw into nothing.
+    /// means skip the frame rather than draw into nothing. An offscreen backbuffer
+    /// that cannot be made is an error, since there is nothing to draw later either.
     ///
     /// This is where a Metal frame waits on the display; the D3D11 twin waits in
     /// `Present` instead. An offscreen backbuffer waits on nothing and leaves `sc`
     /// alone: its pass attaches the image instead ([`Self::pass_attachment`]).
-    pub(crate) fn acquire(&mut self, sc: &mut sg::Swapchain) -> bool {
+    pub(crate) fn acquire(&mut self, sc: &mut sg::Swapchain) -> GpuResult<bool> {
         #[cfg_attr(
             not(feature = "headless"),
             expect(
@@ -424,15 +425,9 @@ impl Swapchain {
             #[cfg(feature = "headless")]
             Surface::Offscreen(target) => {
                 if target.is_none() {
-                    match OffscreenTarget::new(self.width, self.height) {
-                        Ok(made) => *target = Some(made),
-                        Err(err) => {
-                            log::error!("offscreen backbuffer: {err}");
-                            return false;
-                        }
-                    }
+                    *target = Some(OffscreenTarget::new(self.width, self.height)?);
                 }
-                return true;
+                return Ok(true);
             }
         };
         // SAFETY: a documented method on a live layer. `nextDrawable` returns nil
@@ -441,12 +436,12 @@ impl Swapchain {
         let drawable = unsafe { window.layer.nextDrawable() };
         let Some(drawable) = drawable else {
             window.drawable = None;
-            return false;
+            return Ok(false);
         };
         sc.metal.current_drawable = Retained::as_ptr(&drawable).cast();
         // Held until `present`: sokol_gfx only borrows the pointer across the pass.
         window.drawable = Some(drawable);
-        true
+        Ok(true)
     }
 
     /// Finish the frame.
