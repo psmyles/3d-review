@@ -22,9 +22,10 @@ use std::io::{IsTerminal, Write};
 use std::sync::OnceLock;
 
 /// When to show the terminal's progress bar (`--progress-bar`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum BarMode {
     /// Where the terminal is known to show one.
+    #[default]
     Auto,
     On,
     Off,

@@ -11,11 +11,15 @@
 
 use std::ffi::OsString;
 use std::path::PathBuf;
-use std::process::{Command, ExitCode};
+use std::process::Command;
 
 use review_batch::console;
+use review_batch::run::Exit;
 
 use crate::keys::cli as k;
+
+/// The word that runs it.
+pub(crate) const WORD: &str = "render";
 
 /// The engine, by the one name every build gives it.
 const ENGINE: &str = "review3d-render";
@@ -34,16 +38,16 @@ fn engine() -> Option<PathBuf> {
 }
 
 /// Run `render` with the arguments after it.
-pub(crate) fn run(arguments: &[OsString]) -> ExitCode {
+pub(crate) fn run(arguments: &[OsString]) -> Exit {
     let Some(engine) = engine() else {
         console::warn(&review_localization::tr(k::RENDER_NO_ENGINE));
-        return ExitCode::from(2);
+        return Exit::Refused;
     };
     match Command::new(&engine).args(arguments).status() {
         Ok(status) => match status.code() {
-            Some(0) => ExitCode::SUCCESS,
-            Some(code) => ExitCode::from(u8::try_from(code).unwrap_or(1)),
-            None => ExitCode::FAILURE,
+            Some(0) => Exit::Worked,
+            Some(2) => Exit::Refused,
+            _ => Exit::Failed,
         },
         Err(error) => {
             console::warn(
@@ -53,7 +57,7 @@ pub(crate) fn run(arguments: &[OsString]) -> ExitCode {
                 }
                 .text(),
             );
-            ExitCode::FAILURE
+            Exit::Failed
         }
     }
 }

@@ -41,16 +41,18 @@ use review_audit::profile::{Engine, envelope};
 use review_audit::report::{ReportSource, to_value};
 use review_audit::{AuditInput, AuditProfile, RuleId, RunOptions, Severity};
 use review_batch::report::{Status, now_unix};
-use review_batch::run::{self, Exit, Job, Run, Stopped, Turn, file_size};
+use review_batch::run::{Job, Run, Stopped, Turn, file_size};
 use review_batch::{Common, console, load};
 use review_labels::audit::{
     explain_audit_error, finding_line, profile_name, severity, summary_lines,
 };
-use review_localization::tr;
+use review_localization::{Key, tr};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::args::{AuditArgs, CommandName, FailOn, Judge, ProfileChoice};
+use crate::args::ModelCommand;
+use crate::args::options::{Options, nothing, options, output, value, word, word_or};
+use crate::args::values::path;
 use crate::generator;
 use crate::keys::cli as k;
 use crate::results::{self, ResultsOut, audit_severity, profile_entry, tool, unreadable};
@@ -59,19 +61,108 @@ use crate::staged;
 /// How much of a model's progress its load is; the audit is the rest.
 const LOADED: f32 = 0.7;
 
-/// Check every model: the run worked when nothing reached `--fail-on` either, and
-/// is refused when Asset Check's rules can't be used.
-pub(crate) fn run(common: &Common, args: &AuditArgs) -> Exit {
-    let command = run::Command {
-        word: CommandName::Audit.word(),
-        failed: |file, problem| k::AuditFailed { file, problem }.text(),
-    };
-    let mut run = Run::start(common, generator(), command);
-    let mut results = ResultsOut::start(args.results.clone());
-    let reached = work(common, args, &mut run, &mut results);
-    // Both are written, whatever the other did.
-    let written = results.finish();
-    run.finish(written && !reached)
+options! {
+    pub(crate) struct CheckOptions(k::HELP_OPTIONS) {
+        profile: Option<ProfileChoice> =
+            "--profile",
+            word_or(
+                &[
+                    ("unity", ProfileChoice::Builtin(Engine::Unity)),
+                    ("unreal", ProfileChoice::Builtin(Engine::Unreal)),
+                    ("generic", ProfileChoice::Builtin(Engine::Generic)),
+                ],
+                k::HELP_VALUE_FILE,
+                // A file that happens to be called `unity` is reached as `./unity`.
+                |name, given| path(name, given).map(ProfileChoice::File),
+            ),
+            k::HELP_OPTION_PROFILE;
+        /// Asset Check's `rules.json`, which picks each model's profile and mode from
+        /// its name, its folder and the branch.
+        rules: Option<PathBuf> =
+            "--rules", value(k::HELP_VALUE_RULES, path), k::HELP_OPTION_RULES;
+        fail_on: Option<FailOn> =
+            "--fail-on",
+            word(&[
+                ("error", FailOn::At(Severity::Error)),
+                ("warning", FailOn::At(Severity::Warning)),
+                ("info", FailOn::At(Severity::Info)),
+                ("never", FailOn::Never),
+            ]),
+            k::HELP_OPTION_FAIL_ON;
+        /// Asset Check's results file.
+        results: Option<PathBuf> =
+            "--results", output(k::HELP_VALUE_FILE), k::HELP_OPTION_RESULTS;
+        /// The models staged in the current folder's repository, instead of models
+        /// named on the line.
+        staged: bool = "--staged", nothing(), k::HELP_OPTION_STAGED;
+    }
+}
+
+/// `--profile`: the one profile every model is checked against.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum ProfileChoice {
+    Builtin(Engine),
+    File(PathBuf),
+}
+
+/// `--fail-on`: the least severe finding that fails the run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FailOn {
+    At(Severity),
+    Never,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct Check(CheckOptions);
+
+impl Check {
+    fn fail_on(&self) -> FailOn {
+        // Asset Check's convention (AC10): a run fails on a warning, which is also
+        // where its results open the window for the artist.
+        let default = match self.0.rules {
+            Some(_) => Severity::Warning,
+            None => Severity::Error,
+        };
+        self.0.fail_on.unwrap_or(FailOn::At(default))
+    }
+}
+
+impl ModelCommand for Check {
+    const WORD: &'static str = "check";
+    const SUMMARY: Key = k::HELP_COMMAND_AUDIT;
+    const USAGE: &'static [Key] = &[k::HELP_USAGE_AUDIT];
+    const FAILED: fn(String, String) -> String =
+        |file, problem| k::AuditFailed { file, problem }.text();
+
+    fn groups(&mut self) -> Vec<&mut dyn Options> {
+        vec![&mut self.0]
+    }
+
+    fn names_models(&self) -> bool {
+        self.0.staged
+    }
+
+    fn check(&self, models: bool) -> Result<(), String> {
+        if self.0.staged && models {
+            return Err(tr(k::USAGE_STAGED_AND_MODELS).into_owned());
+        }
+        // Each model's profile comes from the rules, so a second source of one is a
+        // contradiction, not a default to override.
+        if self.0.rules.is_some() && self.0.profile.is_some() {
+            return Err(tr(k::USAGE_RULES_AND_PROFILE).into_owned());
+        }
+        Ok(())
+    }
+
+    /// The run worked when nothing reached `--fail-on` either, and is refused when
+    /// Asset Check's rules can't be used.
+    fn run(&self, common: &Common, run: &mut Run) -> Result<bool, String> {
+        let mut results = ResultsOut::start(self.0.results.clone());
+        let reached = self.work(common, run, &mut results);
+        // Both are written, whatever the other did.
+        let written = results.finish();
+        Ok(written && !reached)
+    }
 }
 
 /// One model to check: where its content is, and how lines and results name
@@ -124,202 +215,207 @@ struct Sorting<'a> {
     staged: Option<(Repo, Cache)>,
 }
 
-/// Check every model; whether any finding, a model's or the run's, reached
-/// `--fail-on`.
-fn work(common: &Common, args: &AuditArgs, run: &mut Run, results: &mut ResultsOut) -> bool {
-    run.total(
-        "fail_on",
-        json!(match args.fail_on {
-            FailOn::At(severity) => Some(severity),
-            FailOn::Never => None,
-        }),
-    );
-    // Asking git costs two processes, so only a run that names models by their
-    // repository path, or records the branch, asks.
-    let ctx = if matches!(args.judge, Judge::Rules(_)) || args.results.is_some() || args.staged {
-        crate::rules::context()
-    } else {
-        Context::default()
-    };
-    let loaded = match &args.judge {
-        Judge::Rules(path) => {
-            run.total("profile", Value::Null);
-            run.total("rules", json!(path.display().to_string()));
-            match load_rules(path, ctx.branch.clone(), run, results) {
-                Some(rules) => Some(rules),
-                None => return false,
+impl Check {
+    /// Check every model; whether any finding, a model's or the run's, reached
+    /// `--fail-on`.
+    fn work(&self, common: &Common, run: &mut Run, results: &mut ResultsOut) -> bool {
+        let fail_on = self.fail_on();
+        run.total(
+            "fail_on",
+            json!(match fail_on {
+                FailOn::At(severity) => Some(severity),
+                FailOn::Never => None,
+            }),
+        );
+        // Asking git costs two processes, so only a run that names models by their
+        // repository path, or records the branch, asks.
+        let options = &self.0;
+        let ctx = if options.rules.is_some() || options.results.is_some() || options.staged {
+            crate::rules::context()
+        } else {
+            Context::default()
+        };
+        let loaded = match &options.rules {
+            Some(path) => {
+                run.total("profile", Value::Null);
+                run.total("rules", json!(path.display().to_string()));
+                match load_rules(path, ctx.branch.clone(), run, results) {
+                    Some(rules) => Some((path, rules)),
+                    None => return false,
+                }
             }
-        }
-        Judge::Profile(_) => None,
-    };
-    let (judging, opening, too_old) = match (&args.judge, &loaded) {
-        (Judge::Profile(choice), _) => {
-            let id = match choice {
-                ProfileChoice::Builtin(engine) => engine.as_str().to_owned(),
-                ProfileChoice::File(path) => path.display().to_string(),
-            };
-            run.total("profile", json!(id));
-            let (profile, digest) = match resolve_profile(choice) {
-                Ok(resolved) => resolved,
+            None => None,
+        };
+        let (judging, opening, too_old) = match &loaded {
+            None => {
+                let generic = ProfileChoice::Builtin(Engine::Generic);
+                let choice = options.profile.as_ref().unwrap_or(&generic);
+                let id = match choice {
+                    ProfileChoice::Builtin(engine) => engine.as_str().to_owned(),
+                    ProfileChoice::File(path) => path.display().to_string(),
+                };
+                run.total("profile", json!(id));
+                let (profile, digest) = match resolve_profile(choice) {
+                    Ok(resolved) => resolved,
+                    Err(problem) => {
+                        run.stop(problem);
+                        return false;
+                    }
+                };
+                results.begin_bare(digest, ctx.branch.clone());
+                let opening = Opening::Profile(profile_name(&profile));
+                let profile = Arc::new(profile);
+                (Judging::Profile { profile }, opening, None)
+            }
+            Some((path, rules)) => {
+                let commit = Repo::discover(rules.dir())
+                    .and_then(|repo| repo.head())
+                    .ok()
+                    .flatten();
+                let mut header = Results::new(tool(), rules, commit, ctx.branch.clone());
+                let too_old = rules.too_old(&tool());
+                header.findings.extend(too_old.clone());
+                results.begin(header);
+                let judging = Judging::Rules {
+                    rules,
+                    matcher: rules.matcher(),
+                    profiles: HashMap::new(),
+                };
+                (judging, Opening::Rules(path.display().to_string()), too_old)
+            }
+        };
+
+        let mut sorting = Sorting {
+            judging,
+            ctx,
+            staged: None,
+        };
+        let subjects: Vec<Subject> = if options.staged {
+            let staged = match staged::gather() {
+                Ok(staged) => staged,
                 Err(problem) => {
                     run.stop(problem);
                     return false;
                 }
             };
-            results.begin_bare(digest, ctx.branch.clone());
-            let opening = Opening::Profile(profile_name(&profile));
-            let profile = Arc::new(profile);
-            (Judging::Profile { profile }, opening, None)
-        }
-        (Judge::Rules(path), Some(rules)) => {
-            let commit = Repo::discover(rules.dir())
-                .and_then(|repo| repo.head())
-                .ok()
-                .flatten();
-            let mut header = Results::new(tool(), rules, commit, ctx.branch.clone());
-            let too_old = rules.too_old(&tool());
-            header.findings.extend(too_old.clone());
-            results.begin(header);
-            let judging = Judging::Rules {
-                rules,
-                matcher: rules.matcher(),
-                profiles: HashMap::new(),
-            };
-            (judging, Opening::Rules(path.display().to_string()), too_old)
-        }
-        (Judge::Rules(_), None) => unreachable!("rules that didn't load returned above"),
-    };
-
-    let mut sorting = Sorting {
-        judging,
-        ctx,
-        staged: None,
-    };
-    let subjects: Vec<Subject> = if args.staged {
-        let staged = match staged::gather() {
-            Ok(staged) => staged,
-            Err(problem) => {
-                run.stop(problem);
-                return false;
-            }
+            run.expect(staged.models.len());
+            let subjects = staged
+                .models
+                .into_iter()
+                .map(|file| Subject {
+                    label: file.path.clone(),
+                    source: Source::Staged(file),
+                })
+                .collect();
+            // The rules' context is the staged repository's.
+            sorting.ctx = staged.repo.context().unwrap_or(sorting.ctx);
+            let cache = Cache::open(&staged.repo);
+            // Entries nobody has used for a month. Nothing depends on this.
+            let _ = cache.prune();
+            sorting.staged = Some((staged.repo, cache));
+            subjects
+        } else {
+            run.models(common)
+                .into_iter()
+                .map(|model| Subject {
+                    label: model.label(),
+                    source: Source::File(model.path),
+                })
+                .collect()
         };
-        run.expect(staged.models.len());
-        let subjects = staged
-            .models
+
+        let count = subjects.len();
+        if count > 0 {
+            console::say(&match opening {
+                Opening::Profile(name) => k::AuditStart {
+                    count: count as f64,
+                    profile: name,
+                }
+                .text(),
+                Opening::Rules(file) => k::AuditStartRules {
+                    count: count as f64,
+                    file,
+                }
+                .text(),
+            });
+        } else if options.staged {
+            console::say(&tr(k::STAGED_NONE));
+        }
+        // A finding about the run - this tool older than the rules ask - fails it
+        // at --fail-on as any model's finding would, models or none. It is the
+        // results' to record; the report counts models.
+        let run_reached = too_old.as_ref().is_some_and(|finding| {
+            say_finding(finding);
+            reaches(fail_on, audit_severity(finding.severity))
+        });
+
+        let jobs: Vec<Job<(Subject, Verdict)>> = subjects
             .into_iter()
-            .map(|file| Subject {
-                label: file.path.clone(),
-                source: Source::Staged(file),
+            .map(|subject| {
+                let verdict = verdict(&mut sorting, &subject);
+                Job {
+                    label: subject.label.clone(),
+                    size: match verdict {
+                        Verdict::Check { .. } => subject.size(sorting.staged.as_ref()),
+                        Verdict::Cached(_) | Verdict::LeftOut(_) => 0,
+                    },
+                    with: (subject, verdict),
+                }
             })
             .collect();
-        // The rules' context is the staged repository's.
-        sorting.ctx = staged.repo.context().unwrap_or(sorting.ctx);
-        let cache = Cache::open(&staged.repo);
-        // Entries nobody has used for a month. Nothing depends on this.
-        let _ = cache.prune();
-        sorting.staged = Some((staged.repo, cache));
-        subjects
-    } else {
-        run.models(common)
-            .into_iter()
-            .map(|model| Subject {
-                label: model.label(),
-                source: Source::File(model.path),
-            })
-            .collect()
-    };
-
-    let count = subjects.len();
-    if count > 0 {
-        console::say(&match opening {
-            Opening::Profile(name) => k::AuditStart {
-                count: count as f64,
-                profile: name,
-            }
-            .text(),
-            Opening::Rules(file) => k::AuditStartRules {
-                count: count as f64,
-                file,
-            }
-            .text(),
-        });
-    } else if args.staged {
-        console::say(&tr(k::STAGED_NONE));
-    }
-    // A finding about the run - this tool older than the rules ask - fails it
-    // at --fail-on as any model's finding would, models or none. It is the
-    // results' to record; the report counts models.
-    let run_reached = too_old.as_ref().is_some_and(|finding| {
-        say_finding(finding);
-        reaches(args.fail_on, audit_severity(finding.severity))
-    });
-
-    let jobs: Vec<Job<(Subject, Verdict)>> = subjects
-        .into_iter()
-        .map(|subject| {
-            let verdict = verdict(&mut sorting, &subject);
-            Job {
-                label: subject.label.clone(),
-                size: match verdict {
-                    Verdict::Check { .. } => subject.size(sorting.staged.as_ref()),
-                    Verdict::Cached(_) | Verdict::LeftOut(_) => 0,
-                },
-                with: (subject, verdict),
-            }
-        })
-        .collect();
-    let checking = Checking {
-        fail_on: args.fail_on,
-        staged: sorting.staged.as_ref(),
-        rules_mode: matches!(sorting.judging, Judging::Rules { .. }),
-    };
-    // Failing checks per severity, and the models with one at --fail-on or worse.
-    let mut found = [0u32; 3];
-    let mut flagged = 0usize;
-    run.each(
-        &jobs,
-        |(subject, verdict), turn| checking.model(subject, verdict, turn),
-        |(_, verdict), checked| match (checked, verdict) {
-            (Ok(file), _) => {
-                let counts = counts(&file.findings);
-                for (found, count) in found.iter_mut().zip(counts) {
-                    *found += count;
+        let checking = Checking {
+            fail_on,
+            staged: sorting.staged.as_ref(),
+            rules_mode: matches!(sorting.judging, Judging::Rules { .. }),
+        };
+        // Failing checks per severity, and the models with one at --fail-on or worse.
+        let mut found = [0u32; 3];
+        let mut flagged = 0usize;
+        run.each(
+            &jobs,
+            |(subject, verdict), turn| checking.model(subject, verdict, turn),
+            |(_, verdict), checked| match (checked, verdict) {
+                (Ok(file), _) => {
+                    let counts = counts(&file.findings);
+                    for (found, count) in found.iter_mut().zip(counts) {
+                        *found += count;
+                    }
+                    flagged += usize::from(flags(fail_on, counts));
+                    results.file(file);
                 }
-                flagged += usize::from(flags(args.fail_on, counts));
-                results.file(file);
-            }
-            (Err(Stopped::Failed(problem)), Verdict::Check { entry, .. }) => {
-                results.file(unreadable(entry.clone(), problem.clone()));
-            }
-            _ => {}
-        },
-    );
+                (Err(Stopped::Failed(problem)), Verdict::Check { entry, .. }) => {
+                    results.file(unreadable(entry.clone(), problem.clone()));
+                }
+                _ => {}
+            },
+        );
 
-    if count > 0 {
-        console::say(
-            &k::AuditDone {
-                done: run.count(Status::Done) as f64,
-                failed: run.count(Status::Failed) as f64,
-            }
-            .text(),
-        );
+        if count > 0 {
+            console::say(
+                &k::AuditDone {
+                    done: run.count(Status::Done) as f64,
+                    failed: run.count(Status::Failed) as f64,
+                }
+                .text(),
+            );
+        }
+        if let FailOn::At(least) = fail_on
+            && flagged > 0
+        {
+            console::warn(
+                &k::AuditFlagged {
+                    count: flagged as f64,
+                    severity: tr(severity(least)).into_owned(),
+                }
+                .text(),
+            );
+        }
+        run.total("flagged", json!(flagged));
+        run.total("errors", json!(found[Severity::Error.index()]));
+        run.total("warnings", json!(found[Severity::Warning.index()]));
+        run.total("infos", json!(found[Severity::Info.index()]));
+        flagged > 0 || run_reached
     }
-    if let FailOn::At(least) = args.fail_on
-        && flagged > 0
-    {
-        console::warn(
-            &k::AuditFlagged {
-                count: flagged as f64,
-                severity: tr(severity(least)).into_owned(),
-            }
-            .text(),
-        );
-    }
-    run.total("flagged", json!(flagged));
-    run.total("errors", json!(found[Severity::Error.index()]));
-    run.total("warnings", json!(found[Severity::Warning.index()]));
-    run.total("infos", json!(found[Severity::Info.index()]));
-    flagged > 0 || run_reached
 }
 
 /// Loads Asset Check's rules at `path`, refusing them, saying why, when they
@@ -733,5 +829,42 @@ fn results_path(ctx: &Context, subject: &Subject) -> String {
             ctx.repo_path(&absolute)
                 .unwrap_or_else(|| subject.label.replace('\\', "/"))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::args::{OverModels, read_line};
+
+    fn check(line: &str) -> Check {
+        let read = read_line::<OverModels<Check>>(line);
+        read.unwrap_or_else(|problem| panic!("{line}: {problem}"))
+            .own
+    }
+
+    #[test]
+    fn a_profile_that_is_not_a_builtin_is_a_file() {
+        for (given, profile) in [
+            ("UNREAL", ProfileChoice::Builtin(Engine::Unreal)),
+            ("team.json", ProfileChoice::File(PathBuf::from("team.json"))),
+            ("./unity", ProfileChoice::File(PathBuf::from("./unity"))),
+        ] {
+            let read = check(&format!("a.fbx --profile {given}"));
+            assert_eq!(read.0.profile, Some(profile));
+        }
+    }
+
+    #[test]
+    fn a_warning_fails_a_run_against_rules_and_an_error_any_other() {
+        let at = |line: &str| check(line).fail_on();
+        assert_eq!(at("a.fbx"), FailOn::At(Severity::Error));
+        assert_eq!(at("--staged --rules r.json"), FailOn::At(Severity::Warning));
+        // An explicit --fail-on still wins.
+        assert_eq!(
+            at("a.fbx --rules r.json --fail-on error"),
+            FailOn::At(Severity::Error)
+        );
+        assert_eq!(at("a.fbx --fail-on never"), FailOn::Never);
     }
 }

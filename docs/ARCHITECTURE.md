@@ -1265,14 +1265,24 @@ shared with every checker, so they cannot drift apart; this crate only runs the
 checks and words the findings. The rules are edited in Lookout; the viewer's
 Aud workspace edits its own profiles.
 
-- `args.rs` — the command line. One table is both what is accepted and what
-  `--help` lists. Parsing is all or nothing: anything wrong is exit status 2 and
-  nothing runs. An empty value is the option left out and a list is one
-  comma-separated value, which is how a form-filled command line arrives.
+- `args/` — the command line. A command is a type (`Command`, or `ModelCommand`
+  for one that works on models, which gets the models, the report, the progress bar
+  and the exit status from `OverModels`) and its line in the `COMMANDS` table; an
+  option is one entry of a group (`options!`, in `options.rs`): the field it is read
+  into, its name, what it takes and its `--help` text. Parsing, `--help`
+  (`help.rs`, wrapped for an 80-column terminal) and every refusal, down to which
+  command an option belongs to, come from those two, and an option nothing reads
+  does not build. `values.rs` reads what is more than a word. Parsing is all or
+  nothing: anything wrong is exit status 2 and nothing runs. An empty value is the
+  option left out and a list is one comma-separated value, which is how a
+  form-filled command line arrives.
 - `optimize.rs` — the preset with `--lods` / `--reduce` / the export options laid
   over it, then per model the rebind, the run and the export. Every file a model
   will write is known before it loads (`export::planned_files`, the export's own
-  naming), which is what `review_batch::outputs` settles `--if-exists` from.
+  naming), which is what `review_batch::outputs` settles `--if-exists` from. Its
+  options are two groups, each model's and the run's.
+- `jobs.rs` — `--jobs`: a list of models, each line read into the first of those
+  groups on top of the command line's.
 - `audit.rs` — `check`: each model checked against its profile (`--profile`'s,
   or the one its type's settings make), its entry carrying the
   `3d-review.audit-report` document; `--fail-on` is the run's verdict, and rules
@@ -1282,7 +1292,7 @@ Aud workspace edits its own profiles.
 - `results.rs` — Asset Check's results: a finding per failing check, with the
   catalog's name / what / why / how text (through `review-labels`) and the
   profile's `note`.
-- `staged.rs` — `--staged`: the staged `.fbx` files, through `asset-rules`' git
+- `staged.rs` — `--staged`: the staged models, through `asset-rules`' git
   helpers.
 - `rules.rs` — `rules check` / `rules explain`, `asset-rules`' own (`check`
   reads the Models category against the catalog), `rules catalog`, and the

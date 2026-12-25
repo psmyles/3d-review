@@ -8,7 +8,7 @@
 
 ## The models
 
-batch-no-models = Found no FBX models to work on.
+batch-no-models = Found no models to work on.
 batch-not-there = { $file } isn't there.
 batch-folder-unreadable = Couldn't look in { $folder }: { $reason }
 batch-files-from-unreadable = Couldn't read the list { $file }: { $reason }

@@ -9,48 +9,53 @@ use review_audit::Axis;
 use review_audit::report::figure;
 use review_batch::inputs::Model;
 use review_batch::report::Status;
-use review_batch::run::{self, Exit, Job, Run, Stopped, Turn};
+use review_batch::run::{Job, Run, Stopped, Turn};
 use review_batch::{Common, console, load};
 use review_labels::units::{match_known_unit, meters_value};
-use review_localization::tr;
+use review_localization::{Key, tr};
 use serde_json::json;
 
-use crate::args::CommandName;
-use crate::generator;
+use crate::args::ModelCommand;
 use crate::keys::cli as k;
 
-pub(crate) fn run(common: &Common) -> Exit {
-    let command = run::Command {
-        word: CommandName::Info.word(),
-        failed: |file, problem| k::InfoFailed { file, problem }.text(),
-    };
-    let mut run = Run::start(common, generator(), command);
-    let jobs: Vec<Job<Model>> = run
-        .models(common)
-        .into_iter()
-        .map(|model| Job::new(&model.clone(), model))
-        .collect();
-    // Polygons, triangles, vertices and GPU vertices, over every model read.
-    let mut totals = [0usize; 4];
-    run.each(&jobs, describe, |_, counts| {
-        for (total, count) in totals.iter_mut().zip(counts.unwrap_or_default()) {
-            *total += count;
-        }
-    });
-    if !jobs.is_empty() {
-        console::say(
-            &k::InfoDone {
-                done: run.count(Status::Done) as f64,
-                failed: run.count(Status::Failed) as f64,
+#[derive(Debug, Default)]
+pub(crate) struct Info;
+
+impl ModelCommand for Info {
+    const WORD: &'static str = "info";
+    const SUMMARY: Key = k::HELP_COMMAND_INFO;
+    const USAGE: &'static [Key] = &[k::HELP_USAGE_INFO];
+    const FAILED: fn(String, String) -> String =
+        |file, problem| k::InfoFailed { file, problem }.text();
+
+    fn run(&self, common: &Common, run: &mut Run) -> Result<bool, String> {
+        let jobs: Vec<Job<Model>> = run
+            .models(common)
+            .into_iter()
+            .map(|model| Job::new(&model.clone(), model))
+            .collect();
+        // Polygons, triangles, vertices and GPU vertices, over every model read.
+        let mut totals = [0usize; 4];
+        run.each(&jobs, describe, |_, counts| {
+            for (total, count) in totals.iter_mut().zip(counts.unwrap_or_default()) {
+                *total += count;
             }
-            .text(),
-        );
+        });
+        if !jobs.is_empty() {
+            console::say(
+                &k::InfoDone {
+                    done: run.count(Status::Done) as f64,
+                    failed: run.count(Status::Failed) as f64,
+                }
+                .text(),
+            );
+        }
+        run.total("polygons", json!(totals[0]));
+        run.total("triangles", json!(totals[1]));
+        run.total("vertices", json!(totals[2]));
+        run.total("gpu_vertices", json!(totals[3]));
+        Ok(true)
     }
-    run.total("polygons", json!(totals[0]));
-    run.total("triangles", json!(totals[1]));
-    run.total("vertices", json!(totals[2]));
-    run.total("gpu_vertices", json!(totals[3]));
-    run.finish(true)
 }
 
 /// Say what one model holds, and record it: its polygons, triangles, vertices and

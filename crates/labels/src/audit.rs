@@ -334,6 +334,22 @@ mod tests {
     }
 
     #[test]
+    fn one_error_is_not_said_as_errors() {
+        let counts = |count: f64| {
+            k::TextCounts {
+                errors: count,
+                warnings: count,
+                info: count,
+                passed: count,
+            }
+            .text()
+        };
+        assert_eq!(counts(1.0), "1 error, 1 warning, 1 info, 1 passed");
+        assert_eq!(counts(2.0), "2 errors, 2 warnings, 2 info, 2 passed");
+        assert_eq!(counts(0.0), "0 errors, 0 warnings, 0 info, 0 passed");
+    }
+
+    #[test]
     fn every_rule_has_its_text() {
         for rule in RuleId::ALL {
             for target in Engine::ALL {

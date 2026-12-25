@@ -17,8 +17,8 @@ use crate::keys::cli as k;
 /// The repository the current folder is in, and its staged models.
 pub(crate) struct Staged {
     pub(crate) repo: Repo,
-    /// Added or changed in the index, in path order. Only `.fbx` files: every
-    /// other staged file is another tool's or nobody's.
+    /// Added or changed in the index, in path order. Only models: every other
+    /// staged file is another tool's or nobody's.
     pub(crate) models: Vec<StagedFile>,
 }
 

@@ -1,11 +1,11 @@
 # review3d-cli
 
 `review3d-cli` runs the Opt and Aud workspaces' work without opening the viewer:
-optimizing models into LODs and FBX files, checking them against an engine's
-rules, and reading their stats. It is a console program shipped beside the viewer,
-built for scripts, build pipelines and Launcher tools. Everything it does is a
-library call the viewer also makes, so a run measures and writes exactly what the
-viewer would.
+optimizing models into LODs, checking them against an engine's rules, reading
+their stats and drawing pictures of them. It is a console program shipped beside
+the viewer, built for scripts, build pipelines and Launcher tools. Everything it
+does is a library call the viewer also makes, so a run measures and writes exactly
+what the viewer would.
 
 Up to 0.8.0 it was called `review-cli`, and 0.9.0's pre-release builds called it
 `3d-review-cli` - a name PowerShell cannot run as typed, since it reads `3d` as a
@@ -19,6 +19,7 @@ folder, and on macOS **Install Command Line Tool...** removes an old
 review3d-cli optimize <models or folders>... --out <folder> [options]
 review3d-cli check    <models or folders>... | --staged [options]
 review3d-cli info     <models or folders>... [options]
+review3d-cli render   <models>... [options]
 review3d-cli rules check <rules.json>
 review3d-cli rules explain <files>... --rules <rules.json>
 review3d-cli rules catalog

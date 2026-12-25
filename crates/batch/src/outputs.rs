@@ -15,8 +15,9 @@ use crate::run::Stopped;
 
 /// `--if-exists`: what to do about a file a run would write that is already
 /// there.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum IfExists {
+    #[default]
     Fail,
     Skip,
     Replace,
