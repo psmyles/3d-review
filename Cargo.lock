@@ -3328,12 +3328,14 @@ dependencies = [
 name = "review-batch"
 version = "0.1.0"
 dependencies = [
+ "review-audit",
  "review-import",
  "review-labels",
  "review-localization",
  "review-localization-build",
  "review-model",
  "review-optimize",
+ "serde",
  "serde_json",
 ]
 
@@ -3527,16 +3529,18 @@ name = "review-snapshot"
 version = "0.1.0"
 dependencies = [
  "ab_glyph",
- "anyhow",
  "glam",
  "image",
  "log",
- "review-import",
+ "review-batch",
  "review-labels",
+ "review-localization",
+ "review-localization-build",
  "review-model",
  "review-optimize",
  "review-render",
  "serde_json",
+ "sys-locale",
 ]
 
 [[package]]

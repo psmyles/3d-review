@@ -8,7 +8,7 @@
 use review_audit::Axis;
 use review_audit::report::figure;
 use review_batch::inputs::Model;
-use review_batch::report::Status;
+use review_batch::report::{Status, bounds_m};
 use review_batch::run::{Job, Run, Stopped, Turn};
 use review_batch::{Common, console, load};
 use review_labels::units::{match_known_unit, meters_value};
@@ -125,14 +125,6 @@ fn describe(model: &Model, turn: &Turn<'_>) -> Result<[usize; 4], Stopped> {
     // The model's extent, in metres and the file's own axes: import scales every
     // file to metres and leaves its axes as they are, so this is the same box
     // a game reading the file would see, with up as `up_axis` says.
-    let bounds_json = |bounds: review_model::Bounds| {
-        let triple = |v: [f32; 3]| json!(v.map(figure));
-        json!({
-            "min": triple(bounds.min.to_array()),
-            "max": triple(bounds.max.to_array()),
-            "size": triple(bounds.size().to_array()),
-        })
-    };
     let bounds = model_data.bounds.filter(|bounds| !bounds.is_empty());
     if let Some(bounds) = bounds {
         let size = bounds.size();
@@ -145,10 +137,7 @@ fn describe(model: &Model, turn: &Turn<'_>) -> Result<[usize; 4], Stopped> {
             .text(),
         );
     }
-    turn.set(
-        "bounds_m",
-        bounds.map_or(serde_json::Value::Null, bounds_json),
-    );
+    turn.set("bounds_m", bounds_m(bounds));
     // Each object's own box: what an assembly step needs to place parts, and
     // what a whole robot's file is made of. Only nodes that own triangles.
     let node_bounds: Vec<serde_json::Value> = review_model::measure::node_bounds(model_data)
@@ -156,7 +145,7 @@ fn describe(model: &Model, turn: &Turn<'_>) -> Result<[usize; 4], Stopped> {
         .enumerate()
         .filter(|(_, bounds)| !bounds.is_empty())
         .map(|(index, bounds)| {
-            let mut value = bounds_json(bounds);
+            let mut value = bounds_m(Some(bounds));
             value["node"] = json!(index);
             value["name"] = json!(model_data.nodes[index].name);
             value

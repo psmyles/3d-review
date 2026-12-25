@@ -11,6 +11,8 @@ use review_optimize::{
     RebindReport, ReduceParams, TargetMode, preset, process_with_progress,
 };
 
+use serde::{Deserialize, Serialize};
+
 use crate::keys::batch as k;
 use crate::load::Loaded;
 use crate::notices::opt_warnings;
@@ -29,7 +31,11 @@ pub fn load_preset(path: &Path) -> Result<(OptStack, Vec<String>), String> {
     let json = std::fs::read_to_string(path).map_err(|error| unreadable(error.to_string()))?;
     let (stack, repairs) = preset::from_json_with_repairs(&json)
         .map_err(|error| unreadable(explain_opt_error(&error)))?;
-    Ok((stack, repair_notes(repairs)))
+    let notes = repair_notes(repairs).into_iter().map(|note| {
+        let file = path.display().to_string();
+        k::PresetNote { file, note }.text()
+    });
+    Ok((stack, notes.collect()))
 }
 
 /// `stack` as it applies to `model`, and what became of its per-object settings:
@@ -47,7 +53,7 @@ pub fn for_model(stack: &OptStack, model: &ModelData) -> (OptStack, Option<Rebin
 /// One triangle target, as `--lods` and `--reduce` take it: a share of the
 /// triangles (`0.5`, `50%`) or a number of them (`1500t`), which is how a game
 /// states a budget. Either is measured against the mesh the operation starts from.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum Target {
     Share(f32),
     Triangles(u32),

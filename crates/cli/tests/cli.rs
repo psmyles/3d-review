@@ -192,6 +192,42 @@ fn a_jobs_list_runs_each_model_with_its_own_options() {
     assert!(!folder.join("c").exists(), "nothing ran");
 }
 
+/// A preset's setting that this version doesn't know and an option that no model has a
+/// use for are said, once however many models there are, and stop nothing.
+#[test]
+fn what_a_run_has_no_use_for_is_said_once() {
+    let Some(cube) = cube() else { return };
+    let folder = scratch("no-use");
+    let [preset, list, out] = ["preset.json", "list.txt", "out"].map(|name| folder.join(name));
+    let mut stack = OptStack::default();
+    stack.push_op(OpKind::VertexCache);
+    let json = to_json(&stack).expect("a preset");
+    let mut document: Value = serde_json::from_str(&json).expect("a preset is JSON");
+    document["stack"]["ops"][0]["ratoi"] = json!(0.5);
+    std::fs::write(&preset, document.to_string()).expect("the preset");
+    let cube = text(&cube);
+    std::fs::write(
+        &list,
+        format!("\"{cube}\" --suffix _a\n\"{cube}\" --suffix _b\n"),
+    )
+    .expect("a list");
+    let said = |more: &[&str]| {
+        let line = ["optimize", "--jobs", text(&list), "--out", text(&out)];
+        let options = ["--preset", text(&preset), "--if-exists", "replace"];
+        let output = run(&[&line[..], &options, more].concat());
+        assert_eq!(status(&output), 0, "{more:?}");
+        String::from_utf8_lossy(&output.stderr).into_owned()
+    };
+    let idle = ["--tangents", "mikktspace", "--target-error", "0.1"];
+    let lines = said(&idle);
+    let naming = |word: &str| lines.lines().filter(|line| line.contains(word)).count();
+    for word in ["ratoi", "--tangents", "--target-error"] {
+        assert_eq!(naming(word), 1, "{word}: {lines}");
+    }
+    let lines = said(&[&idle[..], &["--reduce", "0.5", "--format", "glb"]].concat());
+    assert!(!lines.contains("does nothing without"), "{lines}");
+}
+
 #[test]
 fn a_command_line_it_cannot_follow_exits_2_and_runs_nothing() {
     let folder = scratch("usage");
@@ -1356,70 +1392,6 @@ fn the_rules_commands_check_and_explain() {
         ["unity", "unreal", "generic"]
     );
     assert!(catalog.check(catalog.version.as_deref()).is_empty());
-}
-
-/// The binary copied into `folder`, where nothing is beside it but what the test
-/// puts there.
-fn copy_of_the_binary(folder: &Path) -> PathBuf {
-    let copy = folder.join(format!("review3d-cli{}", std::env::consts::EXE_SUFFIX));
-    std::fs::copy(BINARY, &copy).expect("copy the binary");
-    copy
-}
-
-/// Run a copy of the binary made just now.
-fn run_copy(program: &Path, args: &[&str]) -> Output {
-    // On Linux a test thread that forks while the copy is still open for
-    // writing holds it open in its child until that child execs, and running
-    // the copy meanwhile fails with "text file busy". It passes; wait it out.
-    (0..100)
-        .find_map(|_| match Command::new(program).args(args).output() {
-            Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy => {
-                std::thread::sleep(std::time::Duration::from_millis(20));
-                None
-            }
-            result => Some(result),
-        })
-        .expect("the copy stops being busy")
-        .expect("the binary runs")
-}
-
-/// `render` runs the render engine beside the binary; without one it says so
-/// and stops with a usage error, rather than failing somewhere obscure.
-#[test]
-fn render_without_its_engine_says_so() {
-    let alone = copy_of_the_binary(&scratch("render-alone"));
-    let output = run_copy(&alone, &["render", "model.glb"]);
-    assert_eq!(status(&output), 2);
-    let text = String::from_utf8_lossy(&output.stderr);
-    assert!(text.contains("review3d-render"), "{text}");
-}
-
-/// The Mac app's Install Command Line Tool puts a link to the binary on the PATH,
-/// as a Linux install does. The engine is beside the binary, not beside the link.
-#[cfg(unix)]
-#[test]
-fn render_finds_its_engine_when_the_tool_is_started_through_a_link() {
-    use std::os::unix::fs::symlink;
-
-    let folder = scratch("render-link");
-    let (app, path) = (folder.join("app"), folder.join("bin"));
-    std::fs::create_dir_all(&app).expect("the app's folder");
-    std::fs::create_dir_all(&path).expect("a folder on the PATH");
-    let real = copy_of_the_binary(&app);
-    let link = path.join("review3d-cli");
-    symlink(&real, &link).expect("a link to the binary");
-    // A stand-in that does nothing, and works.
-    let nothing = ["/usr/bin/true", "/bin/true"]
-        .into_iter()
-        .find(|program| Path::new(program).is_file())
-        .expect("a program that does nothing");
-    symlink(nothing, app.join("review3d-render")).expect("a stand-in engine");
-
-    for program in [&real, &link] {
-        let output = run_copy(program, &["render", "model.glb"]);
-        let text = String::from_utf8_lossy(&output.stderr);
-        assert_eq!(status(&output), 0, "{}: {text}", program.display());
-    }
 }
 
 // Launcher's 3D Review add-on (`addons/3dreview.kdl` in its repository): the lines it

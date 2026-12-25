@@ -41,16 +41,8 @@ pub const SELECTION_STROKE: Color32 = Color32::from_rgb(88, 135, 217);
 /// Viewport selection highlight: the fill over the Outliner-selected node /
 /// material in the 3D scene, and the tint of a selected bone.
 pub const SELECTION_OUTLINE: Color32 = scene(scene_colors::SELECTION);
-/// How opaque the viewport's selection fill is. The highlight persists for as
-/// long as something is selected, so this is the level it holds throughout.
-///
-/// Pitched to be unmistakable rather than tasteful: the fill has to answer
-/// "which part is selected" from across a crowded scene, on a model whose own
-/// colours are arbitrary and often already warm. A gentler wash looked right on
-/// a grey test mesh and all but vanished on a textured one. The surface's
-/// shading and wireframe still read through it, which is what keeps this a
-/// highlight rather than a repaint.
-pub const SELECTION_FILL_OPACITY: f32 = 0.45;
+/// How opaque the viewport's selection fill is.
+pub const SELECTION_FILL_OPACITY: f32 = scene_colors::SELECTION_FILL_OPACITY;
 /// Viewport hover highlight: the tint over whatever a click would select while
 /// the Select tool is active.
 pub const HOVER_HIGHLIGHT: Color32 = scene(scene_colors::HOVER);
