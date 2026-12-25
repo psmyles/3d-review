@@ -77,7 +77,8 @@ pub(crate) enum OpenIntent {
     Drop,
     /// Open the session's files again, because the model's file changed on disk
     /// (**Reload Changed Files**): a new session, as [`Self::NewSession`] is,
-    /// that keeps the view where it was.
+    /// that keeps the view where it was and what the user did to the model
+    /// (`undo/carry.rs`).
     Reload,
 }
 
@@ -424,20 +425,11 @@ impl App {
         self.supersede_loads();
         self.loads.waiting.clear();
 
-        let empty = Arc::new(ModelData::default());
-
-        let material_revision = if let Some(renderer) = self.renderer.as_mut() {
+        if let Some(renderer) = self.renderer.as_mut() {
             renderer.animate_camera_to_home();
             renderer.reset_uv_camera();
-            // Drop the previous model's editable materials.
-            renderer.set_model_materials(&[]);
-            renderer.material_revision()
-        } else {
-            0
-        };
-        self.ui.materials_snapshot = Vec::new();
-        self.ui.material_revision = material_revision;
-        self.replace_scene_model(empty, Vec::new());
+        }
+        self.replace_scene_model(Arc::new(ModelData::default()), Vec::new(), false);
         self.set_window_title(None);
 
         log::info!("reset to start state");
@@ -451,13 +443,21 @@ impl App {
     /// strands the UI on indices, watches or history that describe a model no
     /// longer on screen. Returns the generation the new model is measured under.
     ///
-    /// Call it with the *new* materials already in the renderer and in
-    /// [`UiState::materials_snapshot`]: the undo rebaseline at the end snapshots
-    /// what everything before it has set.
-    ///
-    /// [`UiState::materials_snapshot`]: review_ui::UiState::materials_snapshot
-    fn replace_scene_model(&mut self, model: Arc<ModelData>, files: Vec<PathBuf>) -> u64 {
-        self.reset_ui_for_new_model(&model);
+    /// A `reload` is the model on screen opened again after its file changed:
+    /// everything the user did to it is carried over to the new version rather
+    /// than reset ([`Self::carry_review`]).
+    fn replace_scene_model(
+        &mut self,
+        model: Arc<ModelData>,
+        files: Vec<PathBuf>,
+        reload: bool,
+    ) -> u64 {
+        // First, while the model all of it was done to is still the one on screen.
+        let moved = reload.then(|| self.carry_review(&model));
+        if !reload {
+            self.start_materials(&model);
+        }
+        self.reset_ui_for_new_model(&model, reload);
         // The outgoing model's measuring describes a model about to leave the
         // screen; its results would be dropped on landing anyway.
         let generation = self.supersede_measuring();
@@ -467,24 +467,33 @@ impl App {
         // later; the previous model's must not stand in for it.
         self.scene_extras = None;
         self.scene_revision = self.next_model_revision();
-        // Any Opt result (and every per-object override) describes the previous
-        // model, so drop both before the new one is drawn.
-        self.reset_opt_for_new_model();
-        self.reset_audit_for_new_model();
-        // The undo history references the old model's indices / materials / pool;
-        // drop it and rebaseline to this state. Last, because the resets above
-        // bump revisions the snapshot compares (clearing the Opt overrides is a
-        // stack edit): a baseline taken before them would read their bumps as an
-        // edit on the next frame, and the first Ctrl+Z would put the outgoing
-        // model's per-object overrides onto this one.
-        self.reset_undo_history();
+        if reload {
+            // The stack is the one it was, so the row picked in it still is too.
+            let stack_row = self.ui.opt.selected;
+            self.restore_newest_state();
+            self.ui.opt.selected = stack_row;
+        }
+        // Any Opt result describes the previous model, so drop it before the new
+        // one is drawn.
+        self.reset_opt_for_new_model(reload);
+        self.reset_audit_for_new_model(moved.as_ref());
+        // Last, because the resets above bump revisions the undo snapshot compares
+        // (clearing the Opt overrides is a stack edit): a baseline taken before
+        // them would read their bumps as an edit on the next frame, and the first
+        // Ctrl+Z would put the outgoing model's per-object overrides onto this
+        // one.
+        if reload {
+            self.rebaseline();
+        } else {
+            self.reset_undo_history();
+        }
         generation
     }
 
     /// Re-point every piece of UI state that belongs to the *outgoing* model at
     /// `model`, the one about to be shown. Part of [`Self::replace_scene_model`],
-    /// which is the only caller.
-    fn reset_ui_for_new_model(&mut self, model: &ModelData) {
+    /// which is the only caller, and which puts back what a `reload` keeps.
+    fn reset_ui_for_new_model(&mut self, model: &ModelData, reload: bool) {
         // Indexes the outgoing model's triangles; the worker rebuilds it for the
         // incoming one a moment after it is drawn.
         self.scene_bvh = None;
@@ -497,13 +506,19 @@ impl App {
         // The Outliner selection, solo and hidden sets are node / material indices
         // into the old model; the skeleton state likewise. Through the one helper
         // `Esc` uses, so a texture inspected in the Textures tab is let go with
-        // the rest — the pool it was in is cleared below. The audit profile is
+        // the rest — the pool it was in is cleared too. The audit profile is
         // the exception: it describes no model, so a load leaves it open.
-        let profile_open = self.ui.aud.profile_open;
-        self.ui.clear_selection();
-        self.ui.aud.profile_open = profile_open;
-        self.ui.solo = false;
-        self.ui.hidden_meshes.clear();
+        if !reload {
+            let profile_open = self.ui.aud.profile_open;
+            self.ui.clear_selection();
+            self.ui.aud.profile_open = profile_open;
+            self.ui.solo = false;
+            self.ui.hidden_meshes.clear();
+            // Its texture watches / decode cache do not apply to another model.
+            self.reset_texture_state();
+        }
+        // Its own textures stop decoding, rather than finish only to be dropped.
+        self.supersede_imported_textures();
         self.ui.reset_skeletal_state(model);
         // The clip selection, the playback clock and the attached animation files
         // all index the old session's clips, and so do their measured envelopes —
@@ -518,16 +533,19 @@ impl App {
 
         self.ui.stats = model.stats;
         self.ui.bounds = model.bounds;
-        // Every UV picker resets to channel 0 so none points past the new model's
-        // UV-set count; the view's dropdown labels come with it.
-        self.ui.uv_checker.uv_channel = 0;
-        self.ui.uv_seams.uv_channel = 0;
+        // Every UV picker starts on channel 0, and none may point past the UV sets
+        // the model has; the view's dropdown labels come with them.
         self.ui.uv_sets = model.uv_set_labels();
-        self.ui.uv_view_channel = 0;
-
-        // The previous model's texture watches / decode cache no longer apply
-        // (the fresh materials carry no slots).
-        self.reset_texture_state();
+        let sets = self.ui.uv_sets.len() as u32;
+        for channel in [
+            &mut self.ui.uv_checker.uv_channel,
+            &mut self.ui.uv_seams.uv_channel,
+            &mut self.ui.uv_view_channel,
+        ] {
+            if !reload || *channel >= sets {
+                *channel = 0;
+            }
+        }
     }
 
     pub(crate) fn should_open_on_double_click(&self) -> bool {

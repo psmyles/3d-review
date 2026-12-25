@@ -81,7 +81,7 @@ One `impl App` block per concern, one file each:
 | `gate.rs` | The performance gate stamp (`--gate-out <file>`) |
 | `dialog.rs` | Every native file dialog |
 | `texture_manager.rs` | Scene texture pool, off-thread decode, disk auto-reload |
-| `imported_textures.rs` | The model's own textures, once its source capture lands: planned and decoded on a worker (`render`'s `imported_textures`), pooled and bound in one message, one card listing the ones not found. Binding resets the undo history, since they are the file's, not an edit — an entry from the second before would otherwise undo the textures away |
+| `imported_textures.rs` | The model's own textures, once its source capture lands: planned and decoded on a worker (`render`'s `imported_textures`), pooled and bound in one message, one card listing the ones not found. They are the file's, not an edit, so they are written into every undo step (`undo/carry.rs`) rather than recorded as one |
 | `animation.rs` | The animation clock and pose evaluation, and the selected clip's motion paths while the transport's animation-curve toggle is on (sampled after the egui pass, so a click draws in its own frame; freed when the toggle goes off) |
 | `window_state.rs` | Window position/size restore (saved on exit, never in a gate run), the startup window's first show, monitor validation, refresh-rate query |
 | `settings.rs` | The per-user `settings.cfg`: the locale, **Remember settings** and the option values it keeps, the recent-files list. A read error other than "not found" skips the next save rather than overwriting lines the viewer does not own |
@@ -89,7 +89,9 @@ One `impl App` block per concern, one file each:
 | `update.rs` | Help > Check for Updates, over the OS `curl` on a worker (not on Windows, which updates itself: `review-update`) |
 | `logging.rs` | The log from `app`'s side: where the day's file lives, the session header, the handover into the Log window |
 | `docs_dir.rs` | Where the manual's images live on this install |
-| `undo.rs` | The unified undo/redo snapshot stack |
+| `paths.rs` | Where the viewer's own files live (settings, window placement, the remembered audit profile), and writing one whole. A test gets no folder, so none reaches the user's |
+| `undo.rs` | The unified undo/redo snapshot stack. `undo/carry.rs`: what the user did, carried over to the next version of the file — a changed model, or its textures landing — in every step of the history, and the card naming what had nowhere to go |
+| `rematch.rs` | Which part and which material of a model opened again is which, by path in the hierarchy and by name |
 | `opt/` | The Opt workspace: `mod.rs` (`OptSubsystem`, its state and the latest-request-wins rules), `process.rs` (scheduling runs, the worker, folding progress / previews / results back), `export.rs`, `preset.rs` |
 | `audit/` | The Aud workspace: `mod.rs` (`AuditSubsystem` — when a run starts, coalescing, the `model-audit` worker, folding the report back), `highlight.rs` (the focused finding resolved into the triangle / edge / dot lists the renderer draws, framing-if-off-screen, offender picking, the density and overdraw views' parameters), `profile.rs` (the last-used profile in the config dir, Save / Load profile), `report.rs` (Save report) |
 
@@ -160,7 +162,7 @@ the card down whoever claims it. What stopping means is each owner's call:
 | Opt run | bumping the generation, as an edit does, but owing no rerun | the last finished result; nothing reruns until the stack changes |
 | Opt export | `export_cancellable`, checked before each file and before the first replace | no file replaced (staging files drop); a run that had already replaced everything lands as a success |
 | Audit | bumping the generation, owing no rerun | no new report until the model or profile changes |
-| The model's textures | `imported_textures::load_cancellable` starts no further decode | the materials untextured, as if not found |
+| The model's textures | `imported_textures::load_cancellable` starts no further decode | the materials untextured, as if not found; after a reload, still in the previous version's |
 | A texture decode or reload | marking it; a decode is one call, so its result is dropped on landing | the pool as it was |
 
 A job that was cancelled must not raise its card again: the Opt run and the audit

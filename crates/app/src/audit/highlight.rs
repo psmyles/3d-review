@@ -31,6 +31,10 @@ const PICK_ELEMENT_CAP: usize = 1 << 18;
 pub(crate) struct AuditHighlight {
     /// The report (by address) and focus this was built for.
     key: Option<(usize, AuditFocus)>,
+    /// The focus the camera was last brought to. The highlight of one goes and
+    /// comes back each time the model is checked again, and only another one may
+    /// move the view.
+    framed: Option<AuditFocus>,
     pub(crate) revision: u64,
     pub(crate) fills: [Vec<u32>; 3],
     pub(crate) edges: [Vec<[u32; 2]>; 3],
@@ -43,11 +47,23 @@ pub(crate) struct AuditHighlight {
 
 impl AuditHighlight {
     fn clear(&mut self) {
-        let revision = self.revision;
         *self = AuditHighlight {
-            revision,
+            revision: self.revision,
+            framed: self.framed,
             ..Default::default()
         };
+    }
+
+    /// The finding in focus is `focus` on the model about to be shown, which is
+    /// no reason to bring the camera to it again.
+    pub(super) fn follow(&mut self, focus: Option<AuditFocus>) {
+        self.framed = self.framed.and(focus);
+    }
+
+    /// Whether the view is to be brought to `focus`, which is once for each one
+    /// picked.
+    fn bring_view_to(&mut self, focus: AuditFocus) -> bool {
+        self.framed.replace(focus) != Some(focus)
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -268,16 +284,19 @@ impl App {
             .zip(report.as_ref())
             .map(|(focus, report)| (std::sync::Arc::as_ptr(report) as usize, focus));
         let highlight = &mut self.audit.highlight;
+        if focus.is_none() {
+            highlight.framed = None;
+        }
         if highlight.key == key {
             return;
         }
-        let focus_changed = highlight.key.map(|(_, focus)| focus) != key.map(|(_, focus)| focus);
         highlight.clear();
         highlight.revision = highlight.revision.wrapping_add(1);
         let (Some(key), Some(report)) = (key, report) else {
             self.redraw.requested = true;
             return;
         };
+        let picked = highlight.bring_view_to(key.1);
         highlight.key = Some(key);
         let model = &self.scene_model;
         for (rule, severity, offender) in focused(&report, key.1) {
@@ -285,7 +304,7 @@ impl App {
         }
         highlight.measure(model);
         self.redraw.requested = true;
-        if focus_changed {
+        if picked {
             if self.ui.aud.split() {
                 self.fit_audit_uv_camera();
             }
@@ -474,7 +493,7 @@ mod tests {
     };
     use review_ui::AuditFocus;
 
-    use super::offender_near;
+    use super::{AuditHighlight, offender_near};
 
     fn failing(rule: RuleId, offenders: Vec<Offender>) -> RuleResult {
         RuleResult {
@@ -488,6 +507,22 @@ mod tests {
             truncated: false,
             measure_key: 0,
         }
+    }
+
+    /// Checking the model again takes the highlight down and puts it back, and so
+    /// does opening its file again. Neither is a reason to move the view.
+    #[test]
+    fn the_view_is_brought_to_a_finding_once() {
+        let finding = |node| AuditFocus::Offender(RuleId::NonManifoldEdges, node);
+        let mut highlight = AuditHighlight::default();
+        assert!(highlight.bring_view_to(finding(3)));
+        highlight.clear();
+        assert!(!highlight.bring_view_to(finding(3)), "checked again");
+        // Its object has another index in the next version of the file.
+        highlight.follow(Some(finding(4)));
+        highlight.clear();
+        assert!(!highlight.bring_view_to(finding(4)), "opened again");
+        assert!(highlight.bring_view_to(finding(3)), "another one");
     }
 
     /// A click near a drawn edge or dot picks its offender, the nearer of two

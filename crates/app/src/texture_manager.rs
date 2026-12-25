@@ -12,7 +12,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex, mpsc};
 
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
@@ -100,7 +100,15 @@ struct InFlight {
 }
 
 impl App {
+    /// Bring the UI's list of pooled textures in line with the pool. The one
+    /// being looked at is an index into it, so it follows its file when textures
+    /// before it come or go.
     pub(crate) fn refresh_texture_pool(&mut self) {
+        let selected = &mut self.ui.texture_view.selected;
+        let shown = self.ui.texture_pool.get(*selected).map(|entry| &entry.path);
+        if let Some(at) = shown.and_then(|path| self.textures.pool.iter().position(|p| p == path)) {
+            *selected = at;
+        }
         self.ui.texture_pool = self
             .textures
             .pool
@@ -504,9 +512,9 @@ impl App {
         self.spawn_decode(request, activity);
     }
 
-    /// Drop all texture-watching + decode state (model load / reset): the new
-    /// model's materials carry no textures, so old watches / cached images no
-    /// longer apply.
+    /// Drop all texture-watching + decode state (another model opened, or none):
+    /// its materials carry no textures, so old watches / cached images no longer
+    /// apply.
     pub(crate) fn reset_texture_state(&mut self) {
         self.textures.cache.clear();
         self.textures.pool.clear();
@@ -517,11 +525,6 @@ impl App {
         // same files without being coalesced into those workers.
         self.textures.generation = self.textures.generation.wrapping_add(1);
         self.textures.forget_in_flight();
-        // The outgoing model's own textures stop decoding, rather than finish
-        // only to be dropped by the generation above.
-        if let Some((_, stop)) = self.textures.imported_job.take() {
-            stop.fetch_add(1, Ordering::Relaxed);
-        }
         self.ui.texture_pool = Vec::new();
         self.ui.uv_texture = None;
         self.textures.watched_dirs.clear();
@@ -539,8 +542,8 @@ pub(crate) struct TextureSubsystem {
     /// event loop (set in `main` before the loop runs).
     pub(crate) proxy: Option<EventLoopProxy<UserEvent>>,
     /// The disk-auto-reload watcher, created lazily when the first texture is
-    /// imported or assigned. Dropping it stops watching (done on model load /
-    /// reset).
+    /// imported or assigned. Dropping it stops watching (done when another model
+    /// is opened, or none).
     pub(crate) watcher: Option<RecommendedWatcher>,
     /// The platform refused a watcher. Remembered for the session, so the
     /// failure is reported once rather than once per texture - a restore after
@@ -553,13 +556,13 @@ pub(crate) struct TextureSubsystem {
     /// their key names no file, so they are never watched. Cleared with the pool.
     pub(crate) embedded: HashSet<PathBuf>,
     /// Decoded-image cache keyed by source path, so a packed map assigned to
-    /// several slots / materials decodes once. Cleared on model load / reset.
+    /// several slots / materials decodes once. Cleared for another model.
     pub(crate) cache: HashMap<PathBuf, Arc<DecodedImage>>,
     /// The scene-wide texture pool: imported source paths in insertion order. The
     /// decoded pixels live in [`Self::cache`]; this is just the ordered set the
     /// Inspector's Texture files list + property dropdowns draw from (mirrored
-    /// into `UiState::texture_pool` by `App::refresh_texture_pool`). Cleared on
-    /// model load / reset.
+    /// into `UiState::texture_pool` by `App::refresh_texture_pool`). Cleared for
+    /// another model.
     pub(crate) pool: Vec<PathBuf>,
     /// Monotonic change tag for the pool + cache, bumped on every mutation. Lets
     /// `App::capture_edit_state` detect pool changes (and share the pool snapshot
@@ -567,7 +570,7 @@ pub(crate) struct TextureSubsystem {
     /// does for the material table.
     pub(crate) revision: u64,
     /// Which scene the pool and cache describe, bumped whenever they are cleared
-    /// for a new model. A decode carries the generation it was started for and is
+    /// for another model. A decode carries the generation it was started for and is
     /// dropped when that no longer matches — the same guard `loading.rs` puts on
     /// a model load, and for the same reason: a slow PSD finishing after the user
     /// has opened another file would otherwise pool itself into the new scene.
@@ -584,7 +587,8 @@ pub(crate) struct TextureSubsystem {
     decoding: HashMap<ActivityId, bool>,
     /// The model's own textures being found and decoded
     /// (`imported_textures.rs`): the card they opened, and the counter their
-    /// worker's token reads. The card's Cancel and a new model both move it.
+    /// worker's token reads. The card's Cancel moves it, and a new model takes
+    /// the job out, so what lands for the model before it is known by its card.
     pub(crate) imported_job: Option<(ActivityId, Arc<AtomicU64>)>,
     /// The threads the decodes run on, started with the first one.
     workers: DecodeWorkers,

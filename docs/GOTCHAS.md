@@ -1537,11 +1537,37 @@ closed from the taskbar reopens normal.
 
 Any reset that bumps a revision the undo snapshot compares — clearing the Opt
 overrides on a load, restoring the saved audit profile at launch — must run
-before `reset_undo_history`. Otherwise the next frame records the bump as an
-edit, and Ctrl+Z restores the previous model's per-object overrides onto whatever
-nodes sit at those indices now, or the default audit profile, which the
-settled-profile save then writes over the user's on disk. Both load paths go
-through `App::replace_scene_model`, which ends with the rebaseline.
+before the baseline is taken (`reset_undo_history`, or `rebaseline` where the
+history is kept). Otherwise the next frame records the bump as an edit, and
+Ctrl+Z restores the previous model's per-object overrides onto whatever nodes sit
+at those indices now, or the default audit profile, which the settled-profile
+save then writes over the user's on disk. Every load goes through
+`App::replace_scene_model`, which ends with it.
+
+### What comes from a file is never an undo step
+
+A model opened again because its file changed keeps its review and its undo
+history, and a model's own textures land a moment after it. Neither is an edit,
+but a step holds whole tables — every material, the whole texture pool — so one
+recorded before either would bring the old file back with it: the previous
+version's colours on materials nobody touched, or no textures at all. So nothing
+is recorded, and **every step is written over onto the file as it is now**
+(`app/undo/carry.rs`), the state on screen included. Undo then always lands on a
+state of the model on screen, and never on something of a version that is gone.
+
+- **An edit is what differs from the file.** `App::file_materials` is the table
+  the file gives on its own. A value equal to it was never edited and becomes
+  what the file says now; any other is the user's and stays. There is no record
+  of which values were edited, and none is needed.
+- **An index means nothing on the next version.** Parts are found again by their
+  path in the hierarchy and then by a name that is there exactly once in both
+  versions, materials by name (`app/rematch.rs`): the rule a preset's per-object
+  settings are attached by. Never match by position, however alike the two look.
+- **What has nowhere to go leaves every step**, and what it was is named on one
+  card. A step that then changes nothing goes too, or Undo would seem broken.
+- A new field of `EditSnapshot` that indexes the model has to be moved in
+  `carry_to_model`. `same_state` takes the snapshot apart field by field, so the
+  compiler stops at a new one.
 
 ### Two load generations, not one
 

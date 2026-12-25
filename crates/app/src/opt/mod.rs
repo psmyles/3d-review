@@ -286,20 +286,27 @@ impl App {
 
     /// Drop every Opt result and queue a fresh run — called when the model is
     /// replaced, since the stored meshes and node overrides describe the old one.
-    pub(crate) fn reset_opt_for_new_model(&mut self) {
-        // Node overrides address the previous model's node indices. Keeping the
-        // in-range ones would silently apply to whatever now sits at those
-        // positions — a same-sized scene of unrelated objects passes every
-        // bounds check there is. The operations describe the setup and stay.
-        self.ui.opt.edit_stack(OptStack::clear_overrides);
+    /// On a `reload` of the same model the overrides are already on the parts
+    /// they were made for ([`Self::carry_review`]).
+    pub(crate) fn reset_opt_for_new_model(&mut self, reload: bool) {
+        if !reload {
+            // Node overrides address the previous model's node indices. Keeping
+            // the in-range ones would silently apply to whatever now sits at
+            // those positions — a same-sized scene of unrelated objects passes
+            // every bounds check there is. The operations describe the setup and
+            // stay.
+            self.ui.opt.edit_stack(OptStack::clear_overrides);
+            // Another model is a fresh comparison: the level the user pinned was
+            // a choice about the old one's chain, which may not even have this
+            // length.
+            self.ui.opt.active_lod = 0;
+            self.ui.opt.lod_pinned = false;
+        }
         self.ui.opt.result = None;
-        self.ui.opt.active_lod = 0;
-        // A new model is a fresh comparison: the level the user pinned was a
-        // choice about the old one's chain, which may not even have this length.
-        self.ui.opt.lod_pinned = false;
         self.ui.opt.processing = false;
 
         let stack_revision = self.ui.opt.stack_revision;
+        let hidden = self.ui.hidden_mesh_nodes();
         if let Some(opt) = self.opt.as_mut() {
             // Bumping the generation invalidates any run still on the worker for
             // the previous model - and, since the worker's token reads this same
@@ -318,15 +325,12 @@ impl App {
             opt.processed_without_capture = false;
             opt.capture_owed = false;
             opt.announced_warnings.clear();
-            // The override clear above is not an edit to react to: the run below
-            // (or the one entering the workspace starts) already covers it, and
-            // seeing it as one next frame would cancel that run to start the
-            // same one again.
+            // What happened to the overrides and to the hidden set is not an edit
+            // to react to: the run below (or the one entering the workspace
+            // starts) already covers it, and seeing it as one next frame would
+            // cancel that run to start the same one again.
             opt.seen_revision = stack_revision;
-            // The hidden set is cleared on model load (its node indices no
-            // longer apply), so forget the old one rather than read a change
-            // out of it.
-            opt.seen_hidden.clear();
+            opt.seen_hidden = hidden;
         }
         if let Some(renderer) = self.renderer.as_mut() {
             renderer.release_processed_mesh();
@@ -340,6 +344,34 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::OptSubsystem;
+    use crate::test_scene::{Paint, Part, TestScene, part, viewer};
+
+    /// A model exported again is still the one being compared, at the level the
+    /// user picked and with each object's own settings. Another model is not, even
+    /// one with the same parts in it.
+    #[test]
+    fn the_level_and_the_objects_settings_survive_a_reload_but_not_another_model() {
+        let scene = TestScene::new("opt_reload");
+        let paint = [Paint("Wood", [0.5; 3], None)];
+        scene.export(&[Part("Body", None, "Wood")], &paint);
+        let mut app = viewer();
+        scene.open_in(&mut app);
+        let body = part(&app, "Body");
+        app.ui
+            .opt
+            .edit_stack(|stack| stack.node_override_mut(body).exclude = true);
+        app.observe_edit_state();
+        app.ui.opt.active_lod = 2;
+        app.ui.opt.lod_pinned = true;
+
+        scene.reload_in(&mut app);
+        assert_eq!((app.ui.opt.active_lod, app.ui.opt.lod_pinned), (2, true));
+        assert_eq!(app.ui.opt.stack.overrides.len(), 1);
+
+        scene.open_in(&mut app);
+        assert_eq!((app.ui.opt.active_lod, app.ui.opt.lod_pinned), (0, false));
+        assert!(app.ui.opt.stack.overrides.is_empty());
+    }
 
     /// A run that is merely *in flight* must leave the revision covered.
     ///

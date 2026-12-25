@@ -36,6 +36,10 @@ use review_render::{DecodedImage, MaterialState, Selection};
 
 use crate::App;
 
+mod carry;
+
+pub(crate) use carry::FileMaterials;
+
 /// Cap on each of the undo / redo stacks, so a long editing session can't grow
 /// them unbounded. Older entries fall off the bottom once the cap is reached.
 const UNDO_LIMIT: usize = 128;
@@ -43,7 +47,7 @@ const UNDO_LIMIT: usize = 128;
 /// The app-side texture pool captured in a snapshot: the ordered pool membership
 /// plus the decoded-image cache. Images are shared by `Arc`, so cloning this for a
 /// snapshot bumps refcounts rather than copying pixels.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct TexturePool {
     pub pool: Vec<PathBuf>,
     pub cache: HashMap<PathBuf, Arc<DecodedImage>>,
@@ -149,7 +153,7 @@ impl UndoStack {
         }
     }
 
-    /// Drop all history and adopt a fresh baseline (a new model loaded / reset):
+    /// Drop all history and adopt a fresh baseline (another model opened, or none):
     /// the stored snapshots reference the previous model's indices / materials.
     fn reset(&mut self, baseline: EditSnapshot) {
         self.undo.clear();
@@ -332,13 +336,23 @@ impl App {
     }
 
     /// Drop all undo/redo history and rebaseline to the current state. Called after
-    /// a model load / reset has cleared selection / materials / the texture pool,
-    /// so the stored snapshots (old model's indices) can't be restored.
+    /// another model has replaced the one on screen and cleared selection /
+    /// materials / the texture pool, so the stored snapshots (old model's indices)
+    /// can't be restored. The same model opened again keeps its history
+    /// ([`Self::carry_review`]).
     pub(crate) fn reset_undo_history(&mut self) {
         self.frame_showing_selection = false;
         self.drag_in_progress = false;
         let baseline = self.capture_edit_state();
         self.undo.reset(baseline);
+    }
+
+    /// Take the state on screen as the one the next edit is compared with, once
+    /// something other than an edit has changed it (the last step of an undo).
+    /// Without it the next observation would record that change as an edit.
+    pub(crate) fn rebaseline(&mut self) {
+        let baseline = self.capture_edit_state();
+        self.undo.set_baseline(baseline);
     }
 
     /// Record any edit committed since the last frame into the undo history. Run
@@ -375,10 +389,7 @@ impl App {
             return;
         };
         self.restore_edit_state(&target);
-        // Restoring bumped the material / texture revisions; resync the baseline to
-        // the real post-restore state so the next observation doesn't re-record it.
-        let baseline = self.capture_edit_state();
-        self.undo.set_baseline(baseline);
+        self.rebaseline();
     }
 
     /// Redo the most recently undone edit (`Ctrl+Y` / `Ctrl+Shift+Z`).
@@ -389,8 +400,7 @@ impl App {
             return;
         };
         self.restore_edit_state(&target);
-        let baseline = self.capture_edit_state();
-        self.undo.set_baseline(baseline);
+        self.rebaseline();
     }
 }
 
