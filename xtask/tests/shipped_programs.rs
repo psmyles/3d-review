@@ -1,6 +1,6 @@
-//! product.json's `programs`, the one list of what a release ships, held to the
-//! workspace it names, to the rest of the file, and to the script that reads it for
-//! macOS and Linux without a JSON parser.
+//! product.json's `programs` and `presets`, the one list of what a release ships, held
+//! to the workspace it names, to the rest of the file, and to the script that reads it
+//! for macOS and Linux without a JSON parser.
 //!
 //! The macOS app went out without `review3d-cli render`'s engine once: every packaging
 //! script kept a list of its own, and only two of the three had gained the program.
@@ -163,5 +163,48 @@ fn the_packaging_scripts_read_the_same_list() {
             .map(|program| format!("{} {}", program.package, program.name))
             .collect();
         assert_eq!(read, listed, "what scripts/programs.sh reads for {system}");
+    }
+}
+
+/// The starter presets go out as files too, on every system: the script copies them all,
+/// and each packaging script calls it, or reads the same field of product.json.
+#[cfg(unix)]
+#[test]
+fn the_starter_presets_ship_on_every_system() {
+    let names = |folder: &Path| {
+        let mut names: Vec<_> = std::fs::read_dir(folder)
+            .expect("a folder of presets")
+            .map(|entry| entry.expect("a file").file_name())
+            .collect();
+        names.sort();
+        names
+    };
+    let product = product();
+    let source = repo().join(product["presets"].as_str().expect("a presets folder"));
+    let staged = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shipped-presets");
+    let _ = std::fs::remove_dir_all(&staged);
+    let output = Command::new("bash")
+        .args([
+            "-euc",
+            "repo=\"$1\"; . \"$repo/scripts/programs.sh\"; ship_presets \"$2\"",
+            "bash",
+        ])
+        .arg(repo())
+        .arg(&staged)
+        .output()
+        .expect("bash runs");
+    assert!(output.status.success(), "{output:?}");
+    assert!(!names(&source).is_empty());
+    assert_eq!(names(&staged.join("presets")), names(&source));
+
+    for (script, copies) in [
+        ("scripts/build-linux.sh", "\nship_presets "),
+        ("scripts/build-mac.sh", "\nship_presets "),
+        ("scripts/dev-app.sh", "\nship_presets "),
+        ("packaging/build-windows-installer.ps1", "$meta.presets"),
+        ("packaging/3d-review.iss", "\\presets\\*.json"),
+    ] {
+        let text = std::fs::read_to_string(repo().join(script)).expect("a script");
+        assert!(text.contains(copies), "{script} leaves the presets out");
     }
 }

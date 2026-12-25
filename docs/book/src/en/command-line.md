@@ -45,6 +45,32 @@ You can also ask for a LOD chain without a preset:
 review3d-cli optimize props --recurse --lods 50%,25% --out optimized
 ```
 
+## The presets that come with it
+
+Four presets for common jobs come with 3D Review. The tool takes each by its name, in
+place of a file:
+
+```text
+review3d-cli optimize props --recurse --preset cleanup --out optimized
+```
+
+- **cleanup** merges duplicate vertices, drops empty and repeated triangles and puts
+  the rest in the order a GPU reads fastest. The model looks the same as before.
+- **lod-chain** does that, then makes LODs with a half, a quarter and an eighth of the
+  triangles.
+- **mobile** does that, and brings the model itself down to a quarter of its
+  triangles.
+- **collision** replaces each object with a simple convex hull, for a physics engine.
+  Add `--suffix _collision` to tell the file from the model.
+
+**lod-chain** and **mobile** stop sooner on an object whose shape would change too
+much, so a simple model may keep more triangles than that.
+
+To see what one does, or to start your own from it, open it in **Opt** with **Load
+preset**. They are in the `presets` folder where 3D Review is installed. On a Mac,
+that folder is inside the app: in the window that asks for the preset, press
+**Shift+Cmd+G** and type `/Applications/3D Review.app/Contents/Resources/presets`.
+
 ## Checking many models
 
 ```text

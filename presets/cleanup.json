@@ -1,0 +1,54 @@
+{
+  "version": 1,
+  "generator": "3D Review",
+  "stack": {
+    "ops": [
+      {
+        "id": 1,
+        "enabled": true,
+        "kind": {
+          "Weld": {
+            "attribute_tolerance": 0.0,
+            "compare_normals": true,
+            "compare_uvs": true,
+            "compare_colors": true
+          }
+        }
+      },
+      {
+        "id": 2,
+        "enabled": true,
+        "kind": "FilterTriangles"
+      },
+      {
+        "id": 3,
+        "enabled": true,
+        "kind": "VertexCache"
+      },
+      {
+        "id": 4,
+        "enabled": true,
+        "kind": {
+          "Overdraw": {
+            "threshold": 1.05
+          }
+        }
+      },
+      {
+        "id": 5,
+        "enabled": true,
+        "kind": "VertexFetch"
+      }
+    ],
+    "overrides": [],
+    "export": {
+      "file_type": "Fbx",
+      "packaging": "SingleFileSuffixed",
+      "hierarchy": "Rebuild",
+      "format": "Binary",
+      "strip_custom_attributes": false,
+      "glb_tangents": "AsSource"
+    },
+    "next_id": 6
+  }
+}

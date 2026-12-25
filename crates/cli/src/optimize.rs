@@ -22,6 +22,7 @@ use review_batch::run::{Job, Run, Stopped, Turn, model_size};
 use review_batch::stack::{
     Lods, Target, for_model, level_count, load_preset, process, set_lods, set_reduce,
 };
+use review_batch::starters::STARTERS;
 use review_batch::{Common, console, load};
 use review_labels::opt::{explain_opt_error, rebind_notes};
 use review_localization::{Key, tr};
@@ -33,6 +34,7 @@ use review_optimize::{
 use serde_json::{Value, json};
 
 use crate::args::ModelCommand;
+use crate::args::help::Table;
 use crate::args::options::{
     Line, Options, does_nothing, either, nothing, options, value, word, word_or,
 };
@@ -53,7 +55,8 @@ options! {
         /// Empty when the line has none, which it must have.
         out: PathBuf = "--out", value(k::HELP_VALUE_FOLDER, path), k::HELP_OPTION_OUT;
         preset: Option<PathBuf> =
-            "--preset", value(k::HELP_VALUE_FILE, path), k::HELP_OPTION_PRESET;
+            // A file that happens to be called `mobile` is reached as `./mobile`.
+            "--preset", value(k::HELP_VALUE_PRESET, path), k::HELP_OPTION_PRESET;
         lods: Option<Lods> =
             "--lods",
             word_or(&[(NONE, Lods::None)], k::HELP_VALUE_TARGETS, levels),
@@ -173,6 +176,13 @@ impl ModelCommand for Optimize {
 
     fn groups(&mut self) -> Vec<&mut dyn Options> {
         vec![&mut self.each, &mut self.run]
+    }
+
+    fn tables() -> Vec<Table> {
+        let rows = STARTERS
+            .iter()
+            .map(|starter| (starter.name.to_owned(), tr(starter.about).into_owned()));
+        vec![(k::HELP_GROUP_STARTERS, rows.collect())]
     }
 
     fn names_models(&self) -> bool {

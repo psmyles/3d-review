@@ -11,6 +11,7 @@
 //!   without in words;
 //! * [`stack`] - a preset, its per-object settings matched to each model, and
 //!   the targets a command line lays over it;
+//! * [`starters`] - the presets that come with the tool, by name;
 //! * [`notices`] - what an import, a stack or an export has to say, once however
 //!   many objects it goes for;
 //! * [`outputs`] - which model writes which file, and `--if-exists`;
@@ -35,6 +36,7 @@ pub mod render;
 pub mod report;
 pub mod run;
 pub mod stack;
+pub mod starters;
 
 /// The typed message keys, generated from `batch.ftl` by this crate's build
 /// script.

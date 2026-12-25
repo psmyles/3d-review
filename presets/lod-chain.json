@@ -1,0 +1,102 @@
+{
+  "version": 1,
+  "generator": "3D Review",
+  "stack": {
+    "ops": [
+      {
+        "id": 1,
+        "enabled": true,
+        "kind": {
+          "Weld": {
+            "attribute_tolerance": 0.0,
+            "compare_normals": true,
+            "compare_uvs": true,
+            "compare_colors": true
+          }
+        }
+      },
+      {
+        "id": 2,
+        "enabled": true,
+        "kind": "FilterTriangles"
+      },
+      {
+        "id": 3,
+        "enabled": true,
+        "kind": {
+          "SimplifyLod": {
+            "algorithm": "WithAttributes",
+            "attribute_weights": {
+              "normal": 0.25,
+              "uv": 0.5,
+              "color": 0.0
+            },
+            "flags": {
+              "lock_border": false,
+              "error_absolute": false,
+              "prune": false,
+              "regularize": false,
+              "regularize_light": false,
+              "permissive": true,
+              "preserve_folds": false,
+              "clamp_attribute_error": false
+            },
+            "limits": {
+              "max_volume_change": null,
+              "max_distance": null
+            },
+            "levels": [
+              {
+                "target_ratio": 0.5,
+                "target_error": 0.01,
+                "target_mode": "Ratio",
+                "target_triangles": 1000
+              },
+              {
+                "target_ratio": 0.25,
+                "target_error": 0.02,
+                "target_mode": "Ratio",
+                "target_triangles": 1000
+              },
+              {
+                "target_ratio": 0.125,
+                "target_error": 0.04,
+                "target_mode": "Ratio",
+                "target_triangles": 1000
+              }
+            ]
+          }
+        }
+      },
+      {
+        "id": 4,
+        "enabled": true,
+        "kind": "VertexCache"
+      },
+      {
+        "id": 5,
+        "enabled": true,
+        "kind": {
+          "Overdraw": {
+            "threshold": 1.05
+          }
+        }
+      },
+      {
+        "id": 6,
+        "enabled": true,
+        "kind": "VertexFetch"
+      }
+    ],
+    "overrides": [],
+    "export": {
+      "file_type": "Fbx",
+      "packaging": "SingleFileSuffixed",
+      "hierarchy": "Rebuild",
+      "format": "Binary",
+      "strip_custom_attributes": false,
+      "glb_tangents": "AsSource"
+    },
+    "next_id": 7
+  }
+}

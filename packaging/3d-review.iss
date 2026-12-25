@@ -1,9 +1,10 @@
 ; Inno Setup script for 3D Review.
 ;
 ; Do not run this directly — invoke packaging\build-windows-installer.ps1, which builds
-; the programs product.json lists into target\package-windows, and passes the rest of
-; that file (the canonical source of product identity) as the /D defines below. Defaults are provided so the script
-; can also be opened standalone in the Inno Setup IDE for editing.
+; the programs product.json lists into target\package-windows, with the starter presets,
+; and passes the rest of that file (the canonical source of product identity) as the /D
+; defines below. Defaults are provided so the script can also be opened standalone in
+; the Inno Setup IDE for editing.
 ;
 ; Requires Inno Setup 6 (ISCC.exe). https://jrsoftware.org/isdl.php
 
@@ -119,6 +120,7 @@ Name: "desktopicon"; GroupDescription: "Additional icons:"; \
 ;     running this Setup silently, after renaming every installed file to .old so
 ;     none is in use.
 Source: "..\target\package-windows\*.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\target\package-windows\presets\*.json"; DestDir: "{app}\presets"; Flags: ignoreversion
 ; The manual's images are the one exception (invariant 12): embedding
 ; screenshots would put megabytes in a binary whose startup time is a feature.
 ; An install without them still shows every page — each image renders as its

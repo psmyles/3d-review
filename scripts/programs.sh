@@ -1,10 +1,11 @@
-# The programs a release ships, read from product.json's `programs`. That is the one
-# list of them, which every packaging script works from (this file for macOS and Linux,
+# What a release ships, read from product.json: its `programs`, and the starter presets
+# in the folder its `presets` names. That file is the one place either is listed, and
+# every packaging script works from it (this file for macOS and Linux,
 # build-windows-installer.ps1 for Windows), so a program added there is built, signed
 # and packed on every system.
 #
-# Sourced by a script that has set `repo` to the checkout. An entry names the cargo
-# package, the program it builds and, for one that ships on a single system, which:
+# Sourced by a script that has set `repo` to the checkout. A program's entry names the
+# cargo package, the program it builds and, for one that ships on a single system, which:
 #
 #   { "package": "review-update", "name": "review3d-update", "on": "windows" }
 #
@@ -29,4 +30,13 @@ build_programs() {
     for package in $(_programs_on "$system" | cut -d ' ' -f 1); do
         cargo build --manifest-path "$repo/Cargo.toml" --package "$package" "$@" || return
     done
+}
+
+# Put the starter presets in $1/presets. review3d-cli has them compiled in and runs them
+# by name; the files are for opening in the viewer's Opt workspace.
+ship_presets() {
+    local from
+    from="$(sed -n 's/^  "presets": "\([^"]*\)",\{0,1\}$/\1/p' "$repo/product.json")"
+    [[ -n "$from" ]] || { echo "product.json names no presets folder" >&2; return 1; }
+    mkdir -p "$1/presets" && cp "$repo/$from"/*.json "$1/presets/"
 }
