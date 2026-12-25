@@ -1520,6 +1520,37 @@ fn launcher_optimizes_a_folder_with_a_preset() {
     assert_eq!((status(&output), &report["done"]), (0, &json!(2)));
 }
 
+/// Its step for the presets that come with the tool names them: these four words are the
+/// ones it sends, and a glTF model beside an FBX one stays glTF.
+#[test]
+fn launcher_runs_a_preset_that_comes_with_the_tool() {
+    let Some(cube) = cube() else { return };
+    let folder = scratch("launcher-ready-made");
+    let models = folder.join("models");
+    std::fs::create_dir_all(&models).expect("folder");
+    let glb = cube.with_file_name("hierarchy.glb");
+    for (model, name) in [(&cube, "rock.fbx"), (&glb, "crate.glb")] {
+        std::fs::copy(model, models.join(name)).expect("a copy of the model");
+    }
+    let report_path = folder.join("report.json");
+    for preset in ["cleanup", "lod-chain", "mobile", "collision"] {
+        let out = folder.join(preset);
+        let mut line = vec!["optimize", text(&models), "--out", text(&out)];
+        line.extend(["--preset", preset, "--recurse", "--if-exists", "replace"]);
+        line.extend(["--report", text(&report_path)]);
+        let output = run(&line);
+        assert_eq!(status(&output), 0, "{preset}: {output:?}");
+        let written = ["crate.glb", "rock.fbx"].map(|name| out.join(name));
+        assert!(written.iter().all(|file| file.is_file()), "{preset}");
+        let report = report(&report_path);
+        assert_eq!(
+            report["outputs"],
+            json!(written.each_ref().map(|f| text(f)))
+        );
+        assert_eq!((&report["done"], &report["failed"]), (&json!(2), &json!(0)));
+    }
+}
+
 /// It called this `audit`, and calls it `check` since the command is called that. The
 /// report is the same whichever it was.
 #[test]
@@ -1585,6 +1616,9 @@ fn launcher_reads_what_a_model_holds() {
     assert_eq!(status(&output), 0);
     let counts = ["polygons", "triangles", "vertices", "gpu_vertices"].map(|c| report[c].clone());
     assert_eq!(counts, [6, 12, 8, 24].map(Value::from));
+    let (output, report) = info(&cube.with_file_name("hierarchy.glb"));
+    assert_eq!(status(&output), 0);
+    assert_eq!(report["triangles"], 256);
 
     let pointer = folder.join("pointer.fbx");
     let text = "version https://git-lfs.github.com/spec/v1\noid sha256:0\nsize 1\n";
