@@ -692,7 +692,9 @@ zoom, fit, background fill, channel pick) in the central area the side panels
 leave, and hands the image to the renderer: `ui` owns no GPU state. Its image is
 picked in the Textures tab, and its measured properties are in the Inspector.
 
-Modules: `theme`, `state`, `assets`, `widgets`, `overlay`, `toolbar`,
+Modules: `theme`, `state`, `assets`, `widgets`, `overlay` (its side panels, dimension
+views and legends in files of their own), `toolbar` (`layout` places it, `menu` is the
+application menu),
 `status_bar`, `stats`, `texture_view`, `gizmo`, `dimensions`, `help`, `keyboard`
 (whose a key press is), `transport`
 (the playback controls and the animation-curve toggle, drawn in the status bar's
