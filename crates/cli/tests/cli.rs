@@ -1135,31 +1135,66 @@ fn the_rules_commands_check_and_explain() {
     assert!(catalog.check(catalog.version.as_deref()).is_empty());
 }
 
+/// The binary copied into `folder`, where nothing is beside it but what the test
+/// puts there.
+fn copy_of_the_binary(folder: &Path) -> PathBuf {
+    let copy = folder.join(format!("review3d-cli{}", std::env::consts::EXE_SUFFIX));
+    std::fs::copy(BINARY, &copy).expect("copy the binary");
+    copy
+}
+
+/// Run a copy of the binary made just now.
+fn run_copy(program: &Path, args: &[&str]) -> Output {
+    // On Linux a test thread that forks while the copy is still open for
+    // writing holds it open in its child until that child execs, and running
+    // the copy meanwhile fails with "text file busy". It passes; wait it out.
+    (0..100)
+        .find_map(|_| match Command::new(program).args(args).output() {
+            Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                None
+            }
+            result => Some(result),
+        })
+        .expect("the copy stops being busy")
+        .expect("the binary runs")
+}
+
 /// `render` runs the render engine beside the binary; without one it says so
 /// and stops with a usage error, rather than failing somewhere obscure.
 #[test]
 fn render_without_its_engine_says_so() {
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cli-render-alone");
-    let _ = std::fs::remove_dir_all(&folder);
-    std::fs::create_dir_all(&folder).expect("a folder");
-    let alone = folder.join(format!("review3d-cli{}", std::env::consts::EXE_SUFFIX));
-    std::fs::copy(env!("CARGO_BIN_EXE_review3d-cli"), &alone).expect("copy the binary");
-    // On Linux a test thread that forks while the copy is still open for
-    // writing holds it open in its child until that child execs, and running
-    // the copy meanwhile fails with "text file busy". It passes; wait it out.
-    let output = (0..100)
-        .find_map(
-            |_| match Command::new(&alone).args(["render", "model.glb"]).output() {
-                Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy => {
-                    std::thread::sleep(std::time::Duration::from_millis(20));
-                    None
-                }
-                result => Some(result),
-            },
-        )
-        .expect("the copy stops being busy")
-        .expect("the binary runs");
-    assert_eq!(output.status.code(), Some(2));
+    let alone = copy_of_the_binary(&scratch("render-alone"));
+    let output = run_copy(&alone, &["render", "model.glb"]);
+    assert_eq!(status(&output), 2);
     let text = String::from_utf8_lossy(&output.stderr);
     assert!(text.contains("review3d-render"), "{text}");
+}
+
+/// The Mac app's Install Command Line Tool puts a link to the binary on the PATH,
+/// as a Linux install does. The engine is beside the binary, not beside the link.
+#[cfg(unix)]
+#[test]
+fn render_finds_its_engine_when_the_tool_is_started_through_a_link() {
+    use std::os::unix::fs::symlink;
+
+    let folder = scratch("render-link");
+    let (app, path) = (folder.join("app"), folder.join("bin"));
+    std::fs::create_dir_all(&app).expect("the app's folder");
+    std::fs::create_dir_all(&path).expect("a folder on the PATH");
+    let real = copy_of_the_binary(&app);
+    let link = path.join("review3d-cli");
+    symlink(&real, &link).expect("a link to the binary");
+    // A stand-in that does nothing, and works.
+    let nothing = ["/usr/bin/true", "/bin/true"]
+        .into_iter()
+        .find(|program| Path::new(program).is_file())
+        .expect("a program that does nothing");
+    symlink(nothing, app.join("review3d-render")).expect("a stand-in engine");
+
+    for program in [&real, &link] {
+        let output = run_copy(program, &["render", "model.glb"]);
+        let text = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(status(&output), 0, "{}: {text}", program.display());
+    }
 }

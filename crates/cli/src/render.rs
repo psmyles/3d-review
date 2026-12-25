@@ -21,9 +21,15 @@ use crate::keys::cli as k;
 const ENGINE: &str = "review3d-render";
 
 /// The render engine beside this binary, if there is one.
+///
+/// Beside the binary itself, wherever it was started from: the Mac app and the
+/// Linux install put a link to it on the PATH, and macOS gives `current_exe` as
+/// the link.
 fn engine() -> Option<PathBuf> {
+    let program = std::env::current_exe().ok()?;
+    let program = std::fs::canonicalize(&program).unwrap_or(program);
     let name = format!("{ENGINE}{}", std::env::consts::EXE_SUFFIX);
-    let path = std::env::current_exe().ok()?.with_file_name(name);
+    let path = program.with_file_name(name);
     path.is_file().then_some(path)
 }
 
