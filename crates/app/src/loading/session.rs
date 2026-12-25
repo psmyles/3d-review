@@ -132,8 +132,7 @@ impl App {
             } => {
                 let (rig_path, StagedImport { model, extras }) = take(rig)?;
                 let warnings = extras.warnings().to_vec();
-                let reload =
-                    intent == OpenIntent::Reload && self.scene_files.first() == Some(&rig_path);
+                let reload = intent == OpenIntent::Reload;
                 let model = Arc::new(model);
                 // Replacing the model is what supersedes the old one's measuring,
                 // here rather than when the request was made.

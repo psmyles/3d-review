@@ -12,6 +12,11 @@ app-notifications-loading-files = Loading { $count } files...
 app-notifications-loaded = Loaded { $file } in { $seconds }s
 app-notifications-reloaded = Reloaded { $file } in { $seconds }s, as it changed on disk
 app-notifications-couldnt-load = Couldn't load { $file }: { $detail }
+# The model's file changed on disk (Reload Changed Files), and what is in it now is
+# not a model.
+app-notifications-couldnt-reload =
+    { $file } changed, but the new version could not be read. The model on screen is
+    still the one from before. { $detail }
 
 # Animation files attached to the model on screen, so their clips play on it.
 app-notifications-attached = { $clips ->

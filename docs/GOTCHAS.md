@@ -1569,6 +1569,18 @@ state of the model on screen, and never on something of a version that is gone.
   `carry_to_model`. `same_state` takes the snapshot apart field by field, so the
   compiler stops at a new one.
 
+### A reload is the one open nobody asked for
+
+**Reload Changed Files** opens the session's files again on its own, which makes
+it unlike every other open in two ways. It waits: a new session supersedes the
+parse in flight, so a model saved while the user was opening another one used to
+cancel what they had asked for (`LoadQueue::free_for_reload`). And when the model
+itself can't be read, it changes nothing: a half-written export still leaves the
+attached animation files readable, and deciding on those alone put an
+animation's bare skeleton where the model had been and moved the watch to it.
+The model is the request's first file, and stays the model whatever the others
+look like (`classify`).
+
 ### Two load generations, not one
 
 `model_load_generation` cancels parses and is bumped the moment a request is

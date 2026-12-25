@@ -153,3 +153,7 @@ Materials are found again by their name, and parts by their name and what they
 sit under. Anything you had not changed shows what the new file says. If
 something you changed is no longer in the file, or has a new name there, a card
 lists it.
+
+If the new file cannot be read, because an export stopped half way for example,
+the model on screen stays as it was and a card says why. The viewer keeps
+watching the file, so the next good export shows.
