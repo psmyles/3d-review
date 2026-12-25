@@ -841,6 +841,9 @@ impl Swapchain {
                     && let Err(err) = target.copy_out(&ctx)
                 {
                     log::error!("offscreen backbuffer: {err}");
+                    if let GpuError::DeviceLost { reason } = err {
+                        return PresentStatus::DeviceLost { reason };
+                    }
                 }
                 PresentStatus::Presented
             }

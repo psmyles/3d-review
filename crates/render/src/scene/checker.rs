@@ -44,8 +44,9 @@ pub(super) struct CheckerGpu {
     /// the slot whether or not it samples it, and sokol validates that every
     /// declared view is bound.
     placeholder: Texture,
-    /// The picked checker and which one it is, while the checker material is on.
-    loaded: Option<(CheckerTexture, Texture)>,
+    /// Which checker is picked, and its texture unless the device refused it, while
+    /// the checker material is on.
+    loaded: Option<(CheckerTexture, Option<Texture>)>,
 }
 
 impl CheckerGpu {
@@ -73,13 +74,14 @@ impl CheckerGpu {
             return Ok(());
         }
         // Free the old one before unpacking its replacement, so two are never
-        // resident at once.
-        self.loaded = None;
+        // resident at once. The new one is on record from here on, so that one the
+        // device refuses is not unpacked again for every frame.
+        self.loaded = Some((wanted, None));
         let baked = match wanted {
             CheckerTexture::Greyscale => &GREYSCALE,
             CheckerTexture::Color => &COLOR,
         };
-        self.loaded = Some((wanted, upload(baked)?));
+        self.loaded = Some((wanted, Some(upload(baked)?)));
         Ok(())
     }
 
@@ -87,7 +89,8 @@ impl CheckerGpu {
     pub(super) fn texture(&self) -> &Texture {
         self.loaded
             .as_ref()
-            .map_or(&self.placeholder, |(_, texture)| texture)
+            .and_then(|(_, texture)| texture.as_ref())
+            .unwrap_or(&self.placeholder)
     }
 }
 

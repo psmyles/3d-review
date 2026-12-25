@@ -27,6 +27,8 @@ pub(crate) struct Takes<T: 'static> {
     value: Option<(Key, Reader<T>)>,
     /// Whether it names a file the run writes its account of itself to.
     output: bool,
+    /// What parts the items of a list that goes on when the option is given again.
+    separator: Option<&'static str>,
 }
 
 /// Nothing: writing the option switches it on.
@@ -36,6 +38,7 @@ pub(crate) const fn nothing() -> Takes<bool> {
         words: &[],
         value: None,
         output: false,
+        separator: None,
     }
 }
 
@@ -46,6 +49,7 @@ pub(crate) const fn word<T>(words: &'static [(&'static str, T)]) -> Takes<T> {
         words,
         value: None,
         output: false,
+        separator: None,
     }
 }
 
@@ -65,6 +69,19 @@ pub(crate) const fn word_or<T>(
         words,
         value: Some((name, read)),
         output: false,
+        separator: None,
+    }
+}
+
+/// A list with `separator` between its items, `name`d in `--help`. Given more than once
+/// it is one list: whoever writes `--look wire --look matte` wants both.
+pub(crate) const fn list<T>(separator: &'static str, name: Key, read: Reader<T>) -> Takes<T> {
+    Takes {
+        alone: None,
+        words: &[],
+        value: Some((name, read)),
+        output: false,
+        separator: Some(separator),
     }
 }
 
@@ -76,6 +93,7 @@ pub(crate) const fn output(name: Key) -> Takes<PathBuf> {
         words: &[],
         value: Some((name, super::values::path)),
         output: true,
+        separator: None,
     }
 }
 
@@ -90,6 +108,7 @@ impl<T: Clone> Takes<T> {
                 .is_none()
                 .then(|| words.chain(value).collect::<Vec<_>>().join("|")),
             output: self.output,
+            separator: self.separator,
             help,
         }
     }
@@ -139,6 +158,8 @@ pub(crate) struct Spec {
     pub(crate) takes: Option<String>,
     /// Whether it names a file the run writes its account of itself to.
     pub(crate) output: bool,
+    /// What parts the items of a list that goes on when the option is given again.
+    separator: Option<&'static str>,
     pub(crate) help: Key,
 }
 
@@ -213,20 +234,70 @@ macro_rules! options {
 }
 pub(crate) use options;
 
-/// Read `args` into `groups`, the last one of an option winning, and give back what
-/// is no option: the models, for most commands. `unknown` says what is wrong with an
-/// option none of the groups has.
+/// What a line gave, beside the values its options were read into.
+#[derive(Debug)]
+pub(crate) struct Line {
+    /// What is no option: the models, for most commands.
+    pub(crate) words: Vec<PathBuf>,
+    /// The options it gave a value, or switched on.
+    given: Vec<&'static str>,
+}
+
+impl Line {
+    /// Whether it gave `option`, which it did not when the value was empty.
+    pub(crate) fn gives(&self, option: &str) -> bool {
+        self.given.contains(&option)
+    }
+
+    /// Refuse the first of `needs` that the line gave for nothing: an option, what it
+    /// has nothing to act on without, and whether that is there. An option that is
+    /// taken and then does nothing reads as one that does not work.
+    pub(crate) fn has_use_for(&self, needs: &[(&str, &str, bool)]) -> Result<(), String> {
+        let idle = needs
+            .iter()
+            .find(|(option, _, there)| !there && self.gives(option));
+        idle.map_or(Ok(()), |(option, needed, _)| {
+            Err(does_nothing(option, needed))
+        })
+    }
+}
+
+/// What is said of an option that does nothing here, for want of `needed`.
+pub(crate) fn does_nothing(option: &str, needed: &str) -> String {
+    k::UsageIdle {
+        option: option.to_owned(),
+        needed: needed.to_owned(),
+    }
+    .text()
+}
+
+/// What an option needs when either of two will do.
+pub(crate) fn either(one: &str, other: &str) -> String {
+    k::UsageEither {
+        one: one.to_owned(),
+        other: other.to_owned(),
+    }
+    .text()
+}
+
+/// Read `args` into `groups`, the last one of an option winning unless it is a [`list`].
+/// `unknown` says what is wrong with an option none of the groups has.
 pub(crate) fn read(
     args: impl IntoIterator<Item = OsString>,
     groups: &mut [&mut dyn Options],
     unknown: &dyn Fn(&str) -> String,
-) -> Result<Vec<PathBuf>, String> {
-    let mut words = Vec::new();
+) -> Result<Line, String> {
+    let mut line = Line {
+        words: Vec::new(),
+        given: Vec::new(),
+    };
+    // What each list was given so far.
+    let mut lists: Vec<(&'static str, OsString)> = Vec::new();
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         let shown = arg.to_string_lossy();
         if shown == "--" {
-            words.extend(
+            line.words.extend(
                 args.by_ref()
                     .filter(|arg| !arg.is_empty())
                     .map(PathBuf::from),
@@ -235,7 +306,7 @@ pub(crate) fn read(
         }
         if !shown.starts_with('-') {
             if !arg.is_empty() {
-                words.push(PathBuf::from(arg));
+                line.words.push(PathBuf::from(arg));
             }
             continue;
         }
@@ -263,11 +334,27 @@ pub(crate) fn read(
             },
         };
         // An empty value is the option left out.
-        if spec.takes.is_none() || !given.to_string_lossy().trim().is_empty() {
+        if spec.takes.is_some() && given.to_string_lossy().trim().is_empty() {
+            continue;
+        }
+        line.given.push(spec.name);
+        let Some(separator) = spec.separator else {
             group.set(spec.name, &given)?;
+            continue;
+        };
+        match lists.iter_mut().find(|(name, _)| *name == spec.name) {
+            Some((_, list)) => {
+                list.push(separator);
+                list.push(given);
+                group.set(spec.name, list)?;
+            }
+            None => {
+                group.set(spec.name, &given)?;
+                lists.push((spec.name, given));
+            }
         }
     }
-    Ok(words)
+    Ok(line)
 }
 
 /// The file a command line names with `option` (`--report`, `--results`), read

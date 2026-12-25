@@ -48,6 +48,15 @@ pub const HOVER: [u8; 3] = [255, 135, 135];
 /// clearly under the selection's, so a preview is also visibly lighter than a
 /// selection where the two meet.
 pub const HOVER_FILL_OPACITY: f32 = 0.28;
+/// How opaque the selection fill is. It lasts as long as something is selected, so
+/// this is the level it holds throughout.
+///
+/// Pitched to be unmistakable rather than tasteful: the fill has to answer "which part
+/// is selected" from across a crowded scene, on a model whose own colours are arbitrary
+/// and often already warm. A gentler wash looked right on a grey test mesh and all but
+/// vanished on a textured one. The surface's shading and wireframe still read through
+/// it, which is what keeps this a highlight rather than a repaint.
+pub const SELECTION_FILL_OPACITY: f32 = 0.45;
 
 /// `color` as the shaders take an overlay colour: 0..1, still gamma-encoded.
 pub(crate) const fn display_rgb(color: [u8; 3]) -> [f32; 3] {

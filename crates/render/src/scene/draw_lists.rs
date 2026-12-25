@@ -7,10 +7,10 @@ use review_model::ModelData;
 
 use crate::MaterialMode;
 use crate::geometry::{selection_geometry, visible_geometry};
-use crate::rhi::{GpuResult, IndexBuffer};
 use crate::selection::{Selection, SelectionView};
 
 use super::gpu::SceneGpu;
+use super::line_views::{optional_index_buffer, rebuild};
 use super::slot::{HoverBaked, SelectionBaked, VisibilityBaked};
 
 impl SceneGpu {
@@ -38,7 +38,7 @@ impl SceneGpu {
         selected_nodes: &[u32],
         hidden: &[u32],
         mode: MaterialMode,
-    ) -> GpuResult<()> {
+    ) {
         // Drift check against the borrowed inputs — no per-frame key allocation.
         let active = view.selection.is_active();
         let unchanged = match (&self.active.selection_baked, active) {
@@ -53,7 +53,7 @@ impl SceneGpu {
             _ => false,
         };
         if unchanged {
-            return Ok(());
+            return;
         }
         // Resolve the visible selected triangles, grouped by the same key as the main
         // mesh so each range binds the right effective material. `None` (no usable
@@ -64,16 +64,11 @@ impl SceneGpu {
         } else {
             None
         };
-        match geometry {
-            Some((indices, ranges)) if !indices.is_empty() => {
-                self.active.selection_index = Some(IndexBuffer::new(&indices, c"mesh")?);
-                self.active.selection_ranges = ranges;
-            }
-            _ => {
-                self.active.selection_index = None;
-                self.active.selection_ranges = Vec::new();
-            }
-        }
+        let (indices, ranges) = geometry.unwrap_or_default();
+        rebuild(&mut self.active.selection_index, &mut self.refused, || {
+            optional_index_buffer(&indices, c"selection")
+        });
+        self.active.selection_ranges = ranges;
         self.active.selection_baked = active.then(|| SelectionBaked {
             model_revision,
             selection: view.selection,
@@ -81,7 +76,6 @@ impl SceneGpu {
             hidden: hidden.to_vec(),
             mode,
         });
-        Ok(())
     }
 
     /// Build (or free) the hovered node's draw list — the fill that previews what
@@ -100,7 +94,7 @@ impl SceneGpu {
         hover: Option<u32>,
         hidden: &[u32],
         mode: MaterialMode,
-    ) -> GpuResult<()> {
+    ) {
         // Drift check against the borrowed inputs — no per-frame key allocation.
         let unchanged = match (&self.active.hover_baked, hover) {
             (None, None) => true,
@@ -113,25 +107,22 @@ impl SceneGpu {
             _ => false,
         };
         if unchanged {
-            return Ok(());
+            return;
         }
         let geometry = hover.and_then(|node| {
             let key = self.grouping_key(mode);
             selection_geometry(model, Selection::Node(node as usize), &[], hidden, key)
         });
-        match geometry {
-            Some((indices, _)) if !indices.is_empty() => {
-                self.active.hover_index = Some(IndexBuffer::new(&indices, c"hover")?);
-            }
-            _ => self.active.hover_index = None,
-        }
+        let (indices, _) = geometry.unwrap_or_default();
+        rebuild(&mut self.active.hover_index, &mut self.refused, || {
+            optional_index_buffer(&indices, c"hover")
+        });
         self.active.hover_baked = hover.map(|node| HoverBaked {
             model_revision,
             node,
             hidden: hidden.to_vec(),
             mode,
         });
-        Ok(())
     }
 
     /// Build (or free) the per-mesh visibility draw list when the hidden set / model /
@@ -145,7 +136,7 @@ impl SceneGpu {
         model_revision: u64,
         hidden: &[u32],
         mode: MaterialMode,
-    ) -> GpuResult<()> {
+    ) {
         // Drift check against the borrowed inputs — no per-frame key allocation.
         let active = !hidden.is_empty();
         let unchanged = match (&self.active.visibility_baked, active) {
@@ -158,7 +149,7 @@ impl SceneGpu {
             _ => false,
         };
         if unchanged {
-            return Ok(());
+            return;
         }
         // Past here the list is genuinely being rebuilt, so anything keyed on the
         // visibility (the AO accumulation) has to start over.
@@ -169,32 +160,22 @@ impl SceneGpu {
         } else {
             None
         };
-        match geometry {
-            // Some unhidden geometry: draw the filtered list.
-            Some((indices, ranges)) if !indices.is_empty() => {
-                self.active.visible_index = Some(IndexBuffer::new(&indices, c"mesh")?);
-                self.active.visible_ranges = ranges;
-                self.active.visible_active = true;
-            }
-            // Every mesh hidden: the filter is active but draws nothing.
-            Some(_) => {
-                self.active.visible_index = None;
-                self.active.visible_ranges = Vec::new();
-                self.active.visible_active = true;
-            }
-            // Nothing hidden, or the model carries no per-triangle node info: draw the
-            // full mesh (no filter).
-            None => {
-                self.active.visible_index = None;
-                self.active.visible_ranges = Vec::new();
-                self.active.visible_active = false;
-            }
-        }
+        // Nothing hidden, or the model carries no per-triangle node info: draw the
+        // full mesh (no filter).
+        let filtered = geometry.is_some();
+        let (indices, ranges) = geometry.unwrap_or_default();
+        rebuild(&mut self.active.visible_index, &mut self.refused, || {
+            optional_index_buffer(&indices, c"visible parts")
+        });
+        // With every mesh hidden the filter is active and draws nothing. A list the
+        // device refused is no filter: the hidden parts show, not an empty view.
+        self.active.visible_active =
+            filtered && (indices.is_empty() || self.active.visible_index.is_some());
+        self.active.visible_ranges = ranges;
         self.active.visibility_baked = active.then(|| VisibilityBaked {
             model_revision,
             hidden: hidden.to_vec(),
             mode,
         });
-        Ok(())
     }
 }

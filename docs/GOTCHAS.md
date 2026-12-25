@@ -575,6 +575,21 @@ remembered for as long as the decoded image is, so nothing retries it, and
 `Renderer::take_refused_textures` names the file once for the viewer's notice. The
 UV and Tex viewports treat the picture they were asked to show the same way.
 
+### What the device refuses is on record as built
+
+The mesh and every view derived from it are built when their bake key moves. A key
+recorded only after a successful upload never moves for a refused one: the whole
+buffer was built again for every frame, and every frame failed. So the key is
+recorded either way (`line_views::rebuild`, and `sync_mesh`), the frame is drawn
+without the buffer, and the first refusal is what `Renderer::render_*` hands back at
+the end of it, once. Switching the view off and on, or changing what it is made
+from, asks again. Two views cannot simply be left out: a heat map draws no surface,
+since the mesh's own vertex colors would be read as its values, and a refused list of
+visible parts draws the whole mesh rather than nothing. The old buffer always goes
+before the new one is made, as the render targets do, since a full device has room
+for one and not for two. The render targets themselves are the exception: with none
+there is nothing to draw into, so they fail the frame and are asked for again.
+
 ---
 
 ## Import and the FBX libraries
@@ -1228,7 +1243,7 @@ region is decided upstream.
 ### A tiled chart turns to its reference only where the reference is one piece
 
 `layout::tiled` fits each chart to its reference UVs by Procrustes and, with
-**Keep existing where better**, swaps in the reference where it stretches less.
+**Keep where better**, swaps in the reference where it stretches less.
 Both assumed the reference covers the chart in one piece, which is true when the
 reference's seams cut (every shipped recipe) and false for a chart cut along an
 attribute coarser than them — a `_CAD_REGION` of several CAD faces, each with
@@ -1591,10 +1606,10 @@ measured rect as the panel's size for the next pass. A body that does not fill
 the width shrinks the panel, and one that overflows it grows it — so the
 Inspector came out 262pt in 3D (a one-line "nothing selected"), 196pt in Tex,
 300pt in Opt and Aud (whose bodies are `auto_shrink(false)` scroll areas) and
-329pt on Opt's export settings, all from the one stored width. `overlay.rs`'s
-`pinned_to_panel_width` claims the whole rect up front and lays the body out in
-a child `Ui` whose size is never reported back, so the panel is only ever the
-width the user dragged it to; `the_inspector_is_one_width_in_every_workspace`
+329pt on Opt's export settings, all from the one stored width.
+`pinned_to_panel_width` (`overlay/side_panels.rs`) claims the whole rect up front
+and lays the body out in a child `Ui` whose size is never reported back, so the
+panel is only ever the width the user dragged it to; `the_inspector_is_one_width_in_every_workspace`
 pins it. Long text that would overflow should still be made to fit —
 `labeled_combo` truncates its selected text, which was the export settings'
 29pt — because what overflows the pinned body is cut off at the panel's edge.

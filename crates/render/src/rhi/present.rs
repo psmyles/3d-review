@@ -12,6 +12,7 @@ pub enum PresentStatus {
     Presented,
     /// The device was removed or reset (a driver crash/TDR, a GPU hang, an adapter
     /// change). Terminal: the swapchain is dead and every later frame fails too, so
-    /// the only recovery is a relaunch. `reason` is the driver's own removal code.
+    /// the only recovery is a new device: the viewer closes, a preview brings one up.
+    /// `reason` is the driver's own removal code.
     DeviceLost { reason: i32 },
 }

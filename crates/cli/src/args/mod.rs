@@ -28,16 +28,18 @@ use std::path::PathBuf;
 
 use review_batch::Common;
 use review_batch::console::{self, BarMode};
+use review_batch::inputs::Ending;
 use review_batch::run::{self, Exit, Run};
 use review_localization::{Key, tr};
 
-use self::options::{Options, Spec, nothing, options, output, value, word};
+use self::help::Table;
+use self::options::{Line, Options, Spec, nothing, options, output, value, word};
 use self::values::path;
 use crate::audit::Check;
 use crate::info::Info;
 use crate::keys::cli as k;
 use crate::optimize::Optimize;
-use crate::render;
+use crate::render::Render;
 use crate::rules::Rules;
 
 /// The program's name, as a command line names it.
@@ -52,15 +54,7 @@ const COMMANDS: &[Entry] = &[
     Entry::of::<OverModels<Optimize>>(),
     Entry::of::<OverModels<Check>>(),
     Entry::of::<OverModels<Info>>(),
-    // The render engine reads its own options.
-    Entry {
-        word: render::WORD,
-        summary: k::HELP_COMMAND_RENDER,
-        usage: &[k::HELP_USAGE_RENDER],
-        words: None,
-        groups: Vec::new,
-        read: |args| Ok(Box::new(move || render::run(&args))),
-    },
+    Entry::of::<OverModels<Render>>(),
     Entry::of::<Rules>(),
 ];
 
@@ -81,9 +75,14 @@ pub(crate) trait Command: Default + 'static {
     /// Its groups of options, in the order `--help` lists them.
     fn groups(&mut self) -> Vec<&mut dyn Options>;
 
+    /// What else `--help` lists, after the options.
+    fn tables() -> Vec<Table> {
+        Vec::new()
+    }
+
     /// Take what the line gives beside the options, and say what is missing from it
     /// or does not go together.
-    fn check(&mut self, words: Vec<PathBuf>) -> Result<(), String>;
+    fn check(&mut self, line: Line) -> Result<(), String>;
 
     fn run(self) -> Exit;
 }
@@ -95,9 +94,16 @@ pub(crate) trait ModelCommand: Default + 'static {
     const USAGE: &'static [Key];
     /// The line that says a model did not work, from the model and the problem.
     const FAILED: fn(String, String) -> String;
+    /// What it takes behind a model's name, if anything.
+    const ENDING: Option<Ending> = None;
 
     /// The options of its own.
     fn groups(&mut self) -> Vec<&mut dyn Options> {
+        Vec::new()
+    }
+
+    /// What else `--help` lists, after the options.
+    fn tables() -> Vec<Table> {
         Vec::new()
     }
 
@@ -106,9 +112,10 @@ pub(crate) trait ModelCommand: Default + 'static {
         false
     }
 
-    /// Say what is missing from its options or does not go together. `models` is
-    /// whether the line gives any, or a list of them.
-    fn check(&self, _models: bool) -> Result<(), String> {
+    /// Say what is missing from its options, does not go together, or is given for
+    /// nothing ([`Line::has_use_for`]). `models` is whether the line gives any, or a
+    /// list of them.
+    fn check(&self, _line: &Line, _models: bool) -> Result<(), String> {
         Ok(())
     }
 
@@ -148,6 +155,7 @@ impl<C: ModelCommand> OverModels<C> {
         let common = Common {
             inputs: self.inputs,
             files_from: self.options.files_from,
+            ending: C::ENDING,
             recurse: self.options.recurse,
             report: self.options.report,
             progress_bar: self.options.progress_bar,
@@ -168,15 +176,25 @@ impl<C: ModelCommand> Command for OverModels<C> {
         groups
     }
 
-    fn check(&mut self, words: Vec<PathBuf>) -> Result<(), String> {
-        self.inputs = words;
+    fn tables() -> Vec<Table> {
+        C::tables()
+    }
+
+    fn check(&mut self, line: Line) -> Result<(), String> {
         // A list that turns out to name none is a run with nothing to do rather than
         // a mistake, so naming the list is enough here.
-        let models = !self.inputs.is_empty() || self.options.files_from.is_some();
+        let models = !line.words.is_empty() || self.options.files_from.is_some();
         if !models && !self.own.names_models() {
             return Err(tr(k::USAGE_NO_MODELS).into_owned());
         }
-        self.own.check(models)
+        if let Some(ending) = C::ENDING {
+            line.words
+                .iter()
+                .try_for_each(|input| ending.check(input))?;
+        }
+        self.own.check(&line, models)?;
+        self.inputs = line.words;
+        Ok(())
     }
 
     fn run(self) -> Exit {
@@ -201,6 +219,7 @@ pub(crate) struct Entry {
     usage: &'static [Key],
     words: Option<Key>,
     groups: fn() -> Vec<(Key, Vec<Spec>)>,
+    tables: fn() -> Vec<Table>,
     read: fn(Vec<OsString>) -> Result<Work, String>,
 }
 
@@ -215,6 +234,7 @@ impl Entry {
             usage: C::USAGE,
             words: C::WORDS,
             groups: groups::<C>,
+            tables: C::tables,
             read: |args| {
                 let command = read::<C>(args)?;
                 Ok(Box::new(move || command.run()))
@@ -239,10 +259,10 @@ fn groups<C: Command>() -> Vec<(Key, Vec<Spec>)> {
 
 fn read<C: Command>(args: Vec<OsString>) -> Result<C, String> {
     let mut command = C::default();
-    let words = options::read(args, &mut command.groups(), &|option| {
+    let line = options::read(args, &mut command.groups(), &|option| {
         no_such_option(option, C::WORD)
     })?;
-    command.check(words)?;
+    command.check(line)?;
     Ok(command)
 }
 
@@ -310,7 +330,7 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Parsed, Refused> {
         .iter()
         .take_while(|arg| *arg != "--")
         .any(|arg| arg == HELP || arg == HELP_LETTER);
-    if asks_for_help && command.word != render::WORD {
+    if asks_for_help {
         return Ok(Parsed::Help(help::help(Some(command), COMMANDS)));
     }
     let work = (command.read)(rest.to_vec()).map_err(|message| Refused {
@@ -493,6 +513,29 @@ mod tests {
             "check --staged a.fbx",
             "check --staged --files-from list.txt",
             "check",
+            "render a.fbx",
+            "render --out o",
+            "render a.fbx --out o --look shiny",
+            "render a.fbx --out o --views iso;sideways",
+            "render a.fbx --out o --views 30",
+            "render a.fbx --out o --views 30,-20,1,0.5",
+            "render a.fbx --out o --size 800",
+            "render a.fbx --out o --size 9x9",
+            "render a.fbx --out o --frame second",
+            "render a.fbx --out o --chrome 1,2,3",
+            "render a.fbx --out o --chrome 400,0,400,0",
+            "render a.fbx --out o --background grey",
+            "render a.fbx --out o --index c",
+            "render a.fbx --out o --uv-density 0",
+            "render a.fbx --out o --checker-square nan",
+            "render a.fbx --out o --clip first",
+            "render a.fbx --out o --curves",
+            "render a.fbx --out o --clip 0 --curves --curve-style wavy",
+            "render a.fbx --out o --colliders [x",
+            "render a.fbx --out o --name a/b",
+            "render a.fbx --no-render --compare",
+            "render a.fbx#second --out o",
+            "render a.fbx@ --out o",
             "info a.fbx --profile unity",
             "info --staged",
             "info a.fbx --rules r.json",
@@ -528,7 +571,7 @@ mod tests {
         );
         assert_eq!(
             refusal("rules check r.json --recurse"),
-            "--recurse is an option of optimize, check and info, not of rules."
+            "--recurse is an option of optimize, check, info and render, not of rules."
         );
         assert_eq!(
             refusal("check a.fbx --frobnicate"),
@@ -559,6 +602,12 @@ mod tests {
         let check = help("check --help");
         assert!(check.contains("--profile unity|unreal|generic|<file>"));
         assert!(!check.contains("--out"));
+        let render = help("render --help");
+        assert!(render.contains("--look <looks>"));
+        assert!(
+            render.contains("--report <file>"),
+            "as every command over models"
+        );
         let rules = help("rules --help");
         assert!(rules.contains("--rules <rules.json>"));
         assert!(

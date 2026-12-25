@@ -111,7 +111,7 @@ impl OptionPanel {
             OptionPanel::Background => Page::PanelsBackground,
             OptionPanel::Environment => Page::PanelsEnvironment,
             OptionPanel::Gtao => Page::PanelsAmbientOcclusion,
-            OptionPanel::Tonemap => Page::PanelsTonemapper,
+            OptionPanel::Tonemap => Page::PanelsToneMapping,
         }
     }
 

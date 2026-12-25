@@ -116,6 +116,8 @@ pub fn model_size(path: &Path) -> u64 {
 pub struct Run {
     command: Command,
     bar: Bar,
+    /// How much of the run is over before the first model's turn, `0.0..=1.0`.
+    ahead: f32,
     report: Report,
     refused: bool,
 }
@@ -126,6 +128,7 @@ impl Run {
     pub fn start(common: &Common, generator: String, command: Command) -> Self {
         Self {
             bar: Bar::new(common.progress_bar),
+            ahead: 0.0,
             report: Report::start(common.report.clone(), generator, command.word),
             command,
             refused: false,
@@ -136,12 +139,6 @@ impl Run {
     /// and recorded (see [`inputs::gather`]).
     pub fn models(&mut self, common: &Common) -> Vec<Model> {
         inputs::gather(common, &mut self.report)
-    }
-
-    /// How many models the run set out to work on, when that is not what
-    /// [`Run::models`] found.
-    pub fn expect(&mut self, models: usize) {
-        self.report.expect(models);
     }
 
     /// A model that never got as far as being worked on.
@@ -172,6 +169,18 @@ impl Run {
     /// How many models came to `status`, so far.
     pub fn count(&self, status: Status) -> usize {
         self.report.count(status)
+    }
+
+    /// How far through the whole run it is before the first model's turn, for one that
+    /// has something to do for all of them first.
+    pub fn ahead(&mut self, fraction: f32) {
+        self.ahead = fraction;
+        self.bar.set(fraction);
+    }
+
+    /// How far through the models it is, `0.0..=1.0`.
+    fn through(&self, fraction: f32) {
+        self.bar.set(self.ahead + (1.0 - self.ahead) * fraction);
     }
 
     /// Work on every model of `jobs`: `work` on a thread of its own for each, and
@@ -210,10 +219,7 @@ impl Run {
                             let _ = sender.send((index, Message::Said(said)));
                         };
                         let turn = Turn::new(&job.label, threads, &send);
-                        let came_to = catch_unwind(AssertUnwindSafe(|| work(&job.with, &turn)))
-                            .unwrap_or_else(|payload| {
-                                Err(Stopped::Failed(k::fault(fault(payload.as_ref()))))
-                            });
+                        let came_to = caught(|| work(&job.with, &turn));
                         queue.finish(job.size);
                         let entry = turn.entry.into_inner();
                         let _ = sender.send((index, Message::Done(entry, came_to)));
@@ -237,7 +243,7 @@ impl Run {
                     }
                 }
                 let through: f32 = waiting.iter().map(|model| model.fraction).sum();
-                self.bar.set(through / count as f32);
+                self.through(through / count as f32);
                 while let Some((entry, came_to)) =
                     waiting.get_mut(turn).and_then(|model| model.done.take())
                 {
@@ -252,6 +258,29 @@ impl Run {
                 }
             }
         });
+    }
+
+    /// The same for models that something else works on, one after the other: `follow`
+    /// hears what comes of each, and passes on what there is to say of it.
+    pub fn follow<T>(
+        &mut self,
+        jobs: &[Job<T>],
+        mut follow: impl FnMut(&T, &Turn<'_>) -> Result<(), Stopped>,
+    ) {
+        let count = jobs.len();
+        for (index, job) in jobs.iter().enumerate() {
+            heading(index, count, job);
+            let through = |fraction| self.through((index as f32 + fraction) / count as f32);
+            let send = |said| match said {
+                Said::Line(line) => line.print(),
+                Said::Progress(fraction) => through(fraction),
+            };
+            let turn = Turn::new(&job.label, 1, &send);
+            let came_to = follow(&job.with, &turn);
+            through(1.0);
+            let entry = turn.entry.into_inner();
+            self.land(job, entry, came_to, &mut |_, _| {});
+        }
     }
 
     /// Say how a model ended, record it, and hand it to the command.
@@ -398,6 +427,12 @@ fn heading<T>(index: usize, count: usize, job: &Job<T>) {
     console::heading(&format!("[{}/{count}] {}", index + 1, job.label));
 }
 
+/// What `work` on a model comes to, a panic in it being one more way to fail.
+pub fn caught<R>(work: impl FnOnce() -> Result<R, Stopped>) -> Result<R, Stopped> {
+    catch_unwind(AssertUnwindSafe(work))
+        .unwrap_or_else(|payload| Err(Stopped::Failed(k::fault(fault(payload.as_ref())))))
+}
+
 /// What a panic said, as far as it can be read back.
 fn fault(payload: &(dyn std::any::Any + Send)) -> String {
     payload
@@ -465,6 +500,7 @@ mod tests {
         let common = Common {
             inputs: Vec::new(),
             files_from: None,
+            ending: None,
             recurse: false,
             report: None,
             progress_bar: BarMode::Off,

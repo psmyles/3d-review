@@ -136,6 +136,18 @@ pub(crate) fn build_deform(
         .then(|| linear.transpose() * delta_scale.recip());
 
     // ---- Skins
+    // Every layer names an authored pose this mesh is in. The writer makes a new
+    // pose for each skin that names none, so a layer left without would add one to
+    // the file on every export.
+    let bind_pose = scene
+        .poses
+        .iter()
+        .position(|pose| {
+            pose.nodes
+                .iter()
+                .any(|(placed_node, _)| *placed_node == mesh.node)
+        })
+        .map_or(-1, |index| index as i32);
     if let Some(skin) = &level.skin {
         let mut clusters: Vec<ClusterData> = Vec::new();
         let mut cluster_slot: HashMap<u32, usize> = HashMap::new();
@@ -194,15 +206,6 @@ pub(crate) fn build_deform(
                     dq_weights.push(f64::from(weight));
                 }
             }
-            let bind_pose = scene
-                .poses
-                .iter()
-                .position(|pose| {
-                    pose.nodes
-                        .iter()
-                        .any(|(placed_node, _)| *placed_node == mesh.node)
-                })
-                .map_or(-1, |index| index as i32);
             mesh.skins.push(SkinExportData {
                 skinning_type: skinning_type_code(method),
                 clusters,
@@ -256,7 +259,7 @@ pub(crate) fn build_deform(
                 clusters,
                 dq_vertices: Vec::new(),
                 dq_weights: Vec::new(),
-                bind_pose: -1,
+                bind_pose,
             });
         }
     }

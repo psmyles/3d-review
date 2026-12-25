@@ -621,7 +621,7 @@ const ENTRIES: &[Entry] = &[
         save: |s| gtao_quality_id(s.gtao.quality),
         load: |s, v| set(&mut s.gtao.quality, gtao_quality_from(v)),
     },
-    // Tonemapper
+    // Tone mapping
     Entry {
         key: "tonemapper.enabled",
         save: |s| bool_text(s.tonemap.enabled),

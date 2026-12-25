@@ -29,8 +29,12 @@ mod uv_seams;
 mod vertex_colors;
 mod wireframe;
 
+use crate::docs::Page;
+use crate::keys;
+use crate::labels;
 use crate::state::{OptionPanel, UiState};
 use crate::theme::{font, size};
+use crate::widgets::{Tip, labeled_choice};
 
 /// The width every option panel's body is pinned to: the grid's two columns plus
 /// their gap. The overlay sizes each window's frame from this too.
@@ -84,4 +88,23 @@ pub(crate) fn draw_panel_body(ui: &mut egui::Ui, state: &mut UiState, panel: Opt
         OptionPanel::Gtao => gtao::body(ui, state),
         OptionPanel::Tonemap => tonemap::body(ui, state),
     }
+}
+
+/// The "UV set" row of the panels that read one: a dropdown of the model's UV
+/// sets, drawn only for a model with more than one to choose from.
+fn uv_set_row(ui: &mut egui::Ui, page: Page, id: &str, uv_channel: &mut u32, names: &[String]) {
+    if names.len() < 2 {
+        return;
+    }
+    let label = |set: u32| labels::uv_set(set, names.get(set as usize).map(String::as_str));
+    labeled_choice(
+        ui,
+        Tip::new(keys::ui_panels::UV_SET)
+            .describe(keys::ui_panels::UV_SET_DESCRIPTION)
+            .page(page),
+        id,
+        uv_channel,
+        0..names.len() as u32,
+        label,
+    );
 }

@@ -814,6 +814,100 @@ fn an_object_with_its_own_count_takes_it_and_leaves_the_pool() {
     );
 }
 
+/// The operations that go through a mesh piece by piece run each object with its
+/// own settings: the object that has some comes out as if the whole stack had them,
+/// and the other as if nothing had.
+#[test]
+fn an_object_with_its_own_settings_is_edited_with_them() {
+    let smooth = smooth_torus();
+    // Shaded flat, a Weld that compares normals and one that doesn't differ.
+    let mut flat = smooth.clone();
+    for face in flat.vertices.as_chunks_mut::<4>().0 {
+        let normal = face[0].normal;
+        for corner in face {
+            corner.normal = normal;
+        }
+    }
+    let objects = triangles_per_node(&smooth);
+    let (own_node, other_node) = (objects[0].0, objects[1].0);
+    // One object's triangles in order: which corners share a vertex, and where
+    // each is.
+    let triangles_of = |model: &ModelData, stack: &OptStack, node: u32| -> Vec<(usize, Vec3)> {
+        let level = &run(model, stack).lods[0].model;
+        let mut seen = std::collections::HashMap::new();
+        level
+            .indices
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .zip(&level.triangles.node)
+            .filter(|&(_, &owner)| owner == node)
+            .flat_map(|(triangle, _)| triangle)
+            .map(|&vertex| {
+                let next = seen.len();
+                let shared = *seen.entry(vertex).or_insert(next);
+                (shared, level.vertices[vertex as usize].position)
+            })
+            .collect()
+    };
+
+    let anywhere = WeldParams {
+        compare_normals: false,
+        compare_uvs: false,
+        compare_colors: false,
+        ..WeldParams::default()
+    };
+    for (model, shared, own) in [
+        (
+            &flat,
+            OpKind::Weld(WeldParams::default()),
+            OpKind::Weld(anywhere),
+        ),
+        (
+            &smooth,
+            OpKind::PruneComponents { error: 0.0 },
+            OpKind::PruneComponents { error: 1.0 },
+        ),
+        (
+            &smooth,
+            OpKind::Overdraw { threshold: 1.0 },
+            OpKind::Overdraw { threshold: 3.0 },
+        ),
+    ] {
+        let label = shared.label();
+        // The overdraw order moves whole runs of the cache order.
+        let mut shared_everywhere = OptStack::default();
+        shared_everywhere.push_op(OpKind::VertexCache);
+        let mut own_everywhere = shared_everywhere.clone();
+        let id = shared_everywhere.push_op(shared);
+        own_everywhere.push_op(own.clone());
+        let mut mixed = shared_everywhere.clone();
+        mixed
+            .node_override_mut(own_node as usize)
+            .ops
+            .push(OpInstance {
+                id,
+                enabled: true,
+                kind: own,
+            });
+
+        let overridden = triangles_of(model, &mixed, own_node);
+        assert!(
+            overridden == triangles_of(model, &own_everywhere, own_node),
+            "{label}: the object's own settings are the ones it gets"
+        );
+        assert!(
+            overridden != triangles_of(model, &shared_everywhere, own_node),
+            "{label}: the two settings give different meshes"
+        );
+        assert!(
+            triangles_of(model, &mixed, other_node)
+                == triangles_of(model, &shared_everywhere, other_node),
+            "{label}: the other object keeps the operation's settings"
+        );
+    }
+}
+
 /// A LOD chain can be given in counts too, each measured against level 0 as a
 /// share is; and a count above what the mesh has leaves it whole.
 #[test]

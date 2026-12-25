@@ -189,7 +189,7 @@ pub(crate) const ICON_AO: AppIcon = AppIcon {
     id: "icon_ao",
     png_bytes: include_bytes!("../../../assets/icons/icon_ao.png"),
 };
-/// "Tonemapper" — toggles tone mapping; right-click opens the Tonemapper options
+/// "Tone mapping" — toggles tone mapping; right-click opens the Tone Mapping options
 /// panel (status bar, right, grouped with IBL + AO + Anti aliasing).
 pub(crate) const ICON_TONEMAPPER: AppIcon = AppIcon {
     id: "icon_tonemapper",

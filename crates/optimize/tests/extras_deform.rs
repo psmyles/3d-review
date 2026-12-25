@@ -190,26 +190,18 @@ fn skin_survives(model: &ModelData, extras: &review_model::SourceExtras, dir: &s
 
 /// Authored bind poses come back node for node, over the writer probe's two —
 /// one per skin deformer, which ufbx_write's `add_missing_bind_poses` made for
-/// the probe. The single-layer case runs on a real character in
-/// [`a_characters_bind_pose_survives`].
-///
-/// Ignored because it fails on a real export bug, not a fixture: only the
-/// primary skin is linked to a captured pose (`export/deform.rs` writes the
-/// extra skin layers with `bind_pose: -1`), so the writer synthesizes another
-/// for the layer and the file comes back with three poses where it had two.
-/// Every round trip of a layered skin grows one.
+/// the probe. The writer makes one more for every skin layer that names no pose,
+/// so a layered skin must not gain one on each export. The single-layer case runs
+/// on a real character in [`a_characters_bind_pose_survives`].
 #[cfg(has_ufbxw_probe)]
 #[test]
-#[ignore = "export bug: an extra skin layer is written without its bind pose, so ufbx_write adds one"]
 fn bind_poses_survive() {
     let dir = temp_dir("extras_poses");
     let (model, extras) = probe(&dir);
     bind_poses_survive_round_trip(&model, &extras, &dir);
 }
 
-/// A single-layer skin's bind pose comes back node for node: the layered-skin
-/// bug above is about the *extra* layers, and the primary skin is linked to its
-/// captured pose, so a real character with one skin must round-trip exactly.
+/// A real character's bind pose comes back node for node.
 #[test]
 fn a_characters_bind_pose_survives() {
     let Some((model, extras)) = common::fixture_full("Triceratops.fbx") else {
@@ -217,7 +209,7 @@ fn a_characters_bind_pose_survives() {
     };
     assert!(
         extras.meshes.iter().all(|mesh| mesh.extra_skins.is_empty()),
-        "the character has one skin layer, so the layered-skin bug does not apply"
+        "the character has one skin layer; the probe is the layered case"
     );
     bind_poses_survive_round_trip(&model, &extras, &temp_dir("extras_poses_rig"));
 }

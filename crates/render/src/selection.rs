@@ -8,6 +8,7 @@
 
 use review_model::{Bounds, ModelData};
 
+use crate::config::scene_colors::{self, display_rgba};
 use crate::geometry::selected_triangle_mask;
 
 /// What the user has selected in the Outliner, driving the viewport highlight and
@@ -102,7 +103,10 @@ impl Default for SelectionView {
         Self {
             selection: Selection::None,
             solo: false,
-            highlight_color: [1.0, 1.0, 1.0, 1.0],
+            highlight_color: display_rgba(
+                scene_colors::SELECTION,
+                scene_colors::SELECTION_FILL_OPACITY,
+            ),
         }
     }
 }

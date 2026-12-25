@@ -9,20 +9,21 @@
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 
 use glam::{Mat4, Vec2, Vec3, Vec4};
 use review_model::{
     LocalTransform, MaterialImportDefaults, MaterialMap, ModelData, NodeKind, SceneNode,
-    TriangleData, Vertex,
+    TriangleData, Vertex, anim::NodePath, demo_skinned_cube_model,
 };
 use review_render::{
-    ActiveMaterial, AlphaMode, AntiAliasing, CameraProjection, ChannelSelect, DecodedImage,
-    EguiRenderer, Frame, FramingArea, GhostStyle, Gpu, GpuResult, HeatMap, MaterialChange,
-    MaterialEdit, MsaaSamples, OptSceneFrame, OptView, OrbitCamera, OverdrawView,
-    ProcessedModelRef, Renderer, RendererConfig, SceneFrame, SceneLook, SceneViewport, Selection,
-    SelectionView, ShadingMode, TexBackground, TexImage, TextureSlot, UvFrame, UvShadingMode,
-    UvTexture,
+    ActiveMaterial, AlphaMode, AntiAliasing, AuditOverlay, CameraProjection, ChannelSelect,
+    DecodedImage, EguiRenderer, EnvironmentMap, Frame, FramingArea, GhostStyle, Gpu, GpuResult,
+    HeatMap, MaterialChange, MaterialEdit, MsaaSamples, OptSceneFrame, OptView, OrbitCamera,
+    OverdrawView, ProcessedModelRef, Renderer, RendererConfig, SceneFrame, SceneLook,
+    SceneViewport, Selection, SelectionView, ShadingMode, TexBackground, TexImage, TextureSlot,
+    TrajectoryOverlay, TrajectoryStyle, UvAuditOverlay, UvFrame, UvShadingMode, UvTexture,
+    VertexColorMode,
 };
 use sokol::gfx as sg;
 
@@ -125,17 +126,31 @@ impl Stage {
         &mut self,
         record: impl FnOnce(&mut Renderer, &mut Frame<'_>, &SceneLook) -> GpuResult<()>,
     ) -> GpuResult<Picture> {
-        {
+        let (drawn, picture) = self.draw_anyway(record);
+        drawn.map(|()| picture)
+    }
+
+    /// [`Self::draw`], with the picture whatever `record` had to say, as the viewer
+    /// shows it.
+    fn draw_anyway(
+        &mut self,
+        record: impl FnOnce(&mut Renderer, &mut Frame<'_>, &SceneLook) -> GpuResult<()>,
+    ) -> (GpuResult<()>, Picture) {
+        let drawn = {
             let mut frame = self
                 .gpu
                 .begin_frame()
                 .expect("the device is there")
                 .expect("the backbuffer has a size");
-            record(&mut self.renderer, &mut frame, &self.look)?;
+            let drawn = record(&mut self.renderer, &mut frame, &self.look);
             frame.begin_swapchain_pass();
             let _ = frame.finish(false);
-        }
-        self.gpu.read_back().map(Picture)
+            drawn
+        };
+        (
+            drawn,
+            Picture(self.gpu.read_back().expect("the frame reads back")),
+        )
     }
 
     /// Draw one frame in `workspace`, with `model` open at `revision`, and return what
@@ -315,6 +330,7 @@ fn take_buffer_slots(left: u32) -> Vec<sg::Buffer> {
 }
 
 /// A finished frame, as RGBA8 rows.
+#[derive(PartialEq)]
 struct Picture(Vec<u8>);
 
 impl Picture {
@@ -563,6 +579,7 @@ fn the_occlusion_follows_what_a_material_cuts_away() {
     };
     let wall = tiled_wall(2);
     stage.look.gtao.enabled = true;
+    stage.look.debug.shading_mode = ShadingMode::Shaded;
     stage.renderer.set_model_materials(&wall.materials);
     stage.draw_until_settled(&wall);
 
@@ -604,6 +621,41 @@ fn the_occlusion_follows_what_a_material_cuts_away() {
         stage.draw_flat(&wall);
         assert_eq!(stage.renderer.is_ao_converging(), starts_over, "{name}");
         stage.draw_until_settled(&wall);
+    }
+}
+
+/// Only the ambient light of a shaded surface is darkened, so a view without one has no
+/// occlusion to work out, and none to go on drawing frames for.
+#[test]
+fn the_occlusion_is_worked_out_only_for_a_shaded_surface() {
+    let Some(mut stage) = Stage::new(64, 64) else {
+        return;
+    };
+    let wall = tiled_wall(2);
+    stage.look.gtao.enabled = true;
+    stage.renderer.set_model_materials(&wall.materials);
+    for (view, shading_mode, hidden, darkens) in [
+        ("shaded", ShadingMode::Shaded, &[][..], true),
+        ("all of it hidden", ShadingMode::Shaded, &[0], false),
+        ("unlit", ShadingMode::Unlit, &[], false),
+        ("wireframe", ShadingMode::Wireframe, &[], false),
+    ] {
+        stage.look.debug.shading_mode = shading_mode;
+        // Its first frame starts the average over, so one that is still being worked
+        // out cannot have settled.
+        stage.look.gtao.radius += 0.1;
+        stage
+            .draw(|renderer, frame, look| {
+                renderer.render_scene(
+                    frame,
+                    &SceneFrame {
+                        hidden_meshes: hidden,
+                        ..SceneFrame::new(&wall, 1, look)
+                    },
+                )
+            })
+            .expect("the scene draws");
+        assert_eq!(stage.renderer.is_ao_converging(), darkens, "{view}");
     }
 }
 
@@ -806,6 +858,235 @@ fn a_refused_mesh_is_not_built_again_every_frame() {
     taken.into_iter().for_each(sg::dealloc_buffer);
     let picture = draw(&wall, 3).expect("there is room again");
     assert_ne!(picture.0, draw(&ModelData::default(), 4).expect("draws").0);
+}
+
+/// What a frame without its refused view looks like.
+#[derive(Clone, Copy)]
+enum Without {
+    /// The scene the view would have been drawn over.
+    Overlay,
+    /// No surface at all: the view was to colour it.
+    Surface,
+    /// Neither, and not judged here.
+    Else,
+}
+use Without::{Else, Overlay, Surface};
+
+/// How much room a case of [`a_refused_view_is_drawn_without`] leaves on the device.
+#[derive(Clone, Copy)]
+enum Room {
+    Buffers(u32),
+    Images(u32),
+}
+use Room::{Buffers, Images};
+
+/// How a case switches its view on.
+#[derive(Clone, Copy)]
+enum View {
+    Look(fn(&mut SceneLook)),
+    Scene(for<'a> fn(SceneFrame<'a>) -> SceneFrame<'a>),
+    Uv(for<'a> fn(UvFrame<'a>) -> UvFrame<'a>),
+    /// The Opt overlay, with one of its meshes a wireframe.
+    Ghost,
+    /// The Aud split, the UV layout beside the scene.
+    Split,
+}
+
+impl View {
+    const PLAIN: Self = Self::Look(|_| {});
+
+    /// Draw one frame of `model`, open at `revision`.
+    fn draw(
+        self,
+        stage: &mut Stage,
+        (model, revision): (&ModelData, u64),
+    ) -> (GpuResult<()>, Picture) {
+        stage.look = flat_look();
+        // Lit, so that there is an environment to see.
+        stage.look.debug.shading_mode = ShadingMode::Shaded;
+        if let Self::Look(edit) = self {
+            edit(&mut stage.look);
+        }
+        let viewport = SceneViewport::full(stage.gpu.size());
+        stage.draw_anyway(|renderer, frame, look| {
+            let scene = SceneFrame::new(model, revision, look);
+            match self {
+                Self::Look(_) => renderer.render_scene(frame, &scene),
+                Self::Scene(edit) => renderer.render_scene(frame, &edit(scene)),
+                Self::Uv(edit) => renderer.render_uv_scene(frame, &edit(uv_frame(model, revision))),
+                Self::Split => {
+                    let uv = uv_frame(model, revision);
+                    renderer.render_aud_split(frame, &scene, &uv, viewport)
+                }
+                Self::Ghost => {
+                    let camera = renderer.camera;
+                    let opt = OptSceneFrame {
+                        base: scene,
+                        processed: Some(ProcessedModelRef {
+                            model,
+                            revision: revision + 1,
+                        }),
+                        viewport,
+                        view: OptView::Overlay {
+                            ghost: GhostStyle::Wireframe,
+                            swap: false,
+                            tint: [1.0; 3],
+                        },
+                        source_camera: camera,
+                        processed_camera: camera,
+                        uv: None,
+                    };
+                    renderer.render_opt_scene(frame, &opt)
+                }
+            }
+        })
+    }
+}
+
+/// One offender of each kind.
+const OFFENDERS: AuditOverlay<'_> = AuditOverlay {
+    revision: 1,
+    fills: [&[0], &[], &[]],
+    edges: [&[[0, 1]], &[], &[]],
+    corner_dots: [&[2], &[], &[]],
+    point_dots: [&[], &[], &[]],
+    colors: [[1.0; 4]; 3],
+    hidden_alpha: 0.5,
+};
+
+/// The path of the bone of [`demo_skinned_cube_model`].
+static PATHS: LazyLock<[NodePath; 1]> = LazyLock::new(|| {
+    let points = vec![Vec3::ZERO, Vec3::Y];
+    [NodePath { node: 1, points }]
+});
+
+/// Every view that can be refused, under the name its refusal gives it.
+#[rustfmt::skip]
+const REFUSED_VIEWS: [(&str, Room, Without, View); 28] = [
+    ("wireframe", Buffers(0), Overlay, View::Look(|look| look.debug.wireframe_overlay = true)),
+    ("bounding box", Buffers(0), Overlay, View::Look(|look| look.debug.show_bounding_box = true)),
+    ("face normals", Buffers(0), Overlay, View::Look(|look| look.debug.face_normals = true)),
+    ("vertex normals", Buffers(0), Overlay, View::Look(|look| look.debug.vertex_normals = true)),
+    ("UV seams", Buffers(0), Overlay, View::Look(|look| look.debug.uv_seams = true)),
+    ("pivot", Buffers(0), Overlay, View::Look(|look| look.debug.show_pivot = true)),
+    ("skeleton", Buffers(0), Overlay, View::Look(|look| look.debug.show_skeleton = true)),
+    ("skeleton outline", Buffers(1), Else, View::Look(|look| look.debug.show_skeleton = true)),
+    ("skin weights", Buffers(0), Surface, View::Look(|look| look.debug.active_material = ActiveMaterial::SkinWeights)),
+    ("heat map", Buffers(0), Surface, View::Look(|look| look.debug.heat_map = HeatMap::UvStretch { limit: 2.0 })),
+    ("vertex colors", Buffers(0), Surface, View::Look(|look| {
+        look.debug.active_material = ActiveMaterial::VertexColors;
+        look.debug.vertex_color_mode = VertexColorMode::Red;
+    })),
+    ("overdraw", Buffers(0), Else, View::Look(|look| look.debug.overdraw = OverdrawView::Layered)),
+    ("uv checker", Images(0), Else, View::Look(|look| look.debug.active_material = ActiveMaterial::UvChecker)),
+    ("ibl irradiance", Images(0), Overlay, View::Look(|look| look.environment.map = EnvironmentMap::Hdr02)),
+    ("animation curves", Buffers(0), Overlay, View::Scene(|scene| SceneFrame {
+        trajectories: Some(TrajectoryOverlay {
+            revision: 1,
+            paths: &*PATHS,
+            shown: &[0],
+            style: TrajectoryStyle::default(),
+        }),
+        ..scene
+    })),
+    ("collision mesh edges", Buffers(0), Overlay, View::Scene(|scene| SceneFrame { wire_meshes: &[0], ..scene })),
+    ("highlighted faces", Buffers(0), Overlay, View::Scene(|scene| SceneFrame { audit: Some(OFFENDERS), ..scene })),
+    ("highlighted edges", Buffers(1), Else, View::Scene(|scene| SceneFrame { audit: Some(OFFENDERS), ..scene })),
+    ("highlight dots", Buffers(2), Else, View::Scene(|scene| SceneFrame { audit: Some(OFFENDERS), ..scene })),
+    ("selection", Buffers(0), Overlay, View::Scene(|scene| SceneFrame {
+        selection: SelectionView { selection: Selection::Node(0), ..scene.selection },
+        ..scene
+    })),
+    ("hover", Buffers(0), Overlay, View::Scene(|scene| SceneFrame { hover: Some(0), ..scene })),
+    ("visible parts", Buffers(0), Overlay, View::Scene(|scene| SceneFrame { hidden_meshes: &[0], ..scene })),
+    ("ghost wireframe", Buffers(0), Else, View::Ghost),
+    ("UV edges", Buffers(0), Else, View::Uv(|uv| uv)),
+    ("UV edges", Buffers(0), Else, View::Split),
+    ("UV islands", Buffers(1), Else, View::Uv(|uv| uv)),
+    ("uv checker quad", Buffers(2), Else, View::Uv(|uv| UvFrame {
+        background: TexBackground::Checker { cell_px: 8.0 },
+        ..uv
+    })),
+    ("highlighted UVs", Buffers(2), Else, View::Uv(|uv| UvFrame {
+        audit: Some(UvAuditOverlay { revision: 1, fills: OFFENDERS.fills, colors: OFFENDERS.colors }),
+        ..uv
+    })),
+];
+
+/// A view that changes takes the place of what it was rather than standing beside it, so
+/// a device it has filled does not refuse it.
+#[test]
+fn a_view_that_changes_needs_no_room_beside_the_old_one() {
+    let Some(mut stage) = Stage::new(64, 64) else {
+        return;
+    };
+    let wall = tiled_wall(1);
+    stage.look.debug.show_bounding_box = true;
+    stage.draw_flat(&wall);
+    take_buffer_slots(0);
+    stage.look.debug.bounding_box_color = [1.0; 4];
+    stage.draw_flat(&wall);
+}
+
+/// A view the device has no room for is left out of the picture and nothing else is:
+/// the frame it is refused in is drawn and names it, the frames after that do not ask
+/// again, and once there is room it is there when it is next switched on.
+#[test]
+fn a_refused_view_is_drawn_without() {
+    let Some(mut stage) = Stage::new(64, 64) else {
+        return;
+    };
+    // Two parts, and one bone reaching to the next.
+    let mut model = demo_skinned_cube_model();
+    model.recompute_bounds();
+    model.nodes.push(model.nodes[0].clone());
+    model.triangles.node[6..].fill(2);
+    model.nodes[1].transform = Mat4::IDENTITY;
+    model.nodes.push(SceneNode {
+        parent: Some(1),
+        transform: Mat4::from_translation(Vec3::Y),
+        ..model.nodes[1].clone()
+    });
+    stage.renderer.set_camera_aspect_ratio(1.0);
+    stage
+        .renderer
+        .snap_camera_to_bounds(model.bounds.expect("a cube"));
+    let nothing = (&ModelData::default(), 1);
+    let model = (&model, 2);
+    let (_, bare) = View::PLAIN.draw(&mut stage, nothing);
+
+    for (name, room, without, view) in REFUSED_VIEWS {
+        // Another model, so that not even the wireframe is left of the last case.
+        let _ = View::PLAIN.draw(&mut stage, nothing);
+        let (drawn, plain) = View::PLAIN.draw(&mut stage, model);
+        drawn.unwrap_or_else(|error| panic!("before {name}: {error}"));
+        let before = Held::now();
+        let (buffers, images) = match room {
+            Buffers(left) => (take_buffer_slots(left), Vec::new()),
+            Images(left) => (Vec::new(), take_image_slots(left)),
+        };
+
+        let (drawn, picture) = view.draw(&mut stage, model);
+        let refusal = drawn.expect_err(name).to_string();
+        assert!(refusal.contains(&format!("'{name}'")), "{name}: {refusal}");
+        let expected = match without {
+            Overlay => &plain,
+            Surface => &bare,
+            Else => &picture,
+        };
+        assert!(picture == *expected, "{name}");
+        let (drawn, next) = view.draw(&mut stage, model);
+        assert!(drawn.is_ok(), "{name} is asked for again: {drawn:?}");
+        assert!(next == picture, "{name}");
+
+        buffers.into_iter().for_each(sg::dealloc_buffer);
+        images.into_iter().for_each(sg::dealloc_image);
+        View::PLAIN.draw(&mut stage, model).0.expect(name);
+        assert_eq!(Held::now(), before, "{name}");
+        let (drawn, picture) = view.draw(&mut stage, model);
+        assert!(drawn.is_ok(), "{name}: {drawn:?}");
+        assert!(picture != next, "{name} is still missing");
+    }
 }
 
 /// An interface image the device refuses is left out of the picture and the rest of

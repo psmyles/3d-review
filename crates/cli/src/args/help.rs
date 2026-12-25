@@ -50,6 +50,8 @@ pub(crate) fn help(command: Option<&Entry>, commands: &[Entry]) -> String {
             if let Some((_, last)) = tables.last_mut() {
                 last.push(show_help);
             }
+            let more = (command.tables)().into_iter();
+            tables.extend(more.map(|(heading, rows)| (Some(heading), rows)));
             page.tables(tables);
         }
     }
@@ -57,7 +59,10 @@ pub(crate) fn help(command: Option<&Entry>, commands: &[Entry]) -> String {
 }
 
 /// A name, and what it is.
-type Row = (String, String);
+pub(crate) type Row = (String, String);
+
+/// Rows, and what they are headed with.
+pub(crate) type Table = (Key, Vec<Row>);
 
 /// An option as `--help` lists it: `--out <folder>`, `--hierarchy rebuild|flat`.
 fn row(spec: &Spec) -> Row {

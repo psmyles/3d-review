@@ -9,6 +9,9 @@
 //! has drawn for [`IDLE_RELEASE`] and no preview has a viewport open. The next
 //! request brings it back up, which costs a device creation.
 //!
+//! A host whose device is lost goes at once, whatever is open on it: a preview
+//! opens its viewport again on the next one.
+//!
 //! The macOS Quick Look extension draws through this. The Explorer extension
 //! (`shell-windows`) predates it and keeps an `HRESULT`-shaped copy in its own
 //! `host.rs`.
@@ -63,7 +66,8 @@ fn slot() -> MutexGuard<'static, Slot> {
 /// A panic inside `body` drops the host — a frame abandoned mid-pass leaves
 /// nothing worth trusting on the device. Catching it needs a build that unwinds
 /// (the `release-shell` profile); under `panic = "abort"` the process ends
-/// there instead.
+/// there instead. A `body` that found the device lost ([`Host::is_lost`]) drops
+/// the host too, and still answers what it answered.
 pub fn with_host<T>(body: impl FnOnce(&mut Host) -> T) -> Result<T, HostError> {
     let mut slot = slot();
     if slot.host.is_none() {
@@ -80,7 +84,13 @@ pub fn with_host<T>(body: impl FnOnce(&mut Host) -> T) -> Result<T, HostError> {
         return Err(HostError::Panicked);
     };
     match catch_unwind(AssertUnwindSafe(|| body(host))) {
-        Ok(value) => Ok(value),
+        Ok(value) => {
+            if host.is_lost() {
+                log::error!("shell extension: the GPU was lost; it is brought up again next time");
+                slot.host = None;
+            }
+            Ok(value)
+        }
         Err(_) => {
             log::error!("shell extension: a draw panicked; the GPU is brought up again next time");
             slot.host = None;
@@ -117,4 +127,40 @@ fn start_reaper() -> bool {
             }
         })
         .is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Nothing is drawn on a lost device again, so the request after the one that
+    /// found it gone must not be handed it, not even with a preview open on it.
+    #[test]
+    fn a_lost_device_is_replaced_by_the_next_request() {
+        let asked = std::env::var("REVIEW_GPU_TESTS").unwrap_or_default();
+        if asked == "skip" {
+            return;
+        }
+        let opened = match with_host(Host::open) {
+            Ok(id) => id,
+            Err(error) => {
+                assert_ne!(asked, "require", "{error}");
+                return;
+            }
+        };
+        let note = |answer: Result<(), GpuError>| {
+            with_host(|host| host.viewport(opened).map(|mut view| view.note(answer)))
+                .expect("the host is up")
+        };
+        let is_open = || with_host(|host| host.viewport(opened).is_some()).expect("a host");
+
+        note(Err(GpuError::Backend("one draw refused".into())));
+        assert!(is_open(), "a refused draw is no reason to start over");
+        let lost = note(Err(GpuError::DeviceLost { reason: 1 }));
+        assert!(matches!(
+            lost,
+            Some(Err(GpuError::DeviceLost { reason: 1 }))
+        ));
+        assert!(!is_open(), "the lost one is still in use");
+    }
 }

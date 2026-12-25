@@ -18,6 +18,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+pub use review_audit::report::figure;
+use review_model::Bounds;
 use serde_json::{Map, Value, json};
 
 use crate::console;
@@ -79,7 +81,6 @@ pub struct Report {
     generator: String,
     command: &'static str,
     results: Vec<Value>,
-    models: usize,
     done: usize,
     skipped: usize,
     failed: usize,
@@ -115,18 +116,12 @@ impl Report {
             generator,
             command,
             results: Vec::new(),
-            models: 0,
             done: 0,
             skipped: 0,
             failed: 0,
             problem: None,
             totals: Map::new(),
         }
-    }
-
-    /// How many models the run set out to work on.
-    pub fn expect(&mut self, models: usize) {
-        self.models = models;
     }
 
     pub fn add(&mut self, status: Status, mut entry: Entry, problem: Option<String>) {
@@ -182,7 +177,7 @@ impl Report {
         document.insert("command".into(), json!(self.command));
         document.insert("ok".into(), json!(ok));
         document.insert("problem".into(), json!(self.problem));
-        document.insert("models".into(), json!(self.models));
+        document.insert("models".into(), json!(self.results.len()));
         document.insert("done".into(), json!(self.done));
         document.insert("skipped".into(), json!(self.skipped));
         document.insert("failed".into(), json!(self.failed));
@@ -222,6 +217,21 @@ fn write(path: &Path, json: &str) -> std::io::Result<()> {
     }
     // Replaced rather than overwritten, so a reader never sees half of one.
     review_optimize::write_bytes_replacing(path, json)
+}
+
+/// A box as a report gives it: in metres and the file's own axes, since import scales
+/// every file to metres and leaves its axes as they are. `null` for an empty one.
+pub fn bounds_m(bounds: Option<Bounds>) -> Value {
+    let triple = |v: [f32; 3]| json!(v.map(figure));
+    bounds
+        .filter(|bounds| !bounds.is_empty())
+        .map_or(Value::Null, |bounds| {
+            json!({
+                "min": triple(bounds.min.to_array()),
+                "max": triple(bounds.max.to_array()),
+                "size": triple(bounds.size().to_array()),
+            })
+        })
 }
 
 pub fn now_unix() -> u64 {

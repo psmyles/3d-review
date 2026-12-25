@@ -1,4 +1,4 @@
-# Tonemapper
+# Tone Mapping
 
 Real light has a far wider range of brightness than a screen can show: sunlight
 is thousands of times brighter than a shadow, but your monitor can only go from
@@ -7,7 +7,7 @@ scene's full range into what the screen can display. It is on to begin with.
 
 ## Settings
 
-**Operator** - the recipe to use:
+**Method** - the recipe to use:
 
 - *Khronos PBR Neutral* - the normal choice. It leaves ordinary colors alone
   and only gently rolls off the parts that would be too bright, so material

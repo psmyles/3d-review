@@ -19,6 +19,9 @@ pub struct Loaded {
     pub extras: Option<SourceExtras>,
     /// Things worth saying that did not stop the load.
     pub warnings: Vec<String>,
+    /// What it holds that a picture of it will lack, which is only worth saying to
+    /// someone who has one drawn.
+    pub not_drawn: Vec<String>,
 }
 
 /// Load `path`, reporting how far through reading the file it is (`0.0..=1.0`),
@@ -34,15 +37,17 @@ pub fn load(path: &Path, progress: &dyn Fn(f32)) -> Result<Loaded, String> {
     let Import {
         model,
         extras,
-        mut warnings,
+        warnings,
     } = review_import::load_model_staged(path, &report)
         .map_err(|error| explain_import_error(&error))?
         .finish();
-    // Nothing here draws a texture, and an optimized glTF keeps them.
-    warnings.retain(|warning| !matches!(warning, ImportWarning::GltfTextures { .. }));
+    let (not_drawn, warnings): (Vec<_>, Vec<_>) = warnings
+        .into_iter()
+        .partition(|warning| matches!(warning, ImportWarning::GltfTextures { .. }));
     Ok(Loaded {
         model,
         extras,
         warnings: import_warnings(&warnings),
+        not_drawn: import_warnings(&not_drawn),
     })
 }

@@ -38,7 +38,7 @@
 - [Background](panels/background.md)
 - [Environment](panels/environment.md)
 - [Ambient Occlusion](panels/ambient-occlusion.md)
-- [Tonemapper](panels/tonemapper.md)
+- [Tone Mapping](panels/tone-mapping.md)
 
 # Opt: the optimization workspace
 

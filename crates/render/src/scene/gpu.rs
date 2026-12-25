@@ -58,7 +58,7 @@ use crate::geometry::{scene_lines, uv_grid_lines};
 use crate::ibl::IblMaps;
 use crate::material::{MaterialKey, MaterialState, MaterialTable, effective_materials};
 use crate::rhi::{
-    Bindings, Cull, DEPTH_MIP_COLORS, Depth, DepthBias, Frame, GBUFFER_COLORS, GpuResult,
+    Bindings, Cull, DEPTH_MIP_COLORS, Depth, DepthBias, Frame, GBUFFER_COLORS, GpuError, GpuResult,
     OCCLUSION_COLORS, Pipeline, PipelineDesc, Sampler, StorageBuffer, Texture, Topology,
     VertexBuffer, Zone, shader,
 };
@@ -67,6 +67,7 @@ use crate::{EnvironmentSettings, GhostStyle, OrbitCamera, SceneFrame, ShadingMod
 
 use super::checker::CheckerGpu;
 use super::gpu_types::{InfluenceEntry, MorphEntry, PaletteEntry, SceneUniforms};
+use super::line_views::note_refusal;
 use super::opt::ghost_tint;
 use super::pipelines::{
     LinePipelineSet, SCENE_VERTEX_LAYOUT, ScenePipelineSet, build_line_pipelines,
@@ -192,6 +193,8 @@ pub(crate) struct SceneGpu {
     /// The overdraw views' pipelines, while one is on (invariant 3). Their count
     /// targets are the target sets' and their index lists the slots'.
     pub(super) overdraw: Option<super::overdraw::OverdrawGpu>,
+    /// The first thing the device refused in this frame ([`Self::take_refusal`]).
+    pub(super) refused: Option<GpuError>,
 }
 
 impl std::fmt::Debug for SceneGpu {
@@ -291,6 +294,7 @@ impl SceneGpu {
             idle: ModelSlot::new(),
             active_slot: SlotId::Source,
             overdraw: None,
+            refused: None,
         })
     }
 
@@ -502,6 +506,10 @@ impl SceneGpu {
     /// the Unique-mode part key, the mesh buffers + effective material table, the
     /// pose, the derived line views, the selection / visibility draw lists, the IBL
     /// maps and the UV checker.
+    ///
+    /// Only what no view can do without fails it. The rest is drawn without where the
+    /// device refuses it, and handed back at the end of the frame
+    /// ([`Self::take_refusal`]).
     pub(super) fn sync_frame(
         &mut self,
         frame: &Frame<'_>,
@@ -523,13 +531,14 @@ impl SceneGpu {
             scene.model_revision,
             scene.look.debug.material_mode,
         );
-        self.sync_mesh(
+        let mesh = self.sync_mesh(
             scene.model,
             scene.model_revision,
             scene.look.debug.uv_channel,
             scene.look.debug.material_mode,
             scene.pose.is_some(),
-        )?;
+        );
+        self.go_without(mesh);
         let material_key = MaterialKey::new(
             material_revision,
             scene.look.debug.material_mode,
@@ -556,7 +565,7 @@ impl SceneGpu {
             scene.hidden_meshes,
             scene.selected_nodes,
             scene.scene_bounds,
-        )?;
+        );
         self.sync_skeleton(
             scene.model,
             scene.model_revision,
@@ -564,28 +573,28 @@ impl SceneGpu {
             scene.selected_bones,
             scene.hover_bone,
             scene.trajectories.as_ref(),
-        )?;
-        self.sync_trajectories(scene.model, scene.trajectories.as_ref())?;
+        );
+        self.sync_trajectories(scene.model, scene.trajectories.as_ref());
         self.sync_skin_weights(
             scene.model,
             scene.model_revision,
             scene.look.debug,
             scene.selected_bones,
-        )?;
-        self.sync_heat_map(scene.model, scene.model_revision, scene.look.debug)?;
+        );
+        self.sync_heat_map(scene.model, scene.model_revision, scene.look.debug);
         self.sync_indexed_colors(
             scene.model,
             scene.model_revision,
             scene.look.debug,
             &scene.look.palette,
-        )?;
+        );
         self.sync_overdraw(scene)?;
-        self.sync_audit_overlay(scene.model, scene.audit.as_ref())?;
+        self.sync_audit_overlay(scene.model, scene.audit.as_ref());
         self.sync_wire_meshes(
             scene.model,
             scene.wire_meshes,
             scene.look.debug.wire_mesh_color,
-        )?;
+        );
         self.sync_selection(
             scene.model,
             scene.model_revision,
@@ -593,27 +602,52 @@ impl SceneGpu {
             scene.selected_nodes,
             scene.hidden_meshes,
             scene.look.debug.material_mode,
-        )?;
+        );
         self.sync_hover(
             scene.model,
             scene.model_revision,
             scene.hover,
             scene.hidden_meshes,
             scene.look.debug.material_mode,
-        )?;
+        );
         self.sync_visibility(
             scene.model,
             scene.model_revision,
             scene.hidden_meshes,
             scene.look.debug.material_mode,
-        )?;
+        );
 
         // Reload the IBL maps when the chosen environment changes (a pure upload),
         // and load or drop the UV checker with its material (invariant 3).
-        if self.ibl.environment != scene.look.environment.map {
-            self.ibl = IblMaps::from_baked(scene.look.environment.map)?;
+        let environment = scene.look.environment.map;
+        if self.ibl.environment != environment {
+            match IblMaps::from_baked(environment) {
+                Ok(maps) => self.ibl = maps,
+                Err(error) => {
+                    // Lit by the last one's maps, which stand for this one until
+                    // another is picked: these are not asked for again.
+                    self.ibl.environment = environment;
+                    note_refusal(&mut self.refused, error);
+                }
+            }
         }
-        self.checker.sync(&scene.look.debug)
+        let checker = self.checker.sync(&scene.look.debug);
+        self.go_without(checker);
+        Ok(())
+    }
+
+    /// Draw the frame without what `built` could not make ([`super::line_views::rebuild`]).
+    pub(super) fn go_without(&mut self, built: GpuResult<()>) {
+        if let Err(error) = built {
+            note_refusal(&mut self.refused, error);
+        }
+    }
+
+    /// The first thing the device refused in the frame just drawn, which was drawn
+    /// without it. Each is said once: nothing refused is tried again until what it is
+    /// made from changes.
+    pub(crate) fn take_refusal(&mut self) -> GpuResult<()> {
+        self.refused.take().map_or(Ok(()), Err)
     }
 
     /// The offscreen 2-MRT scene pass — skybox, the mesh draw list, the hover and

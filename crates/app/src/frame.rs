@@ -76,7 +76,8 @@ impl Drop for UndeliveredTextures {
 /// What failed on the GPU while a frame was drawn.
 #[derive(Debug)]
 enum GpuFault {
-    /// The scene's offscreen passes or its composite.
+    /// The scene's passes, or something in it the device had no room for, which is
+    /// drawn without.
     Scene(GpuError),
     /// The chrome's images or its geometry.
     Ui(GpuError),

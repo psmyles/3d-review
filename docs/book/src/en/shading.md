@@ -83,8 +83,8 @@ settings also wait until then.
   Show Wireframe is greyed out too, because every edge is already drawn.
 - **Buffers**, **Skin Weights** and the two density views show their values
   as they are. Lighting, tone mapping and ambient occlusion do not apply, so
-  Unlit and Shaded look the same, and IBL, Ambient Occlusion and the
-  Tonemapper are greyed out.
+  Unlit and Shaded look the same, and IBL, Ambient Occlusion and
+  Tone Mapping are greyed out.
 - **Unlit** uses no lighting, so IBL and Ambient Occlusion are greyed out.
 - The **Overdraw** and **Quad overdraw** views replace the whole view with
   their count, so everything else that draws into the view is greyed out:

@@ -1,5 +1,5 @@
 //! The bottom status bar: the Model Stats toggle inset on the left, a
-//! rendering-quality group (IBL / AO / Tonemapper / Anti aliasing) mirrored to the
+//! rendering-quality group (IBL / AO / Tone mapping / Anti aliasing) mirrored to the
 //! right, and the centre span between them — which carries the Opt workspace's
 //! comparison controls, over the split's divider, or in the 3D workspace the
 //! animation transport while a clip is selected. The two never want the slot at
@@ -101,7 +101,7 @@ pub(crate) fn draw(root: &mut egui::Ui, state: &mut UiState, model: &ModelData) 
                 });
             });
 
-            // Rendering-quality group — Background / IBL / AO / Tonemapper / Anti
+            // Rendering-quality group — Background / IBL / AO / Tone mapping / Anti
             // aliasing in one recessed group mirrored to the right edge. Each tile
             // left-clicks (cycle / toggle, highlighted while non-default / on) and
             // right-clicks to open its options panel, matching the top-toolbar
@@ -191,7 +191,7 @@ pub(crate) fn draw(root: &mut egui::Ui, state: &mut UiState, model: &ModelData) 
                         OptionPanel::Tonemap,
                         Tip::new(keys::ui_status_bar::TONEMAP)
                             .describe(keys::ui_status_bar::TONEMAP_DESCRIPTION)
-                            .page(Page::PanelsTonemapper),
+                            .page(Page::PanelsToneMapping),
                         tonemap_overridden,
                     );
                     option_toggle(
@@ -423,14 +423,7 @@ fn uv_set_picker(ui: &mut egui::Ui, state: &mut UiState, width: f32) {
         .map_or(0, |level| level.stats.uv_set_count);
     let count = (level_sets.max(state.uv_sets.len()) as u32).max(shown + 1);
     let name = |set: u32| -> String {
-        match state.uv_sets.get(set as usize) {
-            Some(label) => keys::ui_status_bar::UvSet {
-                index: f64::from(set),
-                name: label.clone(),
-            }
-            .text(),
-            None => keys::ui_status_bar::uv_set_unnamed(f64::from(set)),
-        }
+        labels::uv_set(set, state.uv_sets.get(set as usize).map(String::as_str))
     };
     let target = state.opt.unwrap_target();
     let selected = name(shown);
