@@ -82,7 +82,7 @@ pub(crate) fn load(
         ),
     };
     let gltf::Gltf { document, blob } = document::parse(bytes)?;
-    let buffers = buffers::load(&document, blob, directory).map_err(ImportError::LoadFailed)?;
+    let buffers = buffers::load(&document, blob, directory)?;
     if cancel.is_some_and(CancelToken::is_cancelled) {
         return Err(ImportError::Cancelled);
     }

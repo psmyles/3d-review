@@ -67,8 +67,6 @@ $appVersion = $meta.version
 $appPublisher = $meta.publisher
 $appFileStem = $meta.exeName
 $appExe = "$appFileStem.exe"
-$appProgId = $meta.fileAssociation.progId
-$appTypeName = $meta.fileAssociation.typeName
 $appUrl = $meta.homepage
 # The Explorer shell extension's identity (crates\shell-windows reads the same
 # fields in its build.rs). Inno takes the GUIDs without braces; see 3d-review.iss.
@@ -217,8 +215,6 @@ Write-Host "==> Packaging installer for $appName $appVersion..." -ForegroundColo
     "/DMyAppPublisher=$appPublisher" `
     "/DMyAppExe=$appExe" `
     "/DMyOutputBase=$outputBase" `
-    "/DMyAppProgId=$appProgId" `
-    "/DMyAppTypeName=$appTypeName" `
     "/DMyAppUrl=$appUrl" `
     "/DMyShellDll=$shellDll" `
     "/DMyThumbnailGuid=$thumbnailGuid" `

@@ -1,5 +1,5 @@
-//! The preview handler: what Explorer's preview pane (Alt+P) asks to show an
-//! `.fbx` in.
+//! The preview handler: what Explorer's preview pane (Alt+P) asks to show a model
+//! in.
 //!
 //! Explorer gives the handler a file, a parent window and a rectangle, and the
 //! handler shows the file there — here, as the viewer's own render, which the

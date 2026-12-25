@@ -1222,11 +1222,12 @@ while something is changing.
 
 ### `shell-windows` — `review-shell-windows`
 
-Explorer's thumbnails and preview pane for `.fbx` (D23): one COM in-process DLL,
+Explorer's thumbnails and preview pane for models (D23): one COM in-process DLL,
 installed as `3d-review-shell.dll`, built with the `release-shell` profile (D24).
 Its identity — the DLL name, both CLSIDs, the preview's AppID — is
 `product.json`'s `shellExtension`, which `build.rs`, the installer and
-`scripts/register-shell.ps1` all read.
+`scripts/register-shell.ps1` all read; what it is registered for is that file's
+`fileTypes`, the one list of what 3D Review opens on every system.
 
 - `com.rs` — `DllGetClassObject` / `DllCanUnloadNow` (always `S_FALSE`: the GPU
   host, its reaper thread and the window class must never be unloaded under) and
@@ -1257,7 +1258,7 @@ does, drives it with the pointer and captures each step.
 
 ### `shell-quicklook` — `review-shell-quicklook`
 
-Finder's thumbnails and Quick Look preview for `.fbx` (D23): the macOS twin of
+Finder's thumbnails and Quick Look preview for models (D23): the macOS twin of
 `shell-windows`, without COM. A C-ABI dylib over `review-preview`
 (`include/review_quicklook.h`, held to the `extern "C"` functions by
 `xtask/tests/c_bindings`) and two small Swift app extensions that call it
@@ -1293,7 +1294,9 @@ profile (D24) for the same reason as the Windows DLL: every entry point runs ins
 Both extensions are sandboxed, as Quick Look requires
 (`extension/QuickLook.entitlements`). The sandbox grants the file Quick Look hands
 over and nothing beside it: a texture named by a relative path can be `stat`-ed
-but not read (`EPERM`), so a model draws untextured unless it embeds its textures.
+but not read (`EPERM`), so a model draws untextured unless it embeds its textures,
+and a `.gltf` that keeps its mesh in a `.bin` beside it does not draw at all
+(`LoadError::is_separate_file`: the preview says so).
 Logs go to the extension's container (`~/Library/Containers/<extension id>/Data/
 Library/Logs/3D Review`), not the viewer's folder.
 
@@ -1913,9 +1916,9 @@ one settled.
 | D9 | Native dialogs run on a worker thread and answer through the event loop; a modal run loop entered from a winit callback aborts the process on macOS. |
 | D10 | File commands chord with the **primary** modifier — `Ctrl` on Windows and Linux, `Cmd` on macOS. `app`'s `shortcuts::primary_held` matches it; `ui`'s `primary_modifier()` is the one place that names it on screen, passed into a message as a variable, so no label hard-codes "Ctrl". |
 | D11 | macOS builds are Apple silicon only, so the packaging script checks the binary's architecture rather than producing a universal binary. |
-| D12 | The macOS build is signed and notarized by hand on the dev Mac (`scripts/build-mac.sh`, the twin of `packaging/build-windows-installer.ps1`), and its `.fbx` association is `LSHandlerRank = Alternate`: the viewer volunteers in Open With without taking the extension from whatever already owns it. |
+| D12 | The macOS build is signed and notarized by hand on the dev Mac (`scripts/build-mac.sh`, the twin of `packaging/build-windows-installer.ps1`), and its file types are `LSHandlerRank = Alternate`: the viewer volunteers in Open With without taking one from whatever already owns it. |
 | D13 | Windows first, then macOS: the shared code and the gate risk were in the Windows migration, and the Mac is leaves plus packaging. |
-| D14 | A `.fbx` opened from Finder arrives as an Apple event, not `argv[1]`; without the open hook the file association does nothing. |
+| D14 | A model opened from Finder arrives as an Apple event, not `argv[1]`; without the open hook the file association does nothing. |
 | D15 | The macOS menu bar is a second door onto the existing commands, never a second implementation; its items route through the event loop rather than acting in the callback. |
 | D16 | Trackpad pinch zooms the camera. A pinch delta is a scale *fraction*, so its constant is what a whole gesture is worth, not a per-notch step. |
 | D17 | Window placement is saved under the OS config directory (`%APPDATA%\3D Review`, `~/Library/Application Support/3D Review`). |
@@ -1924,7 +1927,7 @@ one settled.
 | D20 | The swapchain is plain UNORM, not an sRGB format — the flip model disallows `*_SRGB` — so the composite, egui and Tex shaders encode sRGB themselves. |
 | D21 | `vendor/sokol-rust` is a pinned upstream checkout, `exclude`d in the root manifest so `-D warnings` does not lint it. `--exclude` on the command line is not enough: cargo lints every path dependency inside the workspace directory as local. |
 | D22 | Textures decode through fire-decode, a git dependency (fire-decode plan, step 4). psd_sdk still compiles from source, inside it; the HEIF stack (libheif, libde265, dav1d) arrives as prebuilt static libraries committed in its tree, built `/MT` on Windows and for macOS 11. They are the first LGPL code in the binaries (libheif, libde265), statically linked under the relink terms in `docs/THIRD-PARTY-NOTICES.md`. |
-| D23 | Explorer integration is a COM DLL over a shared, safe core (`crates/preview`) that the macOS Quick Look extensions call too, through a C-ABI dylib (`crates/shell-quicklook`) and two Swift app extensions. The thumbnail provider is **stream-initialized and isolated** in Explorer's COM Surrogate, and accepts that a stream has no directory: textures beside the model reach the preview pane, not the thumbnail (measured alternatives in GOTCHAS). The preview handler gets a `prevhost.exe` of its own AppID and a window thread of its own. Both render offscreen and read back. |
+| D23 | Explorer integration is a COM DLL over a shared, safe core (`crates/preview`) that the macOS Quick Look extensions call too, through a C-ABI dylib (`crates/shell-quicklook`) and two Swift app extensions. The thumbnail provider is **stream-initialized and isolated** in Explorer's COM Surrogate, and accepts that a stream has no directory: textures beside the model reach the preview pane, not the thumbnail (measured alternatives in GOTCHAS), and a `.gltf` with its mesh in a file of its own has a preview and no thumbnail. The preview handler gets a `prevhost.exe` of its own AppID and a window thread of its own. Both render offscreen and read back. |
 | D24 | Every binary unwinds on panic. The shell DLL and dylib build with the `release-shell` profile, so `guard::guarded` answers a panic with an `HRESULT` (or a fallback) instead of aborting a surrogate Explorer shares with other vendors' handlers. The viewer's `release` profile unwinds too, so fire-decode can turn a decode's panic into an error (its FD7) and `review-import` one of a model reader's; the hook `review-log` installs in a release viewer (`install_aborting`) still aborts on every other panic. `review3d-cli` installs no hook: a panic while it works on a model fails that model (`review-batch`'s `run.rs`), and one anywhere else exits with code 101. |
 | D25 | Every Windows binary links the C and C++ runtimes statically (`-C target-feature=+crt-static` for `x86_64-pc-windows-msvc` in the committed `.cargo/config.toml`; FD20 in fire-decode's plan). The vendored C++ made the viewer import `MSVCP140.dll`, and no installer ships the redistributable, so a clean machine could not start it; the shell DLL also must not pick up whatever `msvcp140.dll` another vendor's handler loaded into the shared surrogate. Everything `cc` builds follows the flag (`/MT`), and the one prebuilt set, fire-decode's HEIF libraries, is built `/MT` for it (its `heif-sys` refuses a Windows build without `crt-static`). The gate is the import tables of every shipped `.exe` (D33) and `review_shell.dll`: no `MSVCP140`, `VCRUNTIME140*` or `api-ms-win-crt-*` entry. A `RUSTFLAGS` environment variable replaces the config's list, so it must repeat the flag. |
 | D26 | Linux (x86_64) is a third host, added beside Windows and macOS and never in place of either: Windows stays first (D13), and every change still builds and passes there. The console tool builds on Linux unchanged, since the Windows-only code on its path was already behind `cfg` for macOS. `scripts/build-linux.sh` packages it and the viewer as a tarball with no installer (unpack anywhere; both binaries are at the folder's top, and the manual's pictures, once it has any, in `docs/` beside them), reproducible to the byte. glibc and `libstdc++` are the system's, so the binary runs on distributions at least as new as the build machine's (the script prints the glibc floor); a build for older ones is made on an older one. The viewer runs on a Vulkan leaf beside `d3d11.rs` and `metal.rs` (D28). Its settings are under `~/.config/3D Review` and its logs under `~/.local/share/3D Review/logs`, where `dirs` puts them. |

@@ -152,6 +152,7 @@ pub unsafe extern "C" fn review_ql_preview_status_text(
             let key = match preview.session.status() {
                 Status::Loading => crate::keys::shell_preview::LOADING,
                 Status::Failed => crate::keys::shell_preview::FAILED,
+                Status::SeparateFile => crate::keys::shell_preview::SEPARATE_FILE,
                 Status::Ready => {
                     preview.status = None;
                     return std::ptr::null();

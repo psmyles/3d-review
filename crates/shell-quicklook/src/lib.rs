@@ -1,4 +1,4 @@
-//! Finder's thumbnails and Quick Look preview for FBX files: a C-ABI dylib over
+//! Finder's thumbnails and Quick Look preview for models: a C-ABI dylib over
 //! [`review_preview`], so what Finder shows is drawn by the viewer's own
 //! renderer, with the textures the file names. The twin of `shell-windows`,
 //! without COM.

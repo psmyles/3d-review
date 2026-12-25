@@ -39,7 +39,7 @@ in the app, which opens the same pages right next to your model.
 | **[Model statistics](docs/book/src/en/stats.md)**                    | Only real measured numbers: the artist's own point count next to what a game really has to store, and the gap between them. |
 | **[Opt](docs/book/src/en/opt/index.md)**                             | A list of [meshoptimizer](https://meshoptimizer.org/) operations you can reorder, plus remeshing, wrapping, unwrapping and baking of our own; per-part exclusions, a side-by-side or ghosted comparison, and an FBX or glb export that keeps everything you did not change. |
 | **[Aud](docs/book/src/en/aud/index.md)**                             | Every model you open is checked against the engine it is going to, Unity, Unreal or a profile of your own. Each problem is listed, shown on the model and explained, with what to do about it. |
-| **[File Explorer and Finder](docs/book/src/en/explorer.md)**         | On Windows and macOS, `.fbx` thumbnails, and a live preview you can orbit and zoom - drawn by the viewer's own renderer. |
+| **[File Explorer and Finder](docs/book/src/en/explorer.md)**         | On Windows and macOS, thumbnails of your models, and a live preview you can orbit and zoom - drawn by the viewer's own renderer. |
 | **[The command line](docs/cli.md)**                                  | `review3d-cli` optimizes, checks, measures and renders models without opening the viewer, for scripts, build pipelines and commit hooks. |
 
 This tool is for looking at the original artwork, so formats made for a game engine
@@ -229,7 +229,7 @@ between them matter.
 | `batch`              | What the command line tools share: finding the models, working on several at once, and the output, the report and the exit status. |
 | `snapshot`           | `review3d-render`, the engine `review3d-cli render` draws with: the real renderer with no window. |
 | `preview`            | What a file browser shows of a model - a thumbnail and an interactive preview - drawn by the real renderer on a windowless GPU. Safe and platform-neutral, shared by the shell extensions. |
-| `shell-windows`      | The File Explorer extension: a COM DLL providing `.fbx` thumbnails and the preview pane over `preview`. |
+| `shell-windows`      | The File Explorer extension: a COM DLL providing thumbnails and the preview pane over `preview`. |
 | `shell-quicklook`    | Finder's thumbnails and Quick Look preview over `preview`: a small library the two Swift extensions call. |
 | `shell-macos`        | The macOS shell pieces: the Finder open hook, the menu bar and the link that puts the command line tool on the PATH. Does nothing on other platforms. |
 | `labels`             | The text for the values the viewer and the command line tool both show, such as a check's name or an export's warnings. |

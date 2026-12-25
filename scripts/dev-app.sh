@@ -3,7 +3,7 @@
 # like a real macOS app, and optionally launch it on a model.
 #
 # This is the *development* bundle, not the shipping one. `scripts/build-mac.sh` produces the real
-# thing: the .icns, the `.fbx` document type that puts 3D Review in Finder's "Open With", `codesign
+# thing: the .icns, the document types that put 3D Review in Finder's "Open With", `codesign
 # --options runtime`, notarization and the .dmg. This one exists because it is far faster — no
 # icon, no signing, and it can take a debug build — and because it is the only way to exercise the
 # two shell leaves at all: a bare executable gets no menu bar, no Dock presence, no proper
@@ -17,11 +17,11 @@
 #   scripts/dev-app.sh --no-quicklook           leave the Quick Look extensions out
 #
 # The bundle carries the Quick Look extensions (scripts/build-quicklook.sh), signed ad hoc and
-# registered with Launch Services, so Finder's thumbnails and Space preview of an .fbx come from
+# registered with Launch Services, so Finder's thumbnails and Space preview of a model come from
 # this build. `qlmanage -r` makes Quick Look forget what it cached from an earlier one.
 #
 # Known gap at this stage, so it is not mistaken for a bug: a generic icon. The bundle declares
-# .fbx at `Alternate` rank, so it appears in "Open With" without taking the extension away from
+# its file types at `Alternate` rank, so it appears in "Open With" without taking one away from
 # whatever owns it; `open -a` and a drop on the Dock icon name the app explicitly.
 set -euo pipefail
 
@@ -48,10 +48,9 @@ done
 name="$(plutil -extract productName raw -o - "$repo/product.json")"
 version="$(plutil -extract version raw -o - "$repo/product.json")"
 exe="$(plutil -extract exeName raw -o - "$repo/product.json")"
-content_type="$(plutil -extract fileAssociation.macContentType raw -o - "$repo/product.json")"
-file_type_name="$(plutil -extract fileAssociation.typeName raw -o - "$repo/product.json")"
 
-# shipped_programs, build_programs and ship_presets: what product.json lists for a release.
+# shipped_programs, build_programs, ship_presets and mac_document_types: what product.json lists
+# for a release.
 . "$repo/scripts/programs.sh"
 
 if [[ $build -eq 1 ]]; then
@@ -97,15 +96,10 @@ cat > "$app/Contents/Info.plist" <<PLIST
     <key>LSMinimumSystemVersion</key>     <string>11.0</string>
     <key>NSHighResolutionCapable</key>    <true/>
     <!-- Quick Look picks among the extensions for a type by the apps that declare it, so the
-         dev bundle claims .fbx the way the release one does: Alternate, never the owner. -->
+         dev bundle claims them the way the release one does: Alternate, never the owner. -->
     <key>CFBundleDocumentTypes</key>
     <array>
-        <dict>
-            <key>CFBundleTypeName</key>       <string>$file_type_name</string>
-            <key>CFBundleTypeRole</key>       <string>Viewer</string>
-            <key>LSHandlerRank</key>          <string>Alternate</string>
-            <key>LSItemContentTypes</key>     <array><string>$content_type</string></array>
-        </dict>
+$(mac_document_types)
     </array>
 </dict>
 </plist>
@@ -146,6 +140,6 @@ done
 # `-a` is load-bearing: it means "open these files *with* this app", which goes through Launch
 # Services and arrives as `application:openURLs:` — the path D14 exists for, and the one worth
 # testing. Without it `open` treats the app and the file as two things to open independently, and
-# the .fbx goes to whatever the system default handler is (Preview, which cannot read one).
+# the model goes to whatever the system default handler is (Preview, which cannot read an .fbx).
 # `--args` would be wrong too: that delivers the path as argv, exercising the Windows path on a Mac.
 open -a "$app" "${abs[@]}"

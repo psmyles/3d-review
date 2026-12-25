@@ -1,4 +1,4 @@
-//! Explorer's thumbnails and preview pane for FBX files: a COM in-process server
+//! Explorer's thumbnails and preview pane for models: a COM in-process server
 //! over [`review_preview`], so what Explorer shows is drawn by the viewer's own
 //! renderer, with the textures the file names.
 //!

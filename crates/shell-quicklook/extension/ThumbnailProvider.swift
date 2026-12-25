@@ -1,5 +1,5 @@
 // The Quick Look thumbnail extension: Finder's icon-view, column and Get Info
-// thumbnails of an .fbx, drawn by libreview_quicklook (crates/shell-quicklook).
+// thumbnails of a model, drawn by libreview_quicklook (crates/shell-quicklook).
 //
 // All this file does is the AppKit/Quick Look half: turn the request's size
 // into pixels, ask the dylib for a straight-alpha RGBA image, and draw it into

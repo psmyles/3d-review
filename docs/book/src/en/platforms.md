@@ -14,7 +14,7 @@ them. Only a few small things differ:
   double-clicking a file, using `open`, or dropping a file on the Dock icon all
   open it.
 - **How it is installed.** Windows gets an installer that also teaches the
-  system that `.fbx` files belong to 3D Review. macOS gets a signed `.dmg`. Linux
+  system that 3D Review opens `.fbx`, `.glb` and `.gltf` files. macOS gets a signed `.dmg`. Linux
   gets a `.tar.gz`: unpack it anywhere and start `3d-review` from the folder. There
   is nothing to install, so it adds no menu entry and no file types.
 - **Updates.** On Windows 3D Review updates itself. Half a minute after it
@@ -26,7 +26,7 @@ them. Only a few small things differ:
   under `[update]` in `system.toml` in that same folder. On macOS and
   Linux, Help > Check for Updates tells you when a new version is out.
 - **File browser pictures.** File Explorer on Windows and Finder on macOS show
-  `.fbx` [thumbnails and a live preview](explorer.md). On a Mac the preview is
+  [thumbnails and a live preview](explorer.md) of models. On a Mac the preview is
   Quick Look's, and neither shows textures that sit beside the model. Linux file
   managers show no pictures of models yet.
 - **Dropping files.** On Linux, some desktops do not let a file be dropped on the

@@ -14,12 +14,11 @@
     { "package": "review-update", "name": "review3d-update", "on": "windows" }
   ],
   "presets": "presets",
-  "fileAssociation": {
-    "extension": ".fbx",
-    "progId": "3DReview.fbx",
-    "typeName": "FBX 3D Model",
-    "macContentType": "com.autodesk.mac.fbx"
-  },
+  "fileTypes": [
+    { "extension": ".fbx", "progId": "3DReview.fbx", "typeName": "FBX 3D Model", "macContentType": "com.autodesk.mac.fbx" },
+    { "extension": ".glb", "progId": "3DReview.glb", "typeName": "GLB 3D Model", "macContentType": "org.khronos.glb" },
+    { "extension": ".gltf", "progId": "3DReview.gltf", "typeName": "glTF 3D Model", "macContentType": "org.khronos.gltf" }
+  ],
   "shellExtension": {
     "dllName": "3d-review-shell.dll",
     "thumbnailClsid": "{2B5CBA72-DC44-464E-AEFD-DEBD0A3F8066}",

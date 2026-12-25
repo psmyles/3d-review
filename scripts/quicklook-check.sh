@@ -9,7 +9,7 @@
 # no Quick Look agent, nothing on screen. Whether Finder picks the extensions is a
 # separate question — see `qlmanage -t` / `qlmanage -p` after scripts/dev-app.sh.
 #
-#   scripts/quicklook-check.sh <model.fbx>... [--out <dir>] [--debug] [--no-build]
+#   scripts/quicklook-check.sh <model>... [--out <dir>] [--debug] [--no-build]
 #
 #   --out <dir>   where the PNGs go (default target/quicklook-check), one folder
 #                 per model
@@ -53,7 +53,7 @@ xcrun swiftc -O -swift-version 5 \
 
 status=0
 for model in "${models[@]}"; do
-    name="$(basename "$model" .fbx)"
+    name="$(basename "${model%.*}")"
     echo "== $model"
     "$harness" "$model" "$out/$name" || status=1
 done

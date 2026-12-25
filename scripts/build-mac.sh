@@ -80,15 +80,13 @@ die() { echo "error: $*" >&2; exit 1; }
 # reads, so the bundle cannot drift from the binary it wraps. plutil reads JSON, so
 # this needs nothing installed.
 meta() { plutil -extract "$1" raw -o - "$repo/product.json"; }
-# shipped_programs, build_programs and ship_presets: what product.json lists for a release.
+# shipped_programs, build_programs, ship_presets and mac_*_types: what product.json lists
+# for a release.
 . "$repo/scripts/programs.sh"
 name="$(meta productName)"
 version="$(meta version)"
 copyright="$(meta copyright)"
 exe="$(meta exeName)"
-file_ext="$(meta fileAssociation.extension)"; file_ext="${file_ext#.}"
-file_type_name="$(meta fileAssociation.typeName)"
-content_type="$(meta fileAssociation.macContentType)"
 bundle_id="com.psmyles.3d-review"
 # The `xcrun notarytool store-credentials` profile to use when none is named.
 #
@@ -265,18 +263,14 @@ cp "$repo"/licenses/*.txt "$app/Contents/Resources/licenses/"
 # The four-byte type/creator file. Vestigial, but its absence still confuses some tools.
 printf 'APPL????' > "$app/Contents/PkgInfo"
 
-# Finder's thumbnails and Quick Look preview of an .fbx (D23): the shared dylib in
+# Finder's thumbnails and Quick Look preview of a model (D23): the shared dylib in
 # Contents/Frameworks and the two extensions in Contents/PlugIns. Built unsigned here;
 # section 5 signs them with everything else, inside out.
 ql_args=(--no-sign)
 [[ $do_build -eq 1 ]] || ql_args+=(--no-build)
 "$repo/scripts/build-quicklook.sh" "$app" "$bundle_id" "${ql_args[@]}"
 
-# `LSHandlerRank = Alternate` rather than Owner is deliberate (D12): 3D Review
-# volunteers for .fbx and appears in "Open With", but does not take the extension away
-# from whatever already claims it. The user chooses, in Get Info → Change All.
-#
-# The document type is what makes a *double-clicked* .fbx reach the app at all — and
+# A document type is what makes a *double-clicked* model reach the app at all — and
 # it arrives as an Apple event, not as argv, which is what `review-shell-macos`'s
 # openURLs: hook exists for (D14). Declaring one without the other would leave a
 # double-click opening an empty window.
@@ -305,45 +299,17 @@ cat > "$app/Contents/Info.plist" <<PLIST
     <key>NSHighResolutionCapable</key>    <true/>
     <key>CFBundleDocumentTypes</key>
     <array>
-        <dict>
-            <key>CFBundleTypeName</key>       <string>$file_type_name</string>
-            <key>CFBundleTypeRole</key>       <string>Viewer</string>
-            <key>LSHandlerRank</key>          <string>Alternate</string>
-            <key>CFBundleTypeIconFile</key>   <string>$name</string>
-            <key>LSItemContentTypes</key>
-            <array>
-                <string>$content_type</string>
-            </array>
-        </dict>
+$(mac_document_types "$name")
     </array>
-    <!-- The type .fbx is. Quick Look extensions register by type, not by extension, so
-         this is what the two in PlugIns/ name. Imported, not exported: the identifier
-         is Autodesk's, and current macOS already declares it in CoreTypes — this is
-         the declaration for a system that does not. -->
     <key>UTImportedTypeDeclarations</key>
     <array>
-        <dict>
-            <key>UTTypeIdentifier</key>       <string>$content_type</string>
-            <key>UTTypeDescription</key>      <string>$file_type_name</string>
-            <key>UTTypeConformsTo</key>
-            <array>
-                <string>public.data</string>
-                <string>public.3d-content</string>
-            </array>
-            <key>UTTypeTagSpecification</key>
-            <dict>
-                <key>public.filename-extension</key>
-                <array>
-                    <string>$file_ext</string>
-                </array>
-            </dict>
-        </dict>
+$(mac_imported_types)
     </array>
 </dict>
 </plist>
 PLIST
 plutil -lint "$app/Contents/Info.plist" >/dev/null || die "generated Info.plist is malformed"
-echo "  $app (.$file_ext as \"$file_type_name\")"
+echo "  $app (opens $(_file_types | cut -d ' ' -f 1 | paste -sd ' ' -))"
 
 # ---------------------------------------------------------------------------------------------
 # 5. Sign

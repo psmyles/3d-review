@@ -1,4 +1,4 @@
-# Register (or -Unregister) the Explorer shell extension - the FBX thumbnail
+# Register (or -Unregister) the Explorer shell extension - the thumbnail
 # provider and preview handler in `crates/shell-windows` - for the current user,
 # from a build in this checkout. The installer registers the shipped copy the same
 # way (`packaging/3d-review.iss`, its [Registry] section); keep the two in step.
@@ -27,8 +27,10 @@ $name = $product.productName
 $thumbnail = $shell.thumbnailClsid
 $preview = $shell.previewClsid
 $appId = $shell.previewAppId
-$ext = $product.fileAssociation.extension
-$progId = $product.fileAssociation.progId
+# What the handlers are registered under: each file type's extension (whoever is the
+# default app) and our own ProgID for it (for when 3D Review is, which Explorer looks
+# under first).
+$owners = foreach ($type in $product.fileTypes) { $type.extension; $type.progId }
 
 # The shell's own interface ids the handlers register under.
 $thumbnailSlot = '{e357fccd-a995-4576-b01f-234630154e96}'  # IThumbnailProvider
@@ -55,9 +57,9 @@ function Remove-Slot([string] $key, [string] $clsid) {
 }
 
 if ($Unregister) {
-    foreach ($owner in @("$classes\$ext", "$classes\$progId")) {
-        Remove-Slot "$owner\ShellEx\$thumbnailSlot" $thumbnail
-        Remove-Slot "$owner\ShellEx\$previewSlot" $preview
+    foreach ($owner in $owners) {
+        Remove-Slot "$classes\$owner\ShellEx\$thumbnailSlot" $thumbnail
+        Remove-Slot "$classes\$owner\ShellEx\$previewSlot" $preview
     }
     Remove-Key "$classes\CLSID\$thumbnail"
     Remove-Key "$classes\CLSID\$preview"
@@ -92,11 +94,9 @@ if ($Unregister) {
     New-ItemProperty -Path "$classes\AppID\$appId" -Name 'DllSurrogate' -PropertyType ExpandString `
         -Value '%SystemRoot%\system32\prevhost.exe' -Force | Out-Null
 
-    # Under the extension (whoever is the default app) and under our own ProgID
-    # (for when 3D Review is the default app, which Explorer looks under first).
-    foreach ($owner in @("$classes\$ext", "$classes\$progId")) {
-        Set-Default "$owner\ShellEx\$thumbnailSlot" $thumbnail
-        Set-Default "$owner\ShellEx\$previewSlot" $preview
+    foreach ($owner in $owners) {
+        Set-Default "$classes\$owner\ShellEx\$thumbnailSlot" $thumbnail
+        Set-Default "$classes\$owner\ShellEx\$previewSlot" $preview
     }
     New-Item -Path $previewHandlers -Force | Out-Null
     Set-ItemProperty -Path $previewHandlers -Name $preview -Value "$name Preview Handler"

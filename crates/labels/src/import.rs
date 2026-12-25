@@ -22,6 +22,11 @@ pub fn explain_import_error(error: &ImportError) -> String {
         ImportError::LfsPointer => tr(k::ERROR_LFS_POINTER).into_owned(),
         ImportError::GltfCompressed(extension) => k::error_gltf_compressed(extension.clone()),
         ImportError::GltfExtension(extension) => k::error_gltf_extension(extension.clone()),
+        ImportError::GltfSeparateFile { file, reason } => k::ErrorGltfSeparateFile {
+            file: file.clone(),
+            reason: reason.clone(),
+        }
+        .text(),
         ImportError::Empty => tr(k::ERROR_EMPTY).into_owned(),
         // The parser's own words, without the sentence `Display` puts before them:
         // every message this goes into has already said the file did not load.

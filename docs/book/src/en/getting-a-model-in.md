@@ -21,9 +21,9 @@ There are four ways to open a file:
   pick more than one file in it.
 - Double-click the empty view.
 - Open the file from your desktop. On Windows the installer teaches the system
-  that `.fbx` files belong to 3D Review (a `.glb` you can open with it); on macOS
-  the app offers itself in Finder's Open With menu. You can also give the file path
-  on the command line, which works on Linux too.
+  that 3D Review opens `.fbx`, `.glb` and `.gltf` files; on macOS the app offers
+  itself in Finder's Open With menu. You can also give the file path on the command
+  line, which works on Linux too.
 
 ## What happens while a file loads
 

@@ -12,48 +12,51 @@ use std::path::{Path, PathBuf};
 use gltf::buffer::Source;
 use serde_json::Value;
 
-/// Every buffer's bytes, by index, or a sentence saying which one could not be
-/// read. `directory` is where a relative URI resolves; `None` (a file given as
+use crate::ImportError;
+
+/// Every buffer's bytes, by index, or which one could not be read. `directory` is where a relative URI resolves; `None` (a file given as
 /// bytes) leaves only the binary chunk and `data:` URIs readable.
 pub(super) fn load(
     document: &gltf::Document,
     blob: Option<Vec<u8>>,
     directory: Option<&Path>,
-) -> Result<Vec<Vec<u8>>, String> {
+) -> Result<Vec<Vec<u8>>, ImportError> {
     let mut blob = blob;
     let mut buffers = Vec::with_capacity(document.buffers().len());
     for buffer in document.buffers() {
         let mut bytes = match buffer.source() {
             Source::Bin => blob.take().ok_or_else(|| {
-                format!(
+                ImportError::LoadFailed(format!(
                     "buffer {} names a binary chunk the file does not have",
                     buffer.index()
-                )
+                ))
             })?,
             Source::Uri(uri) => match file_of(uri) {
-                None => data_uri(uri)
-                    .ok_or_else(|| format!("buffer {}'s data URI is not base64", buffer.index()))?,
+                None => data_uri(uri).ok_or_else(|| {
+                    ImportError::LoadFailed(format!(
+                        "buffer {}'s data URI is not base64",
+                        buffer.index()
+                    ))
+                })?,
                 Some(file) => {
-                    let directory = directory.ok_or_else(|| {
-                        format!(
-                            "buffer {} is a separate file ({uri}), and only the .gltf was given",
-                            buffer.index()
-                        )
-                    })?;
-                    let path = directory.join(file);
-                    std::fs::read(&path).map_err(|error| {
-                        format!("buffer {} ({}): {error}", buffer.index(), path.display())
-                    })?
+                    let unreadable = |reason: String| ImportError::GltfSeparateFile {
+                        file: file.display().to_string(),
+                        reason,
+                    };
+                    let directory = directory
+                        .ok_or_else(|| unreadable("only the .gltf itself was given".to_owned()))?;
+                    std::fs::read(directory.join(&file))
+                        .map_err(|error| unreadable(error.to_string()))?
                 }
             },
         };
         if bytes.len() < buffer.length() {
-            return Err(format!(
+            return Err(ImportError::LoadFailed(format!(
                 "buffer {} holds {} bytes of the {} it declares",
                 buffer.index(),
                 bytes.len(),
                 buffer.length()
-            ));
+            )));
         }
         // The GLB chunk is padded to four bytes; the buffer is what it declares.
         bytes.truncate(buffer.length());

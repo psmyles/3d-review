@@ -34,6 +34,15 @@ pub enum LoadError {
     NothingToDraw,
 }
 
+impl LoadError {
+    /// Whether the model is in more than one file, and the others can't be read: a
+    /// `.gltf` with its mesh in a `.bin` beside it, which Quick Look's sandbox and
+    /// Explorer's stream keep out of reach.
+    pub fn is_separate_file(&self) -> bool {
+        matches!(self, Self::Import(ImportError::GltfSeparateFile { .. }))
+    }
+}
+
 /// Every scene gets its own id, which is also the revision the renderer keys
 /// its mesh buffers on — unique across every mesh a process hands it, as `app`'s
 /// own revisions are.
@@ -183,6 +192,30 @@ mod tests {
             from_bytes.id, from_path.id,
             "every scene is its own mesh revision"
         );
+    }
+
+    /// A glb is one file, so bytes are enough for it. A `.gltf` may not be, and then
+    /// says why there is nothing to show.
+    #[test]
+    fn a_gltf_loads_from_bytes_when_it_is_one_file() {
+        let path = fixture("hierarchy.glb");
+        if !present(&path) {
+            return;
+        }
+        let load = |bytes: &[u8], name: &str| {
+            let name = Path::new(name);
+            PreviewScene::load(SceneSource::Bytes { bytes, name }, Some(256))
+        };
+        let from_path = PreviewScene::load(SceneSource::Path(&path), None).expect("loads");
+        let bytes = std::fs::read(&path).expect("read the fixture");
+        let from_bytes = load(&bytes, "hierarchy.glb").expect("loads from bytes");
+        assert_eq!(from_bytes.model.vertices, from_path.model.vertices);
+        assert_eq!(from_bytes.name(), "hierarchy");
+
+        let apart = br#"{ "asset": { "version": "2.0" },
+            "buffers": [{ "uri": "crate.bin", "byteLength": 36 }] }"#;
+        let error = load(apart, "crate.gltf").expect_err("only half of it is here");
+        assert!(error.is_separate_file(), "{error}");
     }
 
     #[test]

@@ -2038,7 +2038,8 @@ Look hands over. Measured with a model naming a PNG beside it: the existence che
 passes, the read fails with `EPERM`, and the log says the texture "did not decode".
 So a Finder thumbnail or preview shows a model's embedded textures (and none of its
 loose ones) unless the extensions are given a read-only temporary-exception
-entitlement — a choice D23 leaves open. Run outside the sandbox
+entitlement — a choice D23 leaves open. The same goes for the `.bin` most `.gltf`
+files keep their mesh in, and there nothing is left to draw. Run outside the sandbox
 (`scripts/quicklook-check.sh`), the same model finds its texture.
 
 ### `convertToBacking` flips y in a flipped view

@@ -12,6 +12,8 @@ labels-import-error-no-extension = 3D Review opens .fbx, .gltf and .glb files, a
 labels-import-error-lfs-pointer = It is a Git LFS pointer, not the model itself. Run git lfs pull to get the model.
 labels-import-error-gltf-compressed = Its meshes are compressed ({ $extension }), which 3D Review can't read. Export it again without mesh compression.
 labels-import-error-gltf-extension = It can only be read with the glTF extension { $extension }, which 3D Review doesn't have.
+# `$reason` is the system's own, such as "No such file or directory (os error 2)".
+labels-import-error-gltf-separate-file = Part of it is in a second file, { $file }, which couldn't be read: { $reason }. The two belong in the same place.
 labels-import-error-empty = There is nothing in it: no mesh, no bones and no objects.
 
 ## What a file loaded without

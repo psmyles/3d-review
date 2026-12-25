@@ -58,6 +58,9 @@ pub enum ImportError {
     /// The file says it cannot be read without this glTF extension.
     #[error("the file requires the glTF extension {0}")]
     GltfExtension(String),
+    /// The glTF keeps part of itself in this file, which could not be read.
+    #[error("part of the model is in {file}, which could not be read: {reason}")]
+    GltfSeparateFile { file: String, reason: String },
     /// The file was read and has nothing in it: no mesh, no bone, no node at all.
     #[error("there is nothing in the file")]
     Empty,

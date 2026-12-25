@@ -32,6 +32,8 @@ enum Status {
     Loading,
     Ready(PreviewScene),
     Failed,
+    /// Part of the model is in a second file, which is not there.
+    SeparateFile,
 }
 
 /// A loaded frame, already laid over [`BACKGROUND`]: `BGRA` rows, top
@@ -112,6 +114,7 @@ impl Pane {
         };
         self.status = match result {
             Ok(scene) => Status::Ready(scene),
+            Err(error) if error.is_separate_file() => Status::SeparateFile,
             Err(_) => Status::Failed,
         };
         true
@@ -119,15 +122,13 @@ impl Pane {
 
     /// The status line, while there is no picture to show.
     pub(super) fn status_text(&self) -> Option<String> {
-        match self.status {
-            Status::Loading => {
-                Some(review_localization::tr(crate::keys::shell_preview::LOADING).into_owned())
-            }
-            Status::Failed => {
-                Some(review_localization::tr(crate::keys::shell_preview::FAILED).into_owned())
-            }
-            Status::Ready(_) => None,
-        }
+        let key = match self.status {
+            Status::Loading => crate::keys::shell_preview::LOADING,
+            Status::Failed => crate::keys::shell_preview::FAILED,
+            Status::SeparateFile => crate::keys::shell_preview::SEPARATE_FILE,
+            Status::Ready(_) => return None,
+        };
+        Some(review_localization::tr(key).into_owned())
     }
 
     pub(super) fn frame(&self) -> Option<&Frame> {

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build the Quick Look extensions and put them in an app bundle — Finder's
-# thumbnails and Quick Look preview of an .fbx (docs/ARCHITECTURE.md, D23).
+# thumbnails and Quick Look preview of a model (docs/ARCHITECTURE.md, D23).
 #
 # Called by scripts/build-mac.sh (the release bundle) and scripts/dev-app.sh (the
 # development one); not usually run by hand. It needs only the Command Line Tools:
@@ -59,7 +59,8 @@ meta() { plutil -extract "$1" raw -o - "$repo/product.json"; }
 name="$(meta productName)"
 version="$(meta version)"
 copyright="$(meta copyright)"
-content_type="$(meta fileAssociation.macContentType)"
+# mac_content_types: the types product.json lists.
+. "$repo/scripts/programs.sh"
 # The extensions' deployment target is the app's (LSMinimumSystemVersion).
 min_macos=11.0
 
@@ -139,7 +140,7 @@ extension() {
         <dict>
             <key>QLSupportedContentTypes</key>
             <array>
-                <string>$content_type</string>
+$(mac_content_types)
             </array>
 $attributes
         </dict>

@@ -4,10 +4,10 @@ version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-description = "Explorer's thumbnails and preview pane for FBX files, drawn by the viewer's own renderer"
+description = "Explorer's thumbnails and preview pane for models, drawn by the viewer's own renderer"
 publish = false
 
-# A COM in-process server: the one DLL Explorer loads for an `.fbx` thumbnail
+# A COM in-process server: the one DLL Explorer loads for a model's thumbnail
 # (into its COM Surrogate) and for the preview pane (into our own `prevhost.exe`).
 # Installed as `3d-review-shell.dll` (`product.json`'s `shellExtension`).
 #
