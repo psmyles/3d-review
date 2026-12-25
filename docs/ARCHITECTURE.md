@@ -795,8 +795,8 @@ overlay is drawn stays in its panel's settings, so no value is kept twice.
 **View rules.** `state/view_rules.rs` is the one table of which view settings
 the view on screen overrides: an overdraw count replaces the frame, Wireframe
 Only draws no surface, the flat views (Buffers, Skin Weights, the density maps)
-skip lighting, tone mapping and occlusion, Unlit skips lighting, and the skybox
-(drawn only with IBL on, `EnvironmentSettings::draws_skybox`) covers the
+skip lighting, tone mapping and occlusion, Unlit skips lighting and occlusion, and
+the skybox (drawn only with IBL on, `EnvironmentSettings::draws_skybox`) covers the
 background colour. `UiState::overridden(ViewControl)` answers it; the
 toolbar and status bar draw an overridden tile dimmed and unlit through
 `widgets::view_toggle` / `option_toggle` (left click withheld, right-click still
@@ -1190,7 +1190,9 @@ windowless GPU: the safe, host-agnostic core of the shell extensions.
   keys for.
 - `shared.rs` — the process's one `Host` behind a lock, brought up on first use
   and dropped by a reaper thread after 30 s idle with no viewport open; a panic
-  inside a draw drops the host rather than trusting a device left mid-pass.
+  inside a draw drops the host rather than trusting a device left mid-pass. So does
+  a draw that finds the device lost (`Host::is_lost`), with a preview open or not:
+  the next request brings up another, and the preview opens its viewport again there.
 - `session.rs` — `Session`, one interactive preview: the load on a worker (its
   callback called exactly once), the viewport opened and framed on first draw,
   pointer input, the settle ticks while a glide or AO is still changing the
@@ -1228,7 +1230,7 @@ Its identity — the DLL name, both CLSIDs, the preview's AppID — is
   GOTCHAS).
 - `host.rs` — the process's one `Host`, behind a lock, dropped by a reaper thread
   after 30 s idle with no pane open, so a surrogate Explorer keeps alive holds no
-  GPU memory.
+  GPU memory, and at once when its device is lost.
 - `guard.rs` — every entry point's panic-to-`HRESULT` boundary.
 
 Logs go to the viewer's own day file (`review_log::standard_dir`), under a session

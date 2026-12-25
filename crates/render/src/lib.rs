@@ -522,6 +522,11 @@ impl Renderer {
     ///
     /// The composite paints the viewport background itself, wherever the scene left
     /// no coverage, so the frame's clear is only what a skipped composite would show.
+    ///
+    /// An error is not always an empty view, here or in the other `render_*`: a mesh or
+    /// an overlay the device has no room for is left out, the rest is drawn, and the
+    /// first of them is handed back. That is once: the frames after it draw without
+    /// it, and it is made again when what it is made from changes.
     pub fn render_scene(&mut self, frame: &mut Frame<'_>, scene: &SceneFrame<'_>) -> GpuResult<()> {
         frame.set_clear(scene.look.background.gradient_srgb().0);
         let camera = self.camera;
@@ -533,13 +538,14 @@ impl Renderer {
         let Some(scene_gpu) = self.scene.as_mut() else {
             return Ok(());
         };
-        scene_gpu.render(
+        let drawn = scene_gpu.render(
             frame,
             scene,
             &self.material_states,
             material_revision,
             camera,
-        )
+        );
+        drawn.and(scene_gpu.take_refusal())
     }
 
     /// Whether the ambient occlusion is still averaging frames and would visibly
@@ -553,7 +559,8 @@ impl Renderer {
     /// that advanced it, or a single-event redraw would report the state from before
     /// its own reset and the average would stall at one sample.
     ///
-    /// False whenever AO is off, the view is one of the flat data-inspection ones or an
+    /// False whenever AO is off, no shaded surface is drawn (Unlit or Wireframe shading,
+    /// every part hidden), the view is one of the flat data-inspection ones or an
     /// overdraw view, the frame drew no 3D view at all (the UV and Tex viewports), or
     /// the result has already converged — whatever an earlier frame was doing, since
     /// every render entry point idles the averages before deciding which of them run.
@@ -601,13 +608,14 @@ impl Renderer {
         let Some(scene_gpu) = self.scene.as_mut() else {
             return Ok(());
         };
-        scene_gpu.render_opt(
+        let drawn = scene_gpu.render_opt(
             frame,
             scene,
             uv_camera,
             &self.material_states,
             material_revision,
-        )
+        );
+        drawn.and(scene_gpu.take_refusal())
     }
 
     /// Frame the Opt UV view's layout half on the UV box `min..max`.
@@ -646,7 +654,8 @@ impl Renderer {
         let Some(scene_gpu) = self.scene.as_mut() else {
             return Ok(());
         };
-        scene_gpu.render_uv(frame, uv, uv_camera)
+        let drawn = scene_gpu.render_uv(frame, uv, uv_camera);
+        drawn.and(scene_gpu.take_refusal())
     }
 
     /// Render the Aud workspace's split: the 3D scene on the left of `viewport`, the
@@ -669,7 +678,7 @@ impl Renderer {
         let Some(scene_gpu) = self.scene.as_mut() else {
             return Ok(());
         };
-        scene_gpu.render_aud_split(
+        let drawn = scene_gpu.render_aud_split(
             frame,
             scene,
             uv,
@@ -678,7 +687,8 @@ impl Renderer {
             viewport,
             &self.material_states,
             material_revision,
-        )
+        );
+        drawn.and(scene_gpu.take_refusal())
     }
 
     /// Frame the Aud split's UV half on the UV box `min..max`.

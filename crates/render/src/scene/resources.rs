@@ -24,7 +24,7 @@ use crate::{MaterialMode, UvShadingMode};
 
 use super::deform_gpu::DeformGpu;
 use super::gpu::SceneGpu;
-use super::line_views::{optional_line_buffer, optional_vertex_buffer};
+use super::line_views::{optional_line_buffer, optional_vertex_buffer, rebuild};
 use super::slot::{MeshBuffers, NO_MODEL, UvViewParams};
 
 /// How opaque the UV island fill is over a texture: enough to read the islands
@@ -76,7 +76,7 @@ impl SceneGpu {
         selected: &[u32],
         hidden: &[u32],
         dimmed: bool,
-    ) -> GpuResult<()> {
+    ) {
         let views = &mut self.active.views;
         let wireframe_current = views
             .uv_wireframe_baked
@@ -92,7 +92,7 @@ impl SceneGpu {
             (_, None) => false,
         };
         if wireframe_current && fill_current {
-            return Ok(());
+            return;
         }
 
         let scope = UvNodeScope::new(model, selected, hidden);
@@ -103,8 +103,10 @@ impl SceneGpu {
             hidden: hidden.to_vec(),
         };
         if !wireframe_current {
-            views.uv_wireframe_buf =
-                optional_line_buffer(&uv_wireframe_lines(model, channel, &scope))?;
+            let edges = uv_wireframe_lines(model, channel, &scope);
+            rebuild(&mut views.uv_wireframe_buf, &mut self.refused, || {
+                optional_line_buffer(&edges, c"UV edges")
+            });
             views.uv_wireframe_baked = Some(params());
         }
         if !fill_current {
@@ -118,14 +120,14 @@ impl SceneGpu {
                 UvShadingMode::Shaded => uv_fill_triangles(model, channel, false, opacity, &scope),
                 UvShadingMode::Islands => uv_fill_triangles(model, channel, true, opacity, &scope),
             };
-            views.uv_fill_buf = optional_vertex_buffer(&fill)?;
+            rebuild(&mut views.uv_fill_buf, &mut self.refused, || {
+                optional_vertex_buffer(&fill, c"UV islands")
+            });
             views.uv_fill_baked = match shading_mode {
                 UvShadingMode::Wire => None,
                 mode => Some((params(), mode, dimmed)),
             };
         }
-
-        Ok(())
     }
 
     /// Reconcile the Unique-mode per-triangle mesh-part key: baked by `model_revision`

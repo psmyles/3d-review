@@ -575,6 +575,21 @@ remembered for as long as the decoded image is, so nothing retries it, and
 `Renderer::take_refused_textures` names the file once for the viewer's notice. The
 UV and Tex viewports treat the picture they were asked to show the same way.
 
+### What the device refuses is on record as built
+
+The mesh and every view derived from it are built when their bake key moves. A key
+recorded only after a successful upload never moves for a refused one: the whole
+buffer was built again for every frame, and every frame failed. So the key is
+recorded either way (`line_views::rebuild`, and `sync_mesh`), the frame is drawn
+without the buffer, and the first refusal is what `Renderer::render_*` hands back at
+the end of it, once. Switching the view off and on, or changing what it is made
+from, asks again. Two views cannot simply be left out: a heat map draws no surface,
+since the mesh's own vertex colors would be read as its values, and a refused list of
+visible parts draws the whole mesh rather than nothing. The old buffer always goes
+before the new one is made, as the render targets do, since a full device has room
+for one and not for two. The render targets themselves are the exception: with none
+there is nothing to draw into, so they fail the frame and are asked for again.
+
 ---
 
 ## Import and the FBX libraries

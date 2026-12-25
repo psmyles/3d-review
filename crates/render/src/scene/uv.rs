@@ -18,7 +18,7 @@ use super::gpu_types::{SceneUniforms, SceneVertex};
 use super::slot::SlotId;
 
 use super::gpu::SceneGpu;
-use super::line_views::optional_vertex_buffer;
+use super::line_views::{optional_vertex_buffer, rebuild};
 use super::targets::{BackbufferRect, TargetSet, TargetSetId};
 use super::uniforms::{OVERLAY_LINE_WIDTH, line_uniforms, post_uniforms, uv_scene_uniforms};
 use crate::geometry::uv_highlight_triangles;
@@ -46,7 +46,7 @@ impl SceneGpu {
         self.release_scene_views(uv.model_revision);
         let size = frame.size();
         self.sync_targets(frame, size, uv.anti_aliasing.effective_sample_count())?;
-        self.sync_uv_frame(uv, size)?;
+        self.sync_uv_frame(uv, size);
         self.record_uv_view(
             frame,
             uv,
@@ -60,7 +60,7 @@ impl SceneGpu {
     /// Bring the UV view's derived buffers — the picked texture, the layout's
     /// edges and fill, the checkerboard, the Aud highlight — in line with `uv`,
     /// for a view `size` pixels large. Assumes the target set is already synced.
-    pub(super) fn sync_uv_frame(&mut self, uv: &UvFrame<'_>, size: (u32, u32)) -> GpuResult<()> {
+    pub(super) fn sync_uv_frame(&mut self, uv: &UvFrame<'_>, size: (u32, u32)) {
         self.sync_uv_texture(uv.texture);
         self.sync_uv_view(
             uv.model,
@@ -70,33 +70,31 @@ impl SceneGpu {
             uv.selected_nodes,
             uv.hidden_meshes,
             self.uv_picture().is_some(),
-        )?;
+        );
         let checker_cell = match uv.background {
             TexBackground::Checker { cell_px } => Some(cell_px.max(1.0)),
             _ => None,
         };
-        self.sync_uv_checker(checker_cell, size)?;
-        self.sync_uv_audit(uv)
+        let checker = self.sync_uv_checker(checker_cell, size);
+        self.go_without(checker);
+        self.sync_uv_audit(uv);
     }
 
     /// Build (or free) the Aud workspace's UV-space highlight.
-    fn sync_uv_audit(&mut self, uv: &UvFrame<'_>) -> GpuResult<()> {
+    fn sync_uv_audit(&mut self, uv: &UvFrame<'_>) {
         let key = uv.audit.map(|audit| (audit.revision, uv.channel));
         let views = &mut self.active.views;
         if views.uv_audit_baked == key {
-            return Ok(());
+            return;
         }
-        views.uv_audit_buf = match uv.audit {
-            Some(audit) => optional_vertex_buffer(&uv_highlight_triangles(
-                uv.model,
-                uv.channel,
-                audit.fills,
-                audit.colors,
-            ))?,
-            None => None,
-        };
+        let triangles = uv
+            .audit
+            .map(|audit| uv_highlight_triangles(uv.model, uv.channel, audit.fills, audit.colors))
+            .unwrap_or_default();
+        rebuild(&mut views.uv_audit_buf, &mut self.refused, || {
+            optional_vertex_buffer(&triangles, c"highlighted UVs")
+        });
         views.uv_audit_baked = key;
-        Ok(())
     }
 
     /// Draw the UV view into `targets` and composite it into `dest`: the
@@ -133,7 +131,11 @@ impl SceneGpu {
 
         // The checkerboard, across the whole view and fixed to the screen as the Tex
         // viewport's is: its quad is in clip space, so it is drawn with no camera.
-        if let Some(checker) = &self.uv_checker {
+        if let Some(checker) = self
+            .uv_checker
+            .as_ref()
+            .and_then(|checker| checker.drawn.as_ref())
+        {
             let mut screen = uniforms;
             screen.view_projection = glam::Mat4::IDENTITY.to_cols_array_2d();
             self.draw_flat(frame, &checker.quad, &checker.material, &screen);
@@ -304,26 +306,34 @@ impl SceneGpu {
             return Ok(());
         };
         let key = (size, cell_px.to_bits());
-        if let Some(checker) = self.uv_checker.as_mut() {
-            if checker.key != key {
-                checker.quad = VertexBuffer::new(&screen_quad(size, cell_px), c"uv checker quad")?;
-                checker.key = key;
-            }
+        if self
+            .uv_checker
+            .as_ref()
+            .is_some_and(|checker| checker.key == key)
+        {
             return Ok(());
         }
-        let texture = Texture::rgba8_mipped_or_white(
-            CHECKER_TILE,
-            CHECKER_TILE,
-            &checker_tile(),
-            // Built here: 32 texels a side, once per view.
-            &[],
-            true,
-            c"uv checker",
-        )?;
+        // On record before anything here can fail, as the mesh is.
+        let last = self.uv_checker.replace(UvCheckerGpu { key, drawn: None });
+        let material = match last.and_then(|checker| checker.drawn) {
+            Some(drawn) => drawn.material,
+            None => {
+                let texture = Texture::rgba8_mipped_or_white(
+                    CHECKER_TILE,
+                    CHECKER_TILE,
+                    &checker_tile(),
+                    // Built here: 32 texels a side, once per view.
+                    &[],
+                    true,
+                    c"uv checker",
+                )?;
+                self.materials.image_entry(Arc::new(texture), false)
+            }
+        };
+        let quad = VertexBuffer::new(&screen_quad(size, cell_px), c"uv checker quad")?;
         self.uv_checker = Some(UvCheckerGpu {
             key,
-            material: self.materials.image_entry(Arc::new(texture), false),
-            quad: VertexBuffer::new(&screen_quad(size, cell_px), c"uv checker quad")?,
+            drawn: Some(FlatQuad { material, quad }),
         });
         Ok(())
     }
@@ -373,8 +383,8 @@ impl UvTextureGpu {
 /// (`key`) changes.
 pub(crate) struct UvCheckerGpu {
     key: ((u32, u32), u32),
-    material: MaterialEntry,
-    quad: VertexBuffer,
+    /// `None` when the device refused it.
+    drawn: Option<FlatQuad>,
 }
 
 /// Two-by-two cells of the checkerboard's greys, `CHECKER_TILE` texels square.
