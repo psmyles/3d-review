@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 
 use glam::{Mat4, Vec2, Vec3, Vec4};
 use review_model::extras::{Synthetic, TextureKind};
-use review_model::{ModelData, NodeKind, SourceExtras};
+use review_model::{Axis, ModelData, NodeKind, SourceExtras};
 use review_optimize::{
     ExportFileType, ExportOptions, FbxFormat, GlbTangents, HierarchyMode, LodLevel, LodPackaging,
     LodParams, OpKind, OptStack, SimplifyAlgorithm, SimplifySettings, UnwrapParams, export_fbx,
@@ -25,7 +25,7 @@ use review_optimize::{
 mod common;
 
 use common::ascii_fbx::{import, layer, links, model, quad, scaling, scene, uv_layer};
-use common::{load_full, reimport, reload_full, run_with_extras, temp_dir};
+use common::{load_full, reimport, reload_full, run, run_with_extras, temp_dir};
 
 const S: f64 = std::f64::consts::FRAC_1_SQRT_2;
 
@@ -971,6 +971,40 @@ fn embedded_content_round_trips_on_its_video() {
             .all(|texture| texture.content.is_empty()),
         "the texture's content is its video's"
     );
+}
+
+/// Import turns nothing, so a file that has Z up goes out with Z up, and the
+/// file says so whether the source's properties were there to be read or not.
+#[test]
+fn a_file_with_z_up_stays_one() {
+    let objects = quad(1000, "", &[]) + &model(2000, "Panel", "");
+    let text = scene(100.0, &objects, &links(&[(1000, 2000), (2000, 0)]));
+    let z_up = text
+        .replace(
+            r#""UpAxis", "int", "Integer", "",1"#,
+            r#""UpAxis", "int", "Integer", "",2"#,
+        )
+        .replace(
+            r#""FrontAxis", "int", "Integer", "",2"#,
+            r#""FrontAxis", "int", "Integer", "",1"#,
+        )
+        .replace(
+            r#""FrontAxisSign", "int", "Integer", "",1"#,
+            r#""FrontAxisSign", "int", "Integer", "",-1"#,
+        );
+    let dir = temp_dir("fidelity_axes");
+    let Some((source, extras)) = import(&dir, "z_up", &z_up) else {
+        return;
+    };
+    let axes = source.stats.source_axes;
+    assert_eq!(axes.map(|axes| axes.up), Some(Axis::PositiveZ));
+    let path = dir.join("z_up_out.fbx");
+    let lods = run(&source, &reorder_only()).lods;
+    for extras in [Some(&extras), None] {
+        export_fbx(&lods, &source, extras, &path, &ExportOptions::default())
+            .expect("export succeeds");
+        assert_eq!(reimport(&path).stats.source_axes, axes);
+    }
 }
 
 /// A joint named `name` with its skeleton attribute (`id + 100`) and

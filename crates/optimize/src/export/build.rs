@@ -25,6 +25,8 @@ pub(crate) fn build_scene(
     report: &mut ExportReport,
 ) -> Result<SceneData, OptError> {
     let mut scene = SceneData::new(UnitScale::from_source(source.stats.source_unit_meters));
+    // Import turns nothing, so the coordinates are still in the source's axes.
+    scene.settings.axes = axis_codes(source.stats.source_axes);
 
     if let Some(extras) = extras {
         build_settings(&mut scene, extras);
