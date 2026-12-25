@@ -31,7 +31,7 @@ simplifier. It never changes the shape.
 listed by number and name and replaced, or **new set**, added after its last.
 In a glTF file, set 0 is `TEXCOORD_0`.
 
-**Use existing UVs from** - which of the model's own UV sets to learn from, if
+**Existing UVs** - which of the model's own UV sets to learn from, if
 they are worth learning from. Their seams can guide the new ones or cut outright
 (**Existing seams**), and tiled islands can be turned to lie the way they did.
 Choose **None** for a model whose UVs are missing or no use.
@@ -120,13 +120,13 @@ each along its longest side, to fit them tighter.
 **Texel density** (Tile) - UV units per metre: at 1.0, a texture tiles once per
 metre of surface.
 
-**Match existing orientation** (Tile) - turn each island, or mirror it, to lie
+**Match orientation** (Tile) - turn each island, or mirror it, to lie
 as the existing UVs did, centred where they were. An island the existing UVs
 cover in several pieces (CAD faces joined into one region, each with UVs of its
 own) is turned to lie as its largest piece did. Off, the islands are packed
 apart at the density.
 
-**Keep existing where better** (Tile) - per island, keep the existing UVs
+**Keep where better** (Tile) - per island, keep the existing UVs
 instead, scaled to the density, wherever they stretch less than the fresh
 unwrap. A long thin strip often unwraps better from its original parameters.
 Only an island the existing UVs cover in one piece is kept, so keeping them
@@ -134,7 +134,7 @@ never adds a seam.
 
 ## Recipes
 
-**An organic model with no usable UVs** (a sculpt, a scan): Use existing UVs from None,
+**An organic model with no usable UVs** (a sculpt, a scan): Existing UVs None,
 Max stretch 1.20, Minimum stretch, Pack into 0-1. Raise Max stretch towards
 1.3 for fewer islands, lower it towards 1.10 for less stretch.
 
@@ -146,8 +146,8 @@ each panel its own island.
 resolution and **Padding** at 4 texels or more.
 
 **CAD parts for a tiling texture**: Layout Tile at texel density, Cut along
-attribute `_CAD_REGION`, Use existing UVs from 0 with Existing seams Prefer,
-Match existing orientation and Keep existing where better on, Texel density
+attribute `_CAD_REGION`, Existing UVs 0 with Existing seams Prefer,
+Match orientation and Keep where better on, Texel density
 1.0. Each CAD region becomes an island, cut again only where it won't lie flat,
 laid out at one texel density and turned as the CAD UVs ran. A fillet along a
 straight edge is in one region with the faces either side of it, so the

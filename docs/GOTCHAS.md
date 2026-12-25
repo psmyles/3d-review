@@ -1203,7 +1203,7 @@ region is decided upstream.
 ### A tiled chart turns to its reference only where the reference is one piece
 
 `layout::tiled` fits each chart to its reference UVs by Procrustes and, with
-**Keep existing where better**, swaps in the reference where it stretches less.
+**Keep where better**, swaps in the reference where it stretches less.
 Both assumed the reference covers the chart in one piece, which is true when the
 reference's seams cut (every shipped recipe) and false for a chart cut along an
 attribute coarser than them — a `_CAD_REGION` of several CAD faces, each with

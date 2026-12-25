@@ -30,6 +30,8 @@ pub struct Harness {
     pub icons: Vec<(String, egui::Rect)>,
     /// Every text the last pass painted, with where it went.
     pub texts: Vec<(String, egui::Rect)>,
+    /// Every text the last pass had to cut short to fit its place.
+    pub cut_off: Vec<String>,
     /// Every plainly filled rect the last pass painted, with its colour.
     pub fills: Vec<(egui::Color32, egui::Rect)>,
     /// Everything the last pass painted, in paint order.
@@ -71,6 +73,7 @@ impl Harness {
             time: 0.0,
             icons: Vec::new(),
             texts: Vec::new(),
+            cut_off: Vec::new(),
             fills: Vec::new(),
             shapes: Vec::new(),
             outputs: Vec::new(),
@@ -116,6 +119,7 @@ impl Harness {
             .collect();
         self.icons.clear();
         self.texts.clear();
+        self.cut_off.clear();
         self.fills.clear();
         for clipped in &output.shapes {
             self.collect(&clipped.shape, &names);
@@ -140,6 +144,9 @@ impl Harness {
             egui::Shape::Text(text) => {
                 let rect = text.galley.rect.translate(text.pos.to_vec2());
                 self.texts.push((text.galley.text().to_owned(), rect));
+                if text.galley.elided {
+                    self.cut_off.push(text.galley.text().to_owned());
+                }
             }
             _ => {}
         }
