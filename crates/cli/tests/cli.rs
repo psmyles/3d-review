@@ -14,6 +14,7 @@ use asset_rules::results::{
     FileResult, Results, Severity as FindingSeverity, Status as FileStatus,
 };
 use asset_rules::rules::{FileMatch, Mode, NoProperties, RulesRepo};
+use review_audit::RuleId;
 use serde_json::{Map, Value, json};
 
 const BINARY: &str = env!("CARGO_BIN_EXE_review3d-cli");
@@ -1127,7 +1128,9 @@ fn the_rules_commands_check_and_explain() {
     assert_eq!(status(&output), 0);
     let catalog = Catalog::from_json(&stdout(&output)).expect("its JSON");
     assert_eq!(catalog.tool, "review3d-cli");
-    assert_eq!(catalog.rules.len(), 48);
+    let listed: Vec<&str> = catalog.rules.iter().map(|rule| rule.id.as_str()).collect();
+    let checked: Vec<&str> = RuleId::ALL.iter().map(|rule| rule.as_str()).collect();
+    assert_eq!(listed, checked);
     assert_eq!(
         catalog.categories[0].default_sets,
         ["unity", "unreal", "generic"]
