@@ -48,6 +48,7 @@ pub mod probe;
 
 mod ao;
 mod hull;
+mod outward;
 mod parallel;
 mod shading;
 mod transfer;

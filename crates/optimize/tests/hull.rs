@@ -9,6 +9,7 @@ use review_model::ModelData;
 use review_optimize::{HullParams, OpKind, OptStack};
 
 mod common;
+mod shapes;
 
 /// The monkey, its one mesh node renamed `name`, or `None` when this checkout
 /// cannot run the test.
@@ -52,6 +53,29 @@ fn a_selected_object_becomes_a_hull_within_its_vertex_limit() {
     let bounds = |model: &ModelData| model.bounds.expect("bounds");
     let (part, shell) = (bounds(&model), bounds(level));
     assert!((part.size() - shell.size()).abs().max_element() < 0.02 * part.size().max_element());
+}
+
+/// The hull of a pipe is all outside, whichever way the pipe faces. Its faces
+/// stand well inside the thin round wall they replace, nearer to the other side.
+#[test]
+fn a_hull_reads_the_side_it_stands_on() {
+    let pipe = shapes::pipe(0.01);
+    let turned = common::inside_out(&pipe, 0..pipe.indices.len() / 3);
+    for (label, source) in [("the pipe", &pipe), ("the pipe inside out", &turned)] {
+        let stack = hull(HullParams {
+            objects: vec!["*".to_owned()],
+            ..HullParams::default()
+        });
+        let result = common::run(source, &stack);
+        assert!(result.warnings.is_empty(), "{label}: {:?}", result.warnings);
+        let materials = &result.lods[0].model.triangles.material;
+        let inner = materials.iter().filter(|&&material| material != 0).count();
+        let faces = materials.len();
+        assert_eq!(
+            inner, 0,
+            "{label}: {inner} of {faces} faces have the inner side's material"
+        );
+    }
 }
 
 #[test]

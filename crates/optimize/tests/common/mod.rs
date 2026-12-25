@@ -20,6 +20,8 @@
 
 pub mod extras;
 
+use std::collections::BTreeSet;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use glam::{Mat4, Vec2, Vec3, Vec4};
@@ -278,6 +280,22 @@ fn push_box(model: &mut ModelData, node: u32, min: Vec3, max: Vec3) {
             model.triangles.material.push(u32::MAX);
         }
     }
+}
+
+/// `model` with the given triangles turned inside out: the way they are wound, and
+/// the normals at their corners.
+pub fn inside_out(model: &ModelData, triangles: Range<usize>) -> ModelData {
+    let mut model = model.clone();
+    let corners = &mut model.indices.as_chunks_mut::<3>().0[triangles];
+    let turned: BTreeSet<u32> = corners.iter().flatten().copied().collect();
+    for corners in corners {
+        corners.swap(1, 2);
+    }
+    for corner in turned {
+        let normal = &mut model.vertices[corner as usize].normal;
+        *normal = -*normal;
+    }
+    model
 }
 
 /// Run a stack over a model.
