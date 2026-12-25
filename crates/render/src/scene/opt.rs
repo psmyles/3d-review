@@ -19,10 +19,11 @@
 
 use crate::geometry::wireframe_edge_indices;
 use crate::material::MaterialState;
-use crate::rhi::{Frame, GpuResult, StorageBuffer};
+use crate::rhi::{Frame, GpuResult};
 use crate::{GhostStyle, OptSceneFrame, OptView, ProcessedModelRef, SceneFrame, UvCamera, UvFrame};
 
 use super::gpu::SceneGpu;
+use super::line_views::{optional_pulled_indices, rebuild};
 use super::slot::SlotId;
 use super::targets::{BackbufferRect, TargetSetId};
 
@@ -136,7 +137,7 @@ impl SceneGpu {
         self.sync_frame(frame, &scene, material_states, material_revision, target)?;
         self.sync_ao_history(TargetSetId::Primary, camera, &scene);
         self.sync_split_targets(target)?;
-        self.sync_uv_frame(uv, target)?;
+        self.sync_uv_frame(uv, target);
 
         let left = self.record_view(
             frame,
@@ -306,9 +307,9 @@ impl SceneGpu {
         // scene pass draws it normally. The ghost is drawn from the idle slot, which is
         // only safe because a slot owns its own buffers outright.
         self.activate(ghost_slot);
-        self.sync_ghost(ghost_frame)?;
+        self.sync_ghost(ghost_frame);
         if ghost == GhostStyle::Wireframe {
-            self.sync_ghost_wireframe(ghost_frame)?;
+            self.sync_ghost_wireframe(ghost_frame);
         } else {
             self.release_ghost_wireframes();
         }
@@ -343,20 +344,21 @@ impl SceneGpu {
     /// wireframe ghost already honoured it while the x-ray drew the whole ghost.
     /// Carried across the release like the ghost wireframe, so a steady frame
     /// rebuilds neither.
-    fn sync_ghost(&mut self, scene: &SceneFrame<'_>) -> GpuResult<()> {
+    fn sync_ghost(&mut self, scene: &SceneFrame<'_>) {
         self.sync_unique_parts(
             scene.model,
             scene.model_revision,
             scene.look.debug.material_mode,
         );
         // The ghost is drawn in its bind pose: no pose is ever handed over for it.
-        self.sync_mesh(
+        let mesh = self.sync_mesh(
             scene.model,
             scene.model_revision,
             scene.look.debug.uv_channel,
             scene.look.debug.material_mode,
             false,
-        )?;
+        );
+        self.go_without(mesh);
         let slot = &mut self.active;
         let ghost_wireframe = (
             slot.ghost_wireframe_edges.take(),
@@ -381,13 +383,13 @@ impl SceneGpu {
             scene.model_revision,
             scene.hidden_meshes,
             scene.look.debug.material_mode,
-        )
+        );
     }
 
     /// Build the active slot's ghost wireframe, which exists regardless of the user's
     /// wireframe toggle — in the wireframe ghost style it *is* the ghost, not an
     /// overlay on it.
-    fn sync_ghost_wireframe(&mut self, scene: &SceneFrame<'_>) -> GpuResult<()> {
+    fn sync_ghost_wireframe(&mut self, scene: &SceneFrame<'_>) {
         // Drift check against the borrowed inputs — no per-frame key allocation.
         // The colour is no longer part of the key: it rides in the `selection_color`
         // uniform at draw time, so a tint change rebuilds nothing.
@@ -398,17 +400,16 @@ impl SceneGpu {
             None => false,
         };
         if unchanged {
-            return Ok(());
+            return;
         }
         let edges = wireframe_edge_indices(scene.model, scene.hidden_meshes);
-        self.active.ghost_wireframe_edges = if edges.is_empty() {
-            None
-        } else {
-            Some(StorageBuffer::immutable(&edges, c"ghost wireframe edges")?)
-        };
+        rebuild(
+            &mut self.active.ghost_wireframe_edges,
+            &mut self.refused,
+            || optional_pulled_indices(&edges, c"ghost wireframe"),
+        );
         self.active.ghost_wireframe_baked =
             Some((scene.model_revision, scene.hidden_meshes.to_vec()));
-        Ok(())
     }
 }
 

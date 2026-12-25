@@ -5,6 +5,11 @@
 //! `to_vec()`s its bake key on the rebuild path, so a steady-state frame
 //! allocates nothing. The model wireframe is the one documented exception: it is
 //! an *edge list* over the mesh's own vertices, kept across toggles.
+//!
+//! None of them can fail a frame. What the device has no room for is drawn without
+//! ([`rebuild`]).
+
+use std::ffi::CStr;
 
 use review_model::{Bounds, ModelData};
 
@@ -14,7 +19,8 @@ use crate::geometry::{
     skeleton_lines, skin_weight_vertices, trajectory_geometry, trajectory_node_colors,
     uv_seam_lines, vertex_color_view_vertices, vertex_normal_lines, wireframe_edge_indices,
 };
-use crate::rhi::{GpuResult, StorageBuffer, VertexBuffer};
+use crate::rhi::{GpuError, GpuResult, IndexBuffer, StorageBuffer, VertexBuffer};
+use crate::scene::SceneVertex;
 use crate::selection::{Selection, selection_bounds};
 use crate::{ActiveMaterial, BoundingBoxScope, SceneDebugOptions, ShadingMode, TrajectoryOverlay};
 
@@ -23,20 +29,70 @@ use super::slot::{
     BoundingBoxParams, DerivedViews, NormalParams, PivotParams, SKELETON_FILL_ALPHA,
     SkeletonParams, SkinWeightParams, TrajectoryParams, UvSeamParams,
 };
-use crate::rhi::IndexBuffer;
+
+/// Put what `build` makes in `slot`, or leave the slot empty where the device refuses
+/// it.
+///
+/// The old buffer goes first, since a device with room for one may have none for two.
+/// A refusal is kept in `refused` for the end of the frame
+/// ([`SceneGpu::take_refusal`]), and the caller puts the view on record as built all
+/// the same: so it is said once, and the view is missing until what it is made from
+/// changes, rather than built again in full for every frame to be refused again.
+pub(super) fn rebuild<T>(
+    slot: &mut Option<T>,
+    refused: &mut Option<GpuError>,
+    build: impl FnOnce() -> GpuResult<Option<T>>,
+) {
+    *slot = None;
+    match build() {
+        Ok(built) => *slot = built,
+        Err(error) => note_refusal(refused, error),
+    }
+}
+
+/// Keep the first refusal of a frame to hand back, and log every one of them.
+pub(super) fn note_refusal(refused: &mut Option<GpuError>, error: GpuError) {
+    log::warn!("drawing without what the device refused: {error}");
+    refused.get_or_insert(error);
+}
 
 /// Build an optional vertex buffer from `vertices`: `None` for an empty set (sokol
 /// rejects a zero-byte buffer, and the draw is skipped anyway), else an immutable
 /// [`VertexBuffer`]. The build-on-demand fill views (the skeleton's octahedra, the
 /// skin-weight mesh, the UV islands) use this so an off / empty view holds no
-/// allocation.
+/// allocation. `label` names the view where a refusal is reported.
 pub(super) fn optional_vertex_buffer(
-    vertices: &[crate::scene::SceneVertex],
+    vertices: &[SceneVertex],
+    label: &'static CStr,
 ) -> GpuResult<Option<VertexBuffer>> {
     if vertices.is_empty() {
         Ok(None)
     } else {
-        Ok(Some(VertexBuffer::new(vertices, c"derived view")?))
+        VertexBuffer::new(vertices, label).map(Some)
+    }
+}
+
+/// [`optional_vertex_buffer`] for a draw list over the mesh's own vertices.
+pub(super) fn optional_index_buffer(
+    indices: &[u32],
+    label: &'static CStr,
+) -> GpuResult<Option<IndexBuffer>> {
+    if indices.is_empty() {
+        Ok(None)
+    } else {
+        IndexBuffer::new(indices, label).map(Some)
+    }
+}
+
+/// [`optional_index_buffer`] for a list the vertex shader pulls for itself.
+pub(super) fn optional_pulled_indices(
+    indices: &[u32],
+    label: &'static CStr,
+) -> GpuResult<Option<StorageBuffer<u32>>> {
+    if indices.is_empty() {
+        Ok(None)
+    } else {
+        StorageBuffer::immutable(indices, label).map(Some)
     }
 }
 
@@ -47,19 +103,20 @@ const WIRE_MESH_HIDDEN_ALPHA: f32 = 0.3;
 /// [`VertexBuffer::pullable`], because `vs_line` reads each line's two ends
 /// through a storage view rather than through the input layout.
 pub(super) fn optional_line_buffer(
-    vertices: &[crate::scene::SceneVertex],
+    vertices: &[SceneVertex],
+    label: &'static CStr,
 ) -> GpuResult<Option<VertexBuffer>> {
     if vertices.is_empty() {
         Ok(None)
     } else {
-        Ok(Some(VertexBuffer::pullable(vertices, c"line view")?))
+        VertexBuffer::pullable(vertices, label).map(Some)
     }
 }
 
 /// A normal-line builder: `(model, deform lanes, length scale, color, hidden
 /// nodes)` → line vertices. The face and vertex variants share the shape.
 pub(super) type NormalLineBuilder =
-    fn(&ModelData, &[[u32; 4]], f32, [f32; 4], &[u32]) -> Vec<crate::scene::SceneVertex>;
+    fn(&ModelData, &[[u32; 4]], f32, [f32; 4], &[u32]) -> Vec<SceneVertex>;
 
 /// Reconcile one normal-line view (face or vertex normals — the same shape,
 /// differing only in the toggle and `lines` builder): rebuild when on + drifted
@@ -71,12 +128,14 @@ pub(super) fn sync_normal_view(
     lanes: &[[u32; 4]],
     buf: &mut Option<VertexBuffer>,
     baked: &mut Option<NormalParams>,
+    refused: &mut Option<GpuError>,
+    label: &'static CStr,
     on: bool,
     length: f32,
     color: [f32; 4],
     hidden: &[u32],
     lines: NormalLineBuilder,
-) -> GpuResult<()> {
+) {
     let unchanged = match (&baked, on) {
         (None, false) => true,
         (Some(params), true) => {
@@ -85,19 +144,19 @@ pub(super) fn sync_normal_view(
         _ => false,
     };
     if unchanged {
-        return Ok(());
+        return;
     }
-    *buf = if on {
-        optional_line_buffer(&lines(model, lanes, length, color, hidden))?
+    if on {
+        let vertices = lines(model, lanes, length, color, hidden);
+        rebuild(buf, refused, || optional_line_buffer(&vertices, label));
     } else {
-        None
-    };
+        *buf = None;
+    }
     *baked = on.then(|| NormalParams {
         length,
         color,
         hidden: hidden.to_vec(),
     });
-    Ok(())
 }
 
 impl SceneGpu {
@@ -127,7 +186,7 @@ impl SceneGpu {
         hidden_meshes: &[u32],
         selected_nodes: &[u32],
         scene_bounds: Option<Bounds>,
-    ) -> GpuResult<()> {
+    ) {
         // A different mesh invalidates every view derived from it, whatever the
         // view's own parameters are doing (see `ModelSlot::views_revision`).
         // Dropping them here is what lets each bake key below stay purely about
@@ -148,12 +207,16 @@ impl SceneGpu {
         let wireframe_stale = self.active.views.wireframe_baked.as_deref() != Some(hidden_meshes);
         if wireframe_on && wireframe_stale {
             let edges = wireframe_edge_indices(model, hidden_meshes);
-            self.active.views.wireframe_edges = if edges.is_empty() {
-                None
-            } else {
-                Some(StorageBuffer::immutable(&edges, c"wireframe edges")?)
-            };
+            rebuild(
+                &mut self.active.views.wireframe_edges,
+                &mut self.refused,
+                || optional_pulled_indices(&edges, c"wireframe"),
+            );
             self.active.views.wireframe_baked = Some(hidden_meshes.to_vec());
+        } else if !wireframe_on && self.active.views.wireframe_edges.is_none() {
+            // Nothing to keep of one the device refused, so that switching it on again
+            // asks again, as it does for every other view.
+            self.active.views.wireframe_baked = None;
         }
 
         // Bounding box: only the inputs the chosen scope depends on go in the bake
@@ -195,8 +258,8 @@ impl SceneGpu {
             _ => false,
         };
         if !bounding_box_unchanged {
-            self.active.views.bounding_box_buf = if debug.show_bounding_box {
-                let bounds = match scope {
+            let bounds = if debug.show_bounding_box {
+                match scope {
                     BoundingBoxScope::AllMeshes => scope_bounds.or(model.bounds),
                     BoundingBoxScope::OnlySelection => {
                         selection_bounds(model, scope_selection, scope_nodes)
@@ -205,16 +268,18 @@ impl SceneGpu {
                         scope_bounds.or(model.bounds)
                     }
                     BoundingBoxScope::VisibleOnly => model.visible_bounds(scope_hidden),
-                };
-                match bounds {
-                    Some(bounds) => {
-                        optional_line_buffer(&bounding_box_lines(bounds, debug.bounding_box_color))?
-                    }
-                    None => None,
                 }
             } else {
                 None
             };
+            let lines = bounds
+                .map(|bounds| bounding_box_lines(bounds, debug.bounding_box_color))
+                .unwrap_or_default();
+            rebuild(
+                &mut self.active.views.bounding_box_buf,
+                &mut self.refused,
+                || optional_line_buffer(&lines, c"bounding box"),
+            );
             self.active.views.bounding_box_baked =
                 debug.show_bounding_box.then(|| BoundingBoxParams {
                     color: debug.bounding_box_color,
@@ -238,23 +303,27 @@ impl SceneGpu {
             lanes,
             &mut self.active.views.face_normal_buf,
             &mut self.active.views.face_baked,
+            &mut self.refused,
+            c"face normals",
             debug.face_normals,
             debug.face_normal_length,
             debug.face_normal_color,
             hidden_meshes,
             face_normal_lines,
-        )?;
+        );
         sync_normal_view(
             model,
             lanes,
             &mut self.active.views.vertex_normal_buf,
             &mut self.active.views.vertex_baked,
+            &mut self.refused,
+            c"vertex normals",
             debug.vertex_normals,
             debug.vertex_normal_length,
             debug.vertex_normal_color,
             hidden_meshes,
             vertex_normal_lines,
-        )?;
+        );
 
         // UV seams: the edges where the chosen UV set is cut. Its own shape rather
         // than a third `sync_normal_view` — there is no line length, and the UV
@@ -270,17 +339,22 @@ impl SceneGpu {
             _ => false,
         };
         if !uv_seam_unchanged {
-            self.active.views.uv_seam_buf = if debug.uv_seams {
-                optional_line_buffer(&uv_seam_lines(
+            let lines = if debug.uv_seams {
+                uv_seam_lines(
                     model,
                     lanes,
                     debug.uv_seam_color,
                     debug.uv_seam_channel,
                     hidden_meshes,
-                ))?
+                )
             } else {
-                None
+                Vec::new()
             };
+            rebuild(
+                &mut self.active.views.uv_seam_buf,
+                &mut self.refused,
+                || optional_line_buffer(&lines, c"UV seams"),
+            );
             self.active.views.uv_seam_baked = debug.uv_seams.then(|| UvSeamParams {
                 color: debug.uv_seam_color,
                 channel: debug.uv_seam_channel,
@@ -296,16 +370,15 @@ impl SceneGpu {
             half: pivot_half_extent(model),
         });
         if self.active.views.pivot_baked != want_pivot {
-            self.active.views.pivot_buf = match &want_pivot {
-                Some(PivotParams { pivot, half }) => {
-                    optional_line_buffer(&pivot_lines(*pivot, *half))?
-                }
-                None => None,
-            };
+            let lines = want_pivot
+                .as_ref()
+                .map(|params| pivot_lines(params.pivot, params.half))
+                .unwrap_or_default();
+            rebuild(&mut self.active.views.pivot_buf, &mut self.refused, || {
+                optional_line_buffer(&lines, c"pivot")
+            });
             self.active.views.pivot_baked = want_pivot;
         }
-
-        Ok(())
     }
 
     /// Build (or free) the skin-weight heat map's vertex buffer.
@@ -326,7 +399,7 @@ impl SceneGpu {
         model_revision: u64,
         debug: SceneDebugOptions,
         selected_bones: &[u32],
-    ) -> GpuResult<()> {
+    ) {
         // A density heat map takes the slot over (`sync_heat_map`).
         let active = debug.active_material == ActiveMaterial::SkinWeights
             && model.skin.is_some()
@@ -340,22 +413,22 @@ impl SceneGpu {
             _ => false,
         };
         if unchanged {
-            return Ok(());
+            return;
         }
-        self.active.views.weights_buf = if active {
-            optional_vertex_buffer(&skin_weight_vertices(
-                model,
-                self.active.lanes(),
-                selected_bones,
-            ))?
+        let vertices = if active {
+            skin_weight_vertices(model, self.active.lanes(), selected_bones)
         } else {
-            None
+            Vec::new()
         };
+        rebuild(
+            &mut self.active.views.weights_buf,
+            &mut self.refused,
+            || optional_vertex_buffer(&vertices, c"skin weights"),
+        );
         self.active.views.weights_baked = active.then(|| SkinWeightParams {
             model_revision,
             selected: selected_bones.to_vec(),
         });
-        Ok(())
     }
 
     /// Build (or free) the density heat map, in the skin-weight map's buffer slot:
@@ -366,24 +439,25 @@ impl SceneGpu {
         model: &ModelData,
         model_revision: u64,
         debug: SceneDebugOptions,
-    ) -> GpuResult<()> {
+    ) {
         let views = &mut self.active.views;
         if !debug.heat_map.is_active() {
             if views.heat_baked.take().is_some() && views.weights_baked.is_none() {
                 views.weights_buf = None;
             }
-            return Ok(());
+            return;
         }
         let key = (model_revision, debug.heat_map);
         if views.heat_baked == Some(key) {
-            return Ok(());
+            return;
         }
         let vertices = heat_vertices(model, self.active.lanes(), debug.heat_map);
         let views = &mut self.active.views;
-        views.weights_buf = optional_vertex_buffer(&vertices)?;
+        rebuild(&mut views.weights_buf, &mut self.refused, || {
+            optional_vertex_buffer(&vertices, c"heat map")
+        });
         views.weights_baked = None;
         views.heat_baked = Some(key);
-        Ok(())
     }
 
     /// Build (or free) the vertex colours view's own buffer (a palette index, or
@@ -397,14 +471,14 @@ impl SceneGpu {
         model_revision: u64,
         debug: SceneDebugOptions,
         palette: &[[f32; 3]],
-    ) -> GpuResult<()> {
+    ) {
         let views = &mut self.active.views;
         let held_elsewhere = views.heat_baked.is_some() || views.weights_baked.is_some();
         if !debug.vertex_color_buffer() || held_elsewhere {
             if views.indexed_baked.take().is_some() && !held_elsewhere {
                 views.weights_buf = None;
             }
-            return Ok(());
+            return;
         }
         if views
             .indexed_baked
@@ -416,7 +490,7 @@ impl SceneGpu {
                     && baked == palette
             })
         {
-            return Ok(());
+            return;
         }
         let vertices = vertex_color_view_vertices(
             model,
@@ -426,38 +500,34 @@ impl SceneGpu {
             palette,
         );
         let views = &mut self.active.views;
-        views.weights_buf = optional_vertex_buffer(&vertices)?;
+        rebuild(&mut views.weights_buf, &mut self.refused, || {
+            optional_vertex_buffer(&vertices, c"vertex colors")
+        });
         views.indexed_baked = Some((
             model_revision,
             debug.vertex_color_mode,
             debug.indexed_color,
             palette.to_vec(),
         ));
-        Ok(())
     }
 
     /// Build (or free) the wire-drawn meshes' edges — solid, and faint for where
     /// something hides them — when the nodes or their colour change; freed when
     /// none is drawn that way (invariant 3).
-    pub(super) fn sync_wire_meshes(
-        &mut self,
-        model: &ModelData,
-        nodes: &[u32],
-        color: [f32; 4],
-    ) -> GpuResult<()> {
+    pub(super) fn sync_wire_meshes(&mut self, model: &ModelData, nodes: &[u32], color: [f32; 4]) {
         let views = &mut self.active.views;
         if nodes.is_empty() {
             views.wire_mesh_edges = None;
             views.wire_mesh_edges_hidden = None;
             views.wire_mesh_baked = None;
-            return Ok(());
+            return;
         }
         if views
             .wire_mesh_baked
             .as_ref()
             .is_some_and(|(baked, baked_color)| baked == nodes && *baked_color == color)
         {
-            return Ok(());
+            return;
         }
         let lanes = self.active.lanes();
         let solid = node_edge_lines(model, lanes, nodes, color);
@@ -473,10 +543,14 @@ impl SceneGpu {
             ],
         );
         let views = &mut self.active.views;
-        views.wire_mesh_edges = optional_line_buffer(&solid)?;
-        views.wire_mesh_edges_hidden = optional_line_buffer(&faint)?;
+        let label = c"collision mesh edges";
+        rebuild(&mut views.wire_mesh_edges, &mut self.refused, || {
+            optional_line_buffer(&solid, label)
+        });
+        rebuild(&mut views.wire_mesh_edges_hidden, &mut self.refused, || {
+            optional_line_buffer(&faint, label)
+        });
         views.wire_mesh_baked = Some((nodes.to_vec(), color));
-        Ok(())
     }
 
     /// Build (or free) the Aud workspace's offender highlight: fill lists per
@@ -486,10 +560,10 @@ impl SceneGpu {
         &mut self,
         model: &ModelData,
         overlay: Option<&crate::AuditOverlay<'_>>,
-    ) -> GpuResult<()> {
+    ) {
         let revision = overlay.map(|overlay| overlay.revision);
         if self.active.views.audit_baked == revision {
-            return Ok(());
+            return;
         }
         let views = &mut self.active.views;
         views.audit_fills = [None, None, None];
@@ -499,7 +573,7 @@ impl SceneGpu {
         views.audit_dots_hidden = None;
         views.audit_baked = revision;
         let Some(overlay) = overlay else {
-            return Ok(());
+            return;
         };
         let triangle_count = model.indices.len() / 3;
         for (severity, triangles) in overlay.fills.iter().enumerate() {
@@ -511,20 +585,34 @@ impl SceneGpu {
                     .map(|&t| t as usize)
                     .filter(|&t| t < triangle_count),
             );
-            if !indices.is_empty() {
-                self.active.views.audit_fills[severity] =
-                    Some(IndexBuffer::new(&indices, c"audit fill")?);
-            }
+            rebuild(
+                &mut self.active.views.audit_fills[severity],
+                &mut self.refused,
+                || optional_index_buffer(&indices, c"highlighted faces"),
+            );
         }
         let lanes = self.active.lanes();
         let (edges, dots) = audit_lines(model, lanes, overlay, 1.0);
         let (edges_hidden, dots_hidden) = audit_lines(model, lanes, overlay, overlay.hidden_alpha);
         let views = &mut self.active.views;
-        views.audit_edges = optional_line_buffer(&edges)?;
-        views.audit_dots = optional_line_buffer(&dots)?;
-        views.audit_edges_hidden = optional_line_buffer(&edges_hidden)?;
-        views.audit_dots_hidden = optional_line_buffer(&dots_hidden)?;
-        Ok(())
+        for (slot, lines, label) in [
+            (&mut views.audit_edges, &edges, c"highlighted edges"),
+            (&mut views.audit_dots, &dots, c"highlight dots"),
+            (
+                &mut views.audit_edges_hidden,
+                &edges_hidden,
+                c"highlighted edges",
+            ),
+            (
+                &mut views.audit_dots_hidden,
+                &dots_hidden,
+                c"highlight dots",
+            ),
+        ] {
+            rebuild(slot, &mut self.refused, || {
+                optional_line_buffer(lines, label)
+            });
+        }
     }
 
     /// Build (or free) the skeleton overlay's two buffers — the octahedron fills
@@ -549,7 +637,7 @@ impl SceneGpu {
         selected_bones: &[u32],
         hovered_bone: Option<u32>,
         trajectories: Option<&TrajectoryOverlay<'_>>,
-    ) -> GpuResult<()> {
+    ) {
         let on = debug.show_skeleton;
         // Drift check against the borrowed inputs — no per-frame key allocation.
         let unchanged = match (&self.active.views.skeleton_baked, on) {
@@ -571,7 +659,7 @@ impl SceneGpu {
             _ => false,
         };
         if unchanged {
-            return Ok(());
+            return;
         }
         if on {
             let curves = trajectories
@@ -585,15 +673,16 @@ impl SceneGpu {
                 hover_color: debug.skeleton_hover_color,
                 curves: &curves,
             };
-            self.active.views.skeleton_fill_buf =
-                optional_vertex_buffer(&skeleton_fill_triangles(
-                    model,
-                    tint,
-                    debug.skeleton_joint_scale,
-                    SKELETON_FILL_ALPHA,
-                ))?;
-            self.active.views.skeleton_line_buf =
-                optional_line_buffer(&skeleton_lines(model, tint, debug.skeleton_joint_scale))?;
+            let scale = debug.skeleton_joint_scale;
+            let fill = skeleton_fill_triangles(model, tint, scale, SKELETON_FILL_ALPHA);
+            let outline = skeleton_lines(model, tint, scale);
+            let views = &mut self.active.views;
+            rebuild(&mut views.skeleton_fill_buf, &mut self.refused, || {
+                optional_vertex_buffer(&fill, c"skeleton")
+            });
+            rebuild(&mut views.skeleton_line_buf, &mut self.refused, || {
+                optional_line_buffer(&outline, c"skeleton outline")
+            });
         } else {
             self.active.views.skeleton_fill_buf = None;
             self.active.views.skeleton_line_buf = None;
@@ -608,7 +697,6 @@ impl SceneGpu {
             hover_color: debug.skeleton_hover_color,
             curves: trajectories.map(TrajectoryParams::of),
         });
-        Ok(())
     }
 
     /// Build (or free) the animation curves: the shown paths, their frame dots
@@ -620,14 +708,14 @@ impl SceneGpu {
         &mut self,
         model: &ModelData,
         trajectories: Option<&TrajectoryOverlay<'_>>,
-    ) -> GpuResult<()> {
+    ) {
         let unchanged = match (&self.active.views.trajectory_baked, trajectories) {
             (None, None) => true,
             (Some(baked), Some(overlay)) => baked.matches(overlay),
             _ => false,
         };
         if unchanged {
-            return Ok(());
+            return;
         }
         let geometry = trajectories
             .map(|overlay| {
@@ -636,10 +724,16 @@ impl SceneGpu {
             })
             .unwrap_or_default();
         let views = &mut self.active.views;
-        views.trajectory_line_buf = optional_line_buffer(&geometry.lines)?;
-        views.trajectory_dot_buf = optional_line_buffer(&geometry.dots)?;
-        views.trajectory_marker_buf = optional_line_buffer(&geometry.markers)?;
+        let label = c"animation curves";
+        rebuild(&mut views.trajectory_line_buf, &mut self.refused, || {
+            optional_line_buffer(&geometry.lines, label)
+        });
+        rebuild(&mut views.trajectory_dot_buf, &mut self.refused, || {
+            optional_line_buffer(&geometry.dots, label)
+        });
+        rebuild(&mut views.trajectory_marker_buf, &mut self.refused, || {
+            optional_line_buffer(&geometry.markers, label)
+        });
         views.trajectory_baked = trajectories.map(TrajectoryParams::of);
-        Ok(())
     }
 }

@@ -488,6 +488,17 @@ impl ModelSlot {
         self.ghost_wireframe_baked = None;
     }
 
+    /// Whether a data view that colours the surface is on and the device refused its
+    /// vertices ([`DerivedViews::weights_buf`]). The mesh's own cannot stand in: their
+    /// colours would be read as the view's.
+    pub(super) fn surface_refused(&self) -> bool {
+        let views = &self.views;
+        views.weights_buf.is_none()
+            && (views.weights_baked.is_some()
+                || views.heat_baked.is_some()
+                || views.indexed_baked.is_some())
+    }
+
     /// The per-corner deform lanes the mesh-derived builders copy (empty for a
     /// model that never deforms).
     pub(super) fn lanes(&self) -> &[[u32; 4]] {
