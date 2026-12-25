@@ -163,7 +163,7 @@ fn collect(
             }
         }
         egui::Shape::Text(text) => {
-            let rect = egui::Rect::from_min_size(text.pos, text.galley.size());
+            let rect = text.galley.rect.translate(text.pos.to_vec2());
             texts.push((text.galley.text().to_owned(), rect));
         }
         _ => {}

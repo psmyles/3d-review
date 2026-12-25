@@ -17,7 +17,7 @@ use crate::keys;
 use crate::state::{
     TexViewRequest, TexViewTransition, TexturePoolEntry, TextureViewState, UiState,
 };
-use crate::theme::{color, font, motion, size};
+use crate::theme::{motion, size};
 
 /// Draw the Tex viewport: the central image canvas behind the chrome, in the
 /// space the side panels leave (the viewed texture's measured properties are in
@@ -44,7 +44,11 @@ pub(crate) fn draw(root: &mut egui::Ui, state: &mut UiState) {
             let rect = ui.max_rect();
             match &entry {
                 Some(entry) => draw_canvas(ui, ctx, &mut state.texture_view, rect, entry),
-                None => draw_empty_hint(ui, rect),
+                None => crate::widgets::viewport_hint(
+                    ui.painter(),
+                    rect,
+                    keys::ui_texture_view::EMPTY_HINT,
+                ),
             }
             rect
         })
@@ -239,17 +243,6 @@ fn advance_transition(view: &mut TextureViewState, ctx: &egui::Context) {
     } else {
         ctx.request_repaint();
     }
-}
-
-/// The centered hint shown when the texture pool is empty.
-fn draw_empty_hint(ui: &mut egui::Ui, rect: egui::Rect) {
-    ui.painter().text(
-        rect.center(),
-        egui::Align2::CENTER_CENTER,
-        review_localization::tr(keys::ui_texture_view::EMPTY_HINT),
-        egui::FontId::proportional(font::VIEWPORT_EMPTY_HINT),
-        color::TEXT_MUTED,
-    );
 }
 
 #[cfg(test)]
