@@ -1326,6 +1326,17 @@ block as one value (the band, signed by that test). Every cell then has eight
 values and the shell is closed by construction; a closed object allocates
 exactly what it did before.
 
+### A wrap's crossings are kept apart in float steps, not in voxels
+
+A crate's faces lie on the lattice's own planes, so every crossing on a face of
+its shell sits right beside a lattice point, and the shell is only closed while
+each crossing is a point of its own. `GridDesc::inset` holds them that far inside
+their edges, and it is a number of float steps at the lattice's far end: a share
+of a voxel that is plenty at the origin rounds to nothing on a prop a few meters
+away. Its crossings then land on one another, and the shell comes back with edges
+used twice the same way. `GridDesc::cover` never makes voxels too small to hold
+an inset at both ends of an edge.
+
 ### Tangential relaxation is only as good as the vertex normal
 
 The pass drops the part of its move along the vertex normal, which is what keeps

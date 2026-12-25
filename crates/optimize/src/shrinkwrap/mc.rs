@@ -31,7 +31,6 @@ use glam::{IVec3, Vec3};
 
 use crate::cancel::{CancelToken, cancelled};
 use crate::remesh::union_find::UnionFind;
-use crate::remesh::weld;
 
 use super::grid::{BLOCK, Field, GridDesc};
 
@@ -150,43 +149,7 @@ pub(super) fn extract(field: &Field, cancel: Option<&CancelToken>) -> Option<Sur
             }
         }
     }
-    weld_coincident(&mut surface);
     Some(surface)
-}
-
-/// Merge crossings that landed on the same point, and drop the triangles that
-/// collapse when they do.
-///
-/// A guard rather than a step: the inset in [`vertex_on_edge`] is what stops two
-/// distinct lattice edges yielding the same point in the first place, and with
-/// it this finds nothing. It stays because the alternative to finding nothing is
-/// handing a zero-area triangle to whatever runs next, and a merge that *does*
-/// fire is cheaper than that.
-///
-/// Merging by position turns a collapsed triangle into one with a repeated
-/// index, and dropping it keeps the surface closed: its two real edges were the
-/// same edge traversed both ways, so the neighbours that used them now pair with
-/// each other.
-fn weld_coincident(surface: &mut Surface) {
-    let (positions, remap) = weld::weld(&surface.positions);
-    if positions.len() == surface.positions.len() {
-        return;
-    }
-
-    let mut indices = Vec::with_capacity(surface.indices.len());
-    for corners in surface.indices.as_chunks::<3>().0 {
-        let welded = [
-            remap[corners[0] as usize],
-            remap[corners[1] as usize],
-            remap[corners[2] as usize],
-        ];
-        if welded[0] == welded[1] || welded[1] == welded[2] || welded[0] == welded[2] {
-            continue;
-        }
-        indices.extend_from_slice(&welded);
-    }
-    surface.positions = positions;
-    surface.indices = indices;
 }
 
 /// One tetrahedron's contribution.
@@ -331,16 +294,16 @@ fn vertex_on_edge(
     // Held strictly *inside* the edge. A lattice point whose value is exactly
     // zero — which axis-aligned geometry lands on constantly, since a crate's
     // face sits on a lattice plane — would otherwise put the crossing exactly on
-    // it, and every edge meeting there would produce the same point. Merging
-    // those coincident vertices is what turns a closed shell into one with
+    // it, and every edge meeting there would produce the same point. One point
+    // standing for several crossings is what turns a closed shell into one with
     // non-manifold edges; keeping them a hair apart means distinct edges always
     // yield distinct points, which is the property the extraction's closure
-    // rests on. The displacement is a hundred-thousandth of a voxel.
-    const INSET: f32 = 1.0e-5;
+    // rests on. The hair is a few steps of the floats the points are kept in.
+    let inset = desc.inset();
     let (va, vb) = (values[low], values[high]);
     let span = vb - va;
     let t = if span.abs() > f32::EPSILON {
-        (-va / span).clamp(INSET, 1.0 - INSET)
+        (-va / span).clamp(inset, 1.0 - inset)
     } else {
         0.5
     };
@@ -511,6 +474,16 @@ mod tests {
             min: Vec3::splat(-1.0),
             max: Vec3::splat(1.0),
         };
+        field_of(bounds, resolution, |point| point.length() - 0.75)
+    }
+
+    /// The field whose signed distance at a point is `distance` of it, over the
+    /// lattice a wrap of `bounds` would use.
+    fn field_of(
+        bounds: review_model::Bounds,
+        resolution: u32,
+        distance: impl Fn(Vec3) -> f32,
+    ) -> Field {
         let desc = GridDesc::cover(bounds, resolution, 0.0);
         let blocks = desc.block_dims();
         let touched = vec![true; blocks.element_product() as usize];
@@ -525,9 +498,8 @@ mod tests {
                         if point.cmpge(desc.dims).any() {
                             continue;
                         }
-                        let world = desc.position(point);
                         let slot = ((z * BLOCK + y) * BLOCK + x) as usize;
-                        values[slot] = (world.length() - 0.75).clamp(-band, band);
+                        values[slot] = distance(desc.position(point)).clamp(-band, band);
                     }
                 }
             }
@@ -586,6 +558,43 @@ mod tests {
             assert!(
                 normal.dot(centroid) > 0.0,
                 "a face of the sphere faces inward"
+            );
+        }
+    }
+
+    /// Every edge of the lattice yields a point of its own, wherever the lattice
+    /// stands. A box is the case that tests it: its faces lie on lattice planes,
+    /// so the field is zero at a whole face of lattice points and every crossing
+    /// around each of them is pressed against it. The last place is too far out
+    /// for floats to hold a 32nd of this box, so its voxels are bigger.
+    #[test]
+    fn no_two_crossings_share_a_point_wherever_the_object_stands() {
+        let half = Vec3::splat(0.15);
+        for centre in [
+            Vec3::ZERO,
+            Vec3::new(20.0, 3.0, 15.0),
+            Vec3::new(-900.0, 40.0, 100_000.0),
+        ] {
+            let bounds = review_model::Bounds {
+                min: centre - half,
+                max: centre + half,
+            };
+            let field = field_of(bounds, 32, |point| {
+                (bounds.min - point).max(point - bounds.max).max_element()
+            });
+
+            let surface = extract(&field, None).expect("nothing cancels it");
+
+            let distinct: HashSet<[u32; 3]> = surface
+                .positions
+                .iter()
+                .map(|&position| crate::remesh::weld::position_key(position))
+                .collect();
+            assert!(surface.triangle_count() > 200, "at {centre}");
+            assert_eq!(
+                distinct.len(),
+                surface.positions.len(),
+                "at {centre}, crossings of different edges landed on one point"
             );
         }
     }

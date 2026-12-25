@@ -7,6 +7,7 @@
 
 #![cfg(has_meshopt)]
 
+use glam::Vec3;
 use review_model::ModelData;
 use review_optimize::{
     OpKind, OptStack, OptWarning, RemeshDensity, RemeshParams, ShrinkwrapMethod, ShrinkwrapParams,
@@ -20,10 +21,7 @@ use common::{fixture, run};
 /// Every fixture this suite loads.
 ///
 /// The broken wall is the real-asset kitbash: 94 separate chunks, each its own
-/// node, with no one surface to walk across them. It stands in for the ammo
-/// crate and crystal cluster this suite was written against, both removed from
-/// the repository. The winding wrap's closed-shell check runs on
-/// [`interpenetrating_boxes`] instead; see there.
+/// node, with no one surface to walk across them.
 const FIXTURES: [&str; 3] = [KITBASH, "monkey.fbx", SKINNED];
 
 /// The many-part fixture.
@@ -102,26 +100,25 @@ fn every_fixture_the_suite_loads_exists() {
 }
 
 /// A kitbash built in code: one object of four boxes pushed into one another,
-/// plus a fifth standing clear of the pile, every face corner its own vertex as
-/// import lays a mesh out.
-///
-/// The closed-shell check runs on this rather than on [`KITBASH`]: the default
-/// (winding) wrap of the broken wall leaves a handful of edges used twice the
-/// same way on two of its chunks, which is a defect of the operation on that
-/// input and is reported, not tested around.
+/// plus a fifth standing clear of the pile.
 fn interpenetrating_boxes() -> ModelData {
-    use glam::{Mat4, Vec2, Vec3, Vec4};
-    use review_model::{
-        LocalTransform, ModelStats, NodeKind, SceneNode, TopologyFace, TriangleData, Vertex,
-    };
-
-    let boxes = [
+    boxes(&[
         (Vec3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 0.6, 0.8)),
         (Vec3::new(0.7, 0.3, 0.2), Vec3::new(1.5, 1.4, 0.7)),
         (Vec3::new(-0.3, 0.4, 0.5), Vec3::new(0.4, 0.9, 1.3)),
         (Vec3::new(0.2, -0.2, -0.3), Vec3::new(0.9, 0.2, 0.3)),
         (Vec3::new(2.0, 0.0, 0.0), Vec3::new(2.4, 0.4, 0.4)),
-    ];
+    ])
+}
+
+/// One object made of axis-aligned boxes, each given by its two corners, every
+/// face corner its own vertex as import lays a mesh out.
+fn boxes(boxes: &[(Vec3, Vec3)]) -> ModelData {
+    use glam::{Mat4, Vec2, Vec4};
+    use review_model::{
+        LocalTransform, ModelStats, NodeKind, SceneNode, TopologyFace, TriangleData, Vertex,
+    };
+
     let mut model = ModelData {
         name: "Kitbash".to_owned(),
         nodes: vec![SceneNode {
@@ -137,7 +134,7 @@ fn interpenetrating_boxes() -> ModelData {
         triangles: TriangleData::default(),
         ..ModelData::default()
     };
-    for (min, max) in boxes {
+    for &(min, max) in boxes {
         let corner = |x: bool, y: bool, z: bool| {
             Vec3::new(
                 if x { max.x } else { min.x },
@@ -266,7 +263,7 @@ fn a_kitbashed_prop_comes_back_as_closed_shells() {
         level.model.stats.triangle_count > 0,
         "the wrap produced geometry"
     );
-    assert_closed_per_node(&level.model, "wrapped wall");
+    assert_closed_per_node(&level.model, "the wrapped boxes");
     assert!(
         level.model.faces.is_empty(),
         "a wrap emits triangles and publishes no face table"
@@ -289,6 +286,47 @@ fn a_kitbashed_prop_comes_back_as_closed_shells() {
         before.min.abs_diff_eq(after.min, slack) && before.max.abs_diff_eq(after.max, slack),
         "the shell is not where the object is: {before:?} -> {after:?}"
     );
+}
+
+/// Every chunk of a real wall comes back closed: 94 irregular pieces with faces
+/// flat to the axes, standing up to a few meters from the origin.
+#[test]
+fn every_chunk_of_a_broken_wall_comes_back_closed() {
+    let Some(model) = fixture(KITBASH) else {
+        return;
+    };
+    let result = run(
+        &model,
+        &wrap_stack(ShrinkwrapParams {
+            // Coarse only for time; the default takes a second or two more.
+            resolution: 24,
+            ..ShrinkwrapParams::default()
+        }),
+    );
+    let level = result.lod(0).expect("the stack produced a level");
+    assert!(level.model.stats.triangle_count > 0);
+    assert_closed_per_node(&level.model, "wrapped wall");
+}
+
+/// A shell is closed wherever its object stands, not only at the origin. A
+/// crate's faces lie on the lattice's own planes, so whole faces of its shell
+/// cross right beside a lattice point, and those crossings are told apart by a
+/// distance smaller than any voxel. Away from the origin floats are farther
+/// apart, and a distance they cannot hold leaves edges used twice the same way.
+#[test]
+fn a_shell_is_closed_wherever_the_object_stands() {
+    for centre in [
+        Vec3::ZERO,
+        Vec3::new(20.0, 3.0, 15.0),
+        Vec3::new(-900.0, 40.0, 3000.0),
+    ] {
+        let half = Vec3::splat(0.15);
+        let model = boxes(&[(centre - half, centre + half)]);
+        let result = run(&model, &wrap_stack(ShrinkwrapParams::default()));
+        let level = result.lod(0).expect("the stack produced a level");
+        assert!(level.model.stats.triangle_count > 0, "at {centre}");
+        assert_closed_per_node(&level.model, &format!("a box at {centre}"));
+    }
 }
 
 #[test]
