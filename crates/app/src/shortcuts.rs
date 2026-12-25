@@ -90,9 +90,8 @@ impl App {
             return;
         }
 
-        // Escape clears the whole selection — the primary, both multi-selection
-        // sets and the range anchor — whether it was made in the Outliner or by
-        // clicking the viewport — and, in UV, the texture behind the layout.
+        // Escape lets go of whatever is picked, wherever it was picked: the
+        // whole selection, an audit finding, the texture behind the UV layout.
         // It's a Named key, so handle it before the Character extraction below.
         // None of the three Named keys repeats: Space would flicker playback on
         // and off, and the other two have done their whole job on the press.
@@ -102,13 +101,7 @@ impl App {
             if event.repeat {
                 return;
             }
-            if self.ui.has_selection() {
-                self.ui.clear_selection();
-                self.redraw.requested = true;
-            }
-            // In UV it also takes away the texture drawn behind the layout,
-            // which no selection can.
-            if self.ui.mode == WorkspaceMode::Uv && self.ui.uv_texture.take().is_some() {
+            if self.ui.let_go() {
                 self.redraw.requested = true;
             }
             return;

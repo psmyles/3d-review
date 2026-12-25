@@ -717,8 +717,9 @@ impl UiState {
 
     /// Drop every selection — both sets, the primary and the range anchor — and
     /// hand the Inspector back from a texture to the (now empty) selection.
-    /// `Esc` and a click on empty viewport both land here, so neither can leave
-    /// half a selection behind (a cleared primary with the skeleton still lit).
+    /// `Esc` ([`Self::let_go`]) and a click on empty viewport both land here, so
+    /// neither can leave half a selection behind (a cleared primary with the
+    /// skeleton still lit).
     pub fn clear_selection(&mut self) {
         self.texture_view.inspected = false;
         self.aud.focus = None;
@@ -729,12 +730,23 @@ impl UiState {
         self.row_anchor = None;
     }
 
-    /// Whether anything at all is selected — what `Esc` asks before it bothers
-    /// clearing, so a stray set with no primary is still noticed.
+    /// Whether anything at all is selected, a stray set with no primary included.
     pub fn has_selection(&self) -> bool {
         self.selection.is_active()
             || !self.selected_nodes.is_empty()
             || !self.selected_bones.is_empty()
+    }
+
+    /// What `Esc` does: let go of the selection, or of the audit finding in
+    /// focus, and in UV of the texture behind the layout. Whether there was
+    /// anything to let go of.
+    pub fn let_go(&mut self) -> bool {
+        let picked = self.has_selection() || self.aud.focus.is_some();
+        if picked {
+            self.clear_selection();
+        }
+        let texture = self.mode == WorkspaceMode::Uv && self.uv_texture.take().is_some();
+        picked || texture
     }
 
     /// Re-point every piece of skeleton/skin UI state at a freshly loaded `model`:

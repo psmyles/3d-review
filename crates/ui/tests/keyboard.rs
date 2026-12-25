@@ -9,7 +9,7 @@ use review_audit::RuleId;
 use review_model::{AnimationClip, ClipId, NodeKind, SceneNode, demo_cube_model};
 use review_render::DecodedImage;
 use review_ui::{
-    AuditFocus, KeyboardUse, Selection, TexturePoolEntry, WorkspaceMode, keyboard_use,
+    AuditFocus, KeyboardUse, Selection, TexturePoolEntry, UiState, WorkspaceMode, keyboard_use,
 };
 
 mod common;
@@ -194,4 +194,24 @@ fn the_shortcuts_give_way_only_where_the_interface_needs_the_key() {
     harness.pass(Vec::new());
     harness.pass(Vec::new());
     assert_eq!(using(&harness), KeyboardUse::Taken, "a box over the window");
+}
+
+#[test]
+fn esc_lets_go_of_a_finding_as_it_does_of_a_selection() {
+    let mut state = UiState::default();
+    assert!(!state.let_go(), "nothing is picked");
+
+    state.select_audit_focus(Some(AuditFocus::Rule(RuleId::Ngons)));
+    assert!(state.let_go());
+    assert_eq!(state.aud.focus, None);
+
+    state.selected_bones = vec![3];
+    assert!(state.let_go());
+    assert!(state.selected_bones.is_empty());
+
+    state.uv_texture = Some("brick.png".into());
+    assert!(!state.let_go(), "the texture is behind the UV layout only");
+    state.mode = WorkspaceMode::Uv;
+    assert!(state.let_go());
+    assert_eq!(state.uv_texture, None);
 }
