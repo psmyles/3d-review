@@ -119,11 +119,11 @@ app-notifications-update-check-failed = Couldn't check for updates: { $detail }
 
 ## The command-line tool (macOS)
 
-# At launch, while no review3d-cli is on the PATH. The menu path is the
+# Once, at the first launch without a review3d-cli on the PATH. The menu path is the
 # application menu's own item (menu-install-command-line-tool).
 app-notifications-cli-not-on-path =
-    The { $command } command is not on your PATH. Choose { $product } > Install
-    Command Line Tool... to add it.
+    To use { $product } from a terminal or a script, choose { $product } > Install
+    Command Line Tool... It adds the { $command } command.
 app-notifications-cli-installed =
     Installed the { $command } command at { $link }. Open a new terminal window to use it.
 app-notifications-cli-install-not-bundled =

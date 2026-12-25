@@ -1,5 +1,5 @@
 //! 3D Review > Install Command Line Tool (macOS): link the bundled `review3d-cli`
-//! onto the PATH, and suggest doing so at launch while it is not there.
+//! onto the PATH, and mention once, at a launch without it, that this can be done.
 //!
 //! The work itself is `review-shell-macos`'s (`install_cli`), and it can sit on
 //! the system's administrator password prompt for as long as the user leaves it
@@ -16,10 +16,11 @@ use crate::{APP_NAME, App, keys};
 
 impl App {
     /// At launch: say how to get `review3d-cli` on the PATH if a shell cannot find it.
-    /// An info card that expires on its own, since a user who never opens a terminal
-    /// has nothing to fix.
+    /// An info card that expires on its own, and only ever the once, since a user who
+    /// never opens a terminal has nothing to fix.
     pub(crate) fn suggest_cli_install(&mut self) {
-        if review_shell_macos::cli_install_offered() {
+        if review_shell_macos::cli_install_offered() && !crate::settings::cli_notice_shown() {
+            self.remember_cli_notice();
             self.notifications.info(
                 keys::app_notifications::CliNotOnPath {
                     command: CLI_NAME.to_owned(),

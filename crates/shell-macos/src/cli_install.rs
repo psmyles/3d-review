@@ -8,9 +8,9 @@
 //! Homebrew's, so a link there collides with nothing.
 //!
 //! The link points into the bundle rather than at a copy, so it updates with the
-//! app. It also breaks if the app is moved, which [`crate::cli_install_offered`]
-//! then reports at the next launch. `review3d-cli` reads nothing from beside its own
-//! executable, so being started through a link changes nothing for it.
+//! app. It also breaks if the app is moved, and installing again mends it.
+//! `review3d-cli` reads nothing from beside its own executable, so being started
+//! through a link changes nothing for it.
 //!
 //! The CLI was `review-cli` up to 0.8.0 and `3d-review-cli` in 0.9.0's pre-release
 //! builds ([`crate::RETIRED_CLI_NAMES`]), each linked beside [`crate::CLI_LINK`] under
