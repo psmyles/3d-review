@@ -138,7 +138,7 @@ impl SceneGpu {
             frame,
             &scene,
             camera,
-            self.targets(),
+            self.target_set(TargetSetId::Primary)?,
             BackbufferRect {
                 x: view.x,
                 y: view.y,
@@ -150,7 +150,7 @@ impl SceneGpu {
             frame,
             uv,
             uv_camera,
-            self.split_targets(),
+            self.target_set(TargetSetId::Split)?,
             BackbufferRect {
                 x: view.x + half,
                 y: view.y,
@@ -212,7 +212,7 @@ impl SceneGpu {
             frame,
             &opt.base,
             source_camera,
-            self.targets(),
+            self.target_set(TargetSetId::Primary)?,
             BackbufferRect {
                 x: view.x,
                 y: view.y,
@@ -244,7 +244,7 @@ impl SceneGpu {
                         frame,
                         &processed_frame,
                         processed_camera,
-                        self.split_targets(),
+                        self.target_set(TargetSetId::Split)?,
                         right_rect,
                     )
                 })
@@ -257,7 +257,7 @@ impl SceneGpu {
                     frame,
                     &opt.base,
                     processed_camera,
-                    self.split_targets(),
+                    self.target_set(TargetSetId::Split)?,
                     right_rect,
                 )
             }
@@ -318,7 +318,7 @@ impl SceneGpu {
             frame,
             solid_frame,
             opt.source_camera,
-            self.targets(),
+            self.target_set(TargetSetId::Primary)?,
             BackbufferRect::full(size),
             Some((ghost, tint)),
         )

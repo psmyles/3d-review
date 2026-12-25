@@ -181,9 +181,11 @@ impl SceneGpu {
     /// never draw it, since leaving Aud or Opt is not an event the renderer sees.
     pub(crate) fn release_overdraw(&mut self) {
         self.overdraw = None;
-        self.targets.overdraw_count = None;
-        if let Some(split) = self.split_targets.as_mut() {
-            split.overdraw_count = None;
+        for set in [&mut self.targets, &mut self.split_targets]
+            .into_iter()
+            .flatten()
+        {
+            set.overdraw_count = None;
         }
         for slot in [&mut self.active, &mut self.idle] {
             slot.views.overdraw_indices = None;
@@ -197,7 +199,9 @@ impl SceneGpu {
     /// (`sync_split_targets`).
     pub(super) fn sync_overdraw(&mut self, scene: &SceneFrame<'_>) -> GpuResult<()> {
         let active = scene.debug.overdraw.is_active();
-        self.targets.sync_overdraw_count(active)?;
+        if let Some(targets) = self.targets.as_mut() {
+            targets.sync_overdraw_count(active)?;
+        }
         if !active {
             self.overdraw = None;
             self.active.views.overdraw_indices = None;

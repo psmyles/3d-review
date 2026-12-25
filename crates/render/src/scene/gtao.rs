@@ -70,7 +70,9 @@ impl SceneGpu {
         let active = self.gtao_active(scene);
         let visibility_generation = self.active.visibility_generation;
         let slot = self.active_slot;
-        let targets = self.targets_mut(set);
+        let Some(targets) = self.target_set_mut(set) else {
+            return;
+        };
         let key = active.then(|| {
             AoKey::new(
                 camera,
@@ -268,10 +270,9 @@ impl SceneGpu {
     /// turns this into one more paced redraw (invariant 6); it goes false on its own
     /// once the average has converged.
     pub(crate) fn ao_converging(&self) -> bool {
-        self.targets.ao.converging()
-            || self
-                .split_targets
-                .as_ref()
-                .is_some_and(|split| split.ao.converging())
+        [&self.targets, &self.split_targets]
+            .into_iter()
+            .flatten()
+            .any(|set| set.ao.converging())
     }
 }

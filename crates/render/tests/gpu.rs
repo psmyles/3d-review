@@ -18,9 +18,11 @@ use review_model::{
 };
 use review_render::{
     AntiAliasing, CameraProjection, ChannelSelect, DecodedImage, EnvironmentSettings, FramingArea,
-    Gpu, GtaoSettings, OrbitCamera, Renderer, RendererConfig, SceneDebugOptions, SceneFrame,
-    SelectionView, ShadingMode, TextureSlot, TonemapSettings, ViewportBackground,
+    Gpu, GpuResult, GtaoSettings, MsaaSamples, OrbitCamera, Renderer, RendererConfig,
+    SceneDebugOptions, SceneFrame, SelectionView, ShadingMode, TextureSlot, TonemapSettings,
+    ViewportBackground,
 };
+use sokol::gfx as sg;
 
 /// sokol_gfx is one per process, so the tests take turns with it.
 static DEVICE: Mutex<()> = Mutex::new(());
@@ -28,6 +30,7 @@ static DEVICE: Mutex<()> = Mutex::new(());
 /// A windowless GPU, a renderer, and this test's turn with the device.
 struct Stage {
     renderer: Renderer,
+    anti_aliasing: AntiAliasing,
     gpu: Gpu,
     _turn: MutexGuard<'static, ()>,
 }
@@ -41,6 +44,7 @@ impl Stage {
         match Gpu::headless(width, height) {
             Ok(gpu) => Some(Self {
                 renderer: Renderer::new(RendererConfig::default()),
+                anti_aliasing: AntiAliasing::default(),
                 gpu,
                 _turn: turn,
             }),
@@ -58,6 +62,10 @@ impl Stage {
     /// Draw `model` head-on, filling the image and coloured by its textures alone,
     /// and return the picture.
     fn draw_flat(&mut self, model: &ModelData) -> Picture {
+        self.try_draw_flat(model).expect("the scene draws")
+    }
+
+    fn try_draw_flat(&mut self, model: &ModelData) -> GpuResult<Picture> {
         let (width, height) = self.gpu.size();
         let aspect_ratio = width as f32 / height as f32;
         self.renderer.camera = OrbitCamera {
@@ -89,7 +97,7 @@ impl Stage {
                 enabled: false,
                 ..TonemapSettings::default()
             },
-            anti_aliasing: AntiAliasing::default(),
+            anti_aliasing: self.anti_aliasing,
             selection: SelectionView::default(),
             hidden_meshes: &[],
             wire_meshes: &[],
@@ -109,14 +117,21 @@ impl Stage {
         };
         {
             let mut frame = self.gpu.begin_frame().expect("the backbuffer has a size");
-            self.renderer
-                .render_scene(&mut frame, &scene)
-                .expect("the scene draws");
+            self.renderer.render_scene(&mut frame, &scene)?;
             frame.begin_swapchain_pass();
             let _ = frame.finish(false);
         }
-        Picture(self.gpu.read_back().expect("the frame reads back"))
+        self.gpu.read_back().map(Picture)
     }
+}
+
+/// Take every image slot the device has left, so that the next image is refused.
+fn take_every_image_slot() -> Vec<sg::Image> {
+    let mut taken = Vec::new();
+    while sg::query_stats().total.images.free > 0 {
+        taken.push(sg::alloc_image());
+    }
+    taken
 }
 
 /// A finished frame, as RGBA8 rows.
@@ -241,6 +256,51 @@ fn a_model_with_two_hundred_textures_shows_them_all() {
     };
     let wall = tiled_wall(200);
     bind_swatches(&mut stage.renderer, &wall);
+    let picture = stage.draw_flat(&wall);
+    assert_eq!(untextured_tiles(&picture, &wall), Vec::<usize>::new());
+}
+
+/// New render targets take the place of the old ones rather than standing beside them,
+/// so neither a resize nor another anti-aliasing level needs room for both. A model
+/// that has filled the device leaves none, and a set that is refused is a blank
+/// viewport.
+#[test]
+fn new_render_targets_need_no_room_beside_the_old() {
+    let Some(mut stage) = Stage::new(256, 256) else {
+        return;
+    };
+    let wall = tiled_wall(4);
+    bind_swatches(&mut stage.renderer, &wall);
+    stage.draw_flat(&wall);
+    take_every_image_slot();
+
+    stage.gpu.resize(320, 200);
+    let picture = stage.draw_flat(&wall);
+    assert_eq!(untextured_tiles(&picture, &wall), Vec::<usize>::new());
+
+    stage.anti_aliasing.msaa = MsaaSamples::X4;
+    let picture = stage.draw_flat(&wall);
+    assert_eq!(untextured_tiles(&picture, &wall), Vec::<usize>::new());
+}
+
+/// Render targets the device refuses fail that frame with an error, in a debug build
+/// too, and the next frame asks again.
+#[test]
+fn refused_render_targets_fail_the_frame_and_are_asked_for_again() {
+    let Some(mut stage) = Stage::new(256, 256) else {
+        return;
+    };
+    let wall = tiled_wall(4);
+    bind_swatches(&mut stage.renderer, &wall);
+    stage.anti_aliasing.enabled = false;
+    stage.draw_flat(&wall);
+
+    // Anti-aliased targets take more images than the plain ones they replace.
+    let taken = take_every_image_slot();
+    stage.anti_aliasing.enabled = true;
+    assert!(stage.try_draw_flat(&wall).is_err());
+
+    taken.into_iter().for_each(sg::dealloc_image);
     let picture = stage.draw_flat(&wall);
     assert_eq!(untextured_tiles(&picture, &wall), Vec::<usize>::new());
 }

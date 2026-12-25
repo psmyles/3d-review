@@ -549,7 +549,7 @@ impl Renderer {
     /// looks at textures pays for none of it.
     fn ensure_scene(&mut self, frame: &Frame<'_>, sample_count: u32) -> GpuResult<()> {
         if self.scene.is_none() {
-            self.scene = Some(SceneGpu::new(frame.size(), frame.clamp_msaa(sample_count))?);
+            self.scene = Some(SceneGpu::new(frame.clamp_msaa(sample_count))?);
         }
         Ok(())
     }

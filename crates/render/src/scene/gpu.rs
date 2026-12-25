@@ -165,8 +165,10 @@ pub(crate) struct SceneGpu {
     pub(super) uv_texture: Option<super::uv::UvTextureGpu>,
     /// The UV viewport's checkerboard background, while it is the one picked.
     pub(super) uv_checker: Option<super::uv::UvCheckerGpu>,
-    /// Everything one view renders through.
-    pub(super) targets: TargetSet,
+    /// Everything one view renders through: made by the first frame, at the size it
+    /// renders at, and `None` again only while the device refuses to make one
+    /// ([`TargetSet::sync`]).
+    pub(super) targets: Option<TargetSet>,
     /// A second set for the Opt split's right-hand view, at the same half-width size
     /// as the first — so the two together cost what one full-width set would.
     ///
@@ -199,11 +201,9 @@ impl std::fmt::Debug for SceneGpu {
 }
 
 impl SceneGpu {
-    /// Build the scene GPU resources at `size` and `sample_count` MSAA. Called once,
-    /// on the first 3D frame, at the live AA level — so the first frame needs no
-    /// rebuild.
-    pub(crate) fn new(size: (u32, u32), sample_count: u32) -> GpuResult<Self> {
-        let (width, height) = size;
+    /// Build the scene GPU resources for `sample_count` MSAA. Called once, on the
+    /// first 3D frame, at the live AA level — so the first frame needs no rebuild.
+    pub(crate) fn new(sample_count: u32) -> GpuResult<Self> {
         let sample_count = sample_count.max(1);
         let composite_shader = shader::make(
             generated::post_shader_desc,
@@ -283,7 +283,7 @@ impl SceneGpu {
             uv_grid: VertexBuffer::pullable(&uv_grid_lines(), c"uv grid")?,
             uv_texture: None,
             uv_checker: None,
-            targets: TargetSet::new(width, height, sample_count, TargetSetId::Primary)?,
+            targets: None,
             split_targets: None,
             sample_count,
             requested_sample_count: sample_count,
@@ -324,7 +324,7 @@ impl SceneGpu {
             frame,
             scene,
             camera,
-            &self.targets,
+            self.target_set(TargetSetId::Primary)?,
             BackbufferRect::full(size),
         )
     }
