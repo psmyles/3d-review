@@ -6,6 +6,7 @@
 //! flows one way: these mutate `App`'s UI / camera state and request redraws, never
 //! the renderer's internals beyond its public camera API (invariant 2).
 
+use review_model::Bounds;
 use review_render::{ShadingMode, selection_bounds};
 use review_ui::{KeyboardUse, Selection, TexViewRequest, ViewControl, WorkspaceMode};
 use winit::event::{ElementState, KeyEvent};
@@ -298,13 +299,23 @@ impl App {
         self.redraw.requested = true;
     }
 
-    /// Frame the camera on `F`. With a mesh part (a node) selected, alternate
-    /// between framing just that part and the whole model on successive presses;
-    /// otherwise (nothing, or a material, selected) always frame the whole model.
+    /// Frame the camera on `F`.
     fn frame_camera_on_key(&mut self) {
-        // Resolve the selected part's bounds first, before the renderer is borrowed
-        // mutably (both borrow `self`). Only a node counts as a "mesh part" here.
-        let part_bounds = match self.ui.selection {
+        let target = self.next_framing();
+        if let (Some(renderer), Some(bounds)) = (self.renderer.as_mut(), target) {
+            renderer.animate_camera_to_bounds(bounds);
+        }
+    }
+
+    /// What the next `F` frames. With a mesh part (a node) selected, successive
+    /// presses alternate between just that part and the whole model; otherwise
+    /// (nothing, or a material, selected) it is always the whole model.
+    fn next_framing(&mut self) -> Option<Bounds> {
+        // `ui.bounds` is the selected clip's motion envelope while a clip is
+        // selected, else the model's own bounds — so F frames the whole motion
+        // rather than a single pose.
+        let whole = self.ui.bounds.or(self.scene_model.bounds);
+        let part = match self.ui.selection {
             // The whole selected set, so framing wraps everything highlighted
             // rather than only the last part clicked.
             Selection::Node(_) => selection_bounds(
@@ -314,22 +325,14 @@ impl App {
             ),
             _ => None,
         };
-        let target = match part_bounds {
-            Some(part) => {
-                self.frame_showing_selection = !self.frame_showing_selection;
-                if self.frame_showing_selection {
-                    Some(part)
-                } else {
-                    self.scene_model.bounds.or(Some(part))
-                }
-            }
-            // `ui.bounds` is the selected clip's motion envelope while a clip is
-            // selected, else the model's own bounds — so F frames the whole
-            // motion rather than a single pose.
-            None => self.ui.bounds.or(self.scene_model.bounds),
+        let Some(part) = part else {
+            return whole;
         };
-        if let (Some(renderer), Some(bounds)) = (self.renderer.as_mut(), target) {
-            renderer.animate_camera_to_bounds(bounds);
+        self.frame_showing_selection = !self.frame_showing_selection;
+        if self.frame_showing_selection {
+            Some(part)
+        } else {
+            whole.or(Some(part))
         }
     }
 
@@ -353,9 +356,32 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_the_interfaces, repeats, workspace_for};
-    use review_ui::{KeyboardUse, WorkspaceMode};
+    use review_model::Bounds;
+    use review_ui::{KeyboardUse, Selection, WorkspaceMode};
     use winit::keyboard::{Key, NamedKey};
+
+    use super::{is_the_interfaces, repeats, workspace_for};
+    use crate::App;
+
+    /// `F` steps between the selected part and everything, and everything is the
+    /// whole of the selected clip's motion, as it is with nothing selected.
+    #[test]
+    fn framing_steps_between_the_part_and_the_whole_clip() {
+        let mut app = App::default();
+        app.scene_model = review_model::demo_cube_model().into();
+        let cube = app.scene_model.bounds.expect("the cube has a size");
+        let motion = Bounds {
+            min: cube.min * 4.0,
+            max: cube.max * 4.0,
+        };
+        app.ui.bounds = Some(motion);
+        assert_eq!(app.next_framing(), Some(motion), "nothing is selected");
+
+        app.ui.selection = Selection::Node(0);
+        assert_eq!(app.next_framing(), Some(cube), "the part");
+        assert_eq!(app.next_framing(), Some(motion), "then everything");
+        assert_eq!(app.next_framing(), Some(cube), "and the part again");
+    }
 
     /// Holding a step command walks through its steps, as in every editor.
     #[test]
