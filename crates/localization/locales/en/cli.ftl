@@ -109,6 +109,8 @@ cli-usage-rules-explain-no-files = Give at least one file for rules explain to e
 
 ## What a run says
 
+# A command run by the name it had before, which still works.
+cli-old-command = { $old } is called { $word } now. Both names work.
 cli-results-failed = Couldn't write the results { $file }: { $reason }
 cli-jobs-unreadable = Couldn't read the job list { $file }: { $reason }
 cli-jobs-bad-line = { $file }, line { $line }: { $problem }

@@ -30,7 +30,8 @@ It is also the model half of **Asset Check**, which checks the art committed to 
 Unity project against a technical artist's rules: `check --rules`, `--results`,
 `--staged` and the `rules` commands (see [Asset Check](#asset-check) below). Up to
 0.10.0 `check` was called `audit`; every checker now has the same commands
-(Lookout's `docs/CHECKERS.md`).
+(Lookout's `docs/CHECKERS.md`). `audit` still runs it, with a line on standard error
+saying what it is called now.
 
 ## Where it is installed
 

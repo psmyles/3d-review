@@ -14,6 +14,10 @@ use asset_rules::results::{
     FileResult, Results, Severity as FindingSeverity, Status as FileStatus,
 };
 use asset_rules::rules::{FileMatch, Mode, NoProperties, RulesRepo};
+use review_audit::AuditProfile;
+use review_audit::profile::{Engine, envelope};
+use review_optimize::preset::to_json;
+use review_optimize::{OpKind, OptStack, ReduceParams};
 use serde_json::{Map, Value, json};
 
 const BINARY: &str = env!("CARGO_BIN_EXE_review3d-cli");
@@ -1414,4 +1418,157 @@ fn render_finds_its_engine_when_the_tool_is_started_through_a_link() {
         let text = String::from_utf8_lossy(&output.stderr);
         assert_eq!(status(&output), 0, "{}: {text}", program.display());
     }
+}
+
+// Launcher's 3D Review add-on (`addons/3dreview.kdl` in its repository): the lines it
+// runs, every field it reads of their reports and the words it looks for in what they
+// say. It is updated on its own, so the one already on someone's computer has to go on
+// working with every new review3d-cli.
+
+/// The words Launcher explains to an artist in its own, wherever the tool says them.
+fn said(output: &Output, words: &str) -> bool {
+    String::from_utf8_lossy(&output.stderr).contains(words)
+}
+
+#[test]
+fn launcher_optimizes_a_folder_with_a_preset() {
+    let Some(cube) = cube() else { return };
+    let folder = scratch("launcher-optimize");
+    let models = folder.join("models");
+    std::fs::create_dir_all(models.join("trees")).expect("folders");
+    let [rock, tree] = ["rock.fbx", "trees/tree.fbx"].map(|name| models.join(name));
+    for model in [&rock, &tree] {
+        std::fs::copy(&cube, model).expect("a copy of the cube");
+    }
+    let preset = folder.join("preset.json");
+    let mut stack = OptStack::default();
+    stack.push_op(OpKind::Reduce(ReduceParams::default()));
+    let json = to_json(&stack).expect("a preset");
+    std::fs::write(&preset, json).expect("the preset");
+    let [out, report_path] = ["out", "report.json"].map(|name| folder.join(name));
+    let optimize = |out: &Path, more: &[&str]| {
+        let mut line = vec!["optimize", text(&models), "--out", text(out)];
+        line.extend(["--preset", text(&preset), "--recurse"]);
+        line.extend(more);
+        line.extend(["--report", text(&report_path)]);
+        let output = run(&line);
+        (output, report(&report_path))
+    };
+    let files = |report: &Value, status: &str| -> Vec<PathBuf> {
+        let results = report["results"].as_array().expect("results");
+        let of = results.iter().filter(|entry| entry["status"] == status);
+        of.map(|entry| PathBuf::from(entry["file"].as_str().expect("a file")))
+            .collect()
+    };
+
+    let suffix = ["--suffix", "_small", "--if-exists", "replace"];
+    let (output, report) = optimize(&out, &suffix);
+    assert_eq!(status(&output), 0, "{}", stdout(&output));
+    assert!(report["problem"].is_null());
+    assert_eq!(
+        (&report["models"], &report["failed"]),
+        (&json!(2), &json!(0))
+    );
+    assert_eq!(
+        (&report["done"], &report["skipped"]),
+        (&json!(2), &json!(0))
+    );
+    let written = ["rock_small.fbx", "trees/tree_small.fbx"].map(|name| out.join(name));
+    let outputs = report["outputs"].as_array().expect("outputs").iter();
+    let outputs: Vec<&Path> = outputs
+        .map(|o| Path::new(o.as_str().expect("a file")))
+        .collect();
+    assert_eq!(outputs, written);
+    assert!(written.iter().all(|file| file.is_file()));
+
+    let (output, report) = optimize(&out, &["--suffix", "_small", "--if-exists", "skip"]);
+    assert_eq!((status(&output), &report["skipped"]), (0, &json!(2)));
+    assert_eq!(files(&report, "skipped"), [rock.clone(), tree.clone()]);
+
+    let (output, report) = optimize(&out, &["--suffix", "_small", "--if-exists", "fail"]);
+    assert_eq!((status(&output), &report["failed"]), (1, &json!(2)));
+    assert!(said(&output, "is already there"));
+
+    let (output, _) = optimize(&models, &["--if-exists", "replace"]);
+    assert_eq!(status(&output), 1);
+    assert!(said(&output, "is one of the models being optimized"));
+    assert!(said(&output, "or replace it with --replace-models"));
+    let (output, report) = optimize(&models, &["--if-exists", "replace", "--replace-models"]);
+    assert_eq!((status(&output), &report["done"]), (0, &json!(2)));
+}
+
+/// It called this `audit`, and calls it `check` since the command is called that. The
+/// report is the same whichever it was.
+#[test]
+fn launcher_audits_a_folder_with_a_saved_profile() {
+    let Some(cube) = cube() else { return };
+    let folder = scratch("launcher-audit");
+    let models = folder.join("models");
+    std::fs::create_dir_all(&models).expect("folder");
+    let model = models.join("rock.fbx");
+    std::fs::copy(&cube, &model).expect("a copy of the cube");
+    let profile = folder.join("profile.json");
+    let json = envelope::to_json(&AuditProfile::builtin(Engine::Unity)).expect("a profile");
+    std::fs::write(&profile, json).expect("the profile");
+    let report_path = folder.join("report.json");
+    let check = |word: &str, fail_on: &str| {
+        let mut line = vec![word, text(&models), "--profile", text(&profile)];
+        line.extend([
+            "--fail-on",
+            fail_on,
+            "--recurse",
+            "--report",
+            text(&report_path),
+        ]);
+        (run(&line), report(&report_path))
+    };
+    let mut reports = Vec::new();
+    for word in ["audit", "check"] {
+        for (fail_on, flagged) in [("error", false), ("warning", true), ("info", true)] {
+            let (output, mut report) = check(word, fail_on);
+            assert_eq!(status(&output), i32::from(flagged), "{word} {fail_on}");
+            assert_eq!(said(&output, "audit is called check now"), word == "audit");
+            assert!(report["problem"].is_null());
+            assert_eq!((&report["models"], &report["done"]), (&json!(1), &json!(1)));
+            assert_eq!(report["failed"], 0);
+            assert_eq!(report["results"][0]["flagged"], flagged);
+            assert_eq!(report["results"][0]["file"], text(&model));
+            assert_eq!(report["errors"], 0);
+            assert!(report["warnings"].as_u64().is_some_and(|count| count > 0));
+            assert_eq!(report["command"], "check");
+            // The only thing in it that says when it was written.
+            report["results"][0]["audit"]["created_unix"].take();
+            reports.push(report);
+        }
+    }
+    assert_eq!(
+        reports[..3],
+        reports[3..],
+        "the name it was called by shows nowhere"
+    );
+}
+
+#[test]
+fn launcher_reads_what_a_model_holds() {
+    let Some(cube) = cube() else { return };
+    let folder = scratch("launcher-info");
+    let report_path = folder.join("report.json");
+    let info = |model: &Path| {
+        let output = run(&["info", text(model), "--report", text(&report_path)]);
+        (output, report(&report_path))
+    };
+    let (output, report) = info(&cube);
+    assert_eq!(status(&output), 0);
+    let counts = ["polygons", "triangles", "vertices", "gpu_vertices"].map(|c| report[c].clone());
+    assert_eq!(counts, [6, 12, 8, 24].map(Value::from));
+
+    let pointer = folder.join("pointer.fbx");
+    let text = "version https://git-lfs.github.com/spec/v1\noid sha256:0\nsize 1\n";
+    std::fs::write(&pointer, text).expect("a pointer");
+    let (output, report) = info(&pointer);
+    assert_eq!(status(&output), 1);
+    assert!(said(&output, "Git LFS pointer"));
+    assert!(report["problem"].is_null(), "the model's, not the run's");
+    let problem = report["results"][0]["problem"].as_str().unwrap_or_default();
+    assert!(problem.contains("Git LFS pointer"), "{problem}");
 }

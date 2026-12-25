@@ -27,7 +27,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 use review_batch::Common;
-use review_batch::console::BarMode;
+use review_batch::console::{self, BarMode};
 use review_batch::run::{self, Exit, Run};
 use review_localization::{Key, tr};
 
@@ -63,6 +63,10 @@ const COMMANDS: &[Entry] = &[
     },
     Entry::of::<Rules>(),
 ];
+
+/// What a command went by before, beside its word now. The old one still runs it,
+/// since what calls it (a script, Launcher's add-on) is updated on its own.
+const OLD_WORDS: &[(&str, &str)] = &[("audit", OverModels::<Check>::WORD)];
 
 /// A command, read off a line into the type that implements this.
 pub(crate) trait Command: Default + 'static {
@@ -287,7 +291,9 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Parsed, Refused> {
             None => Ok(Parsed::Help(help::help(None, COMMANDS))),
         };
     }
-    let Some(command) = COMMANDS.iter().find(|command| command.word == first) else {
+    let renamed = OLD_WORDS.iter().find(|(old, _)| *old == first);
+    let word = renamed.map_or(first.as_ref(), |(_, word)| *word);
+    let Some(command) = COMMANDS.iter().find(|command| command.word == word) else {
         return Err(refused(if first.starts_with('-') {
             k::usage_unknown_option(first.into_owned())
         } else {
@@ -307,12 +313,19 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Parsed, Refused> {
     if asks_for_help && command.word != render::WORD {
         return Ok(Parsed::Help(help::help(Some(command), COMMANDS)));
     }
-    (command.read)(rest.to_vec())
-        .map(Parsed::Run)
-        .map_err(|message| Refused {
-            message,
-            command: Some(command.word),
-        })
+    let work = (command.read)(rest.to_vec()).map_err(|message| Refused {
+        message,
+        command: Some(command.word),
+    })?;
+    Ok(Parsed::Run(match renamed {
+        None => work,
+        Some((old, word)) => Box::new(move || {
+            let old = (*old).to_owned();
+            let word = (*word).to_owned();
+            console::warn(&k::OldCommand { old, word }.text());
+            work()
+        }),
+    }))
 }
 
 /// The files `args` name for a run to write its account to, whatever else is wrong
@@ -533,6 +546,7 @@ mod tests {
         assert!(help("rules explain -h").contains("rules explain"));
         assert!(help("--help").contains("--version"));
         assert!(matches!(parse(&words("--version")), Ok(Parsed::Version)));
+        assert_eq!(help("audit --help"), help("check --help"));
     }
 
     #[test]
