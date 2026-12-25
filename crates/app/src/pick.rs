@@ -107,7 +107,7 @@ impl App {
             camera.aspect_ratio = size.x / size.y.max(1.0);
             let (model, bvh) = match self.opt_level_pick() {
                 Some(level) => level,
-                None => (self.scene_model.as_ref(), self.scene_bvh.as_deref()?),
+                None => (self.scene.model.as_ref(), self.scene.bvh.as_deref()?),
             };
             return Some(PickView {
                 camera,
@@ -135,7 +135,7 @@ impl App {
                 Some(level) => level,
                 // Before a run lands the renderer draws the source into both
                 // halves, so a pick on the right must target it too.
-                None => (self.scene_model.as_ref(), self.scene_bvh.as_deref()?),
+                None => (self.scene.model.as_ref(), self.scene.bvh.as_deref()?),
             };
             return Some(PickView {
                 camera,
@@ -158,8 +158,8 @@ impl App {
             camera.aspect_ratio = size.x / size.y.max(1.0);
             return Some(PickView {
                 camera,
-                model: self.scene_model.as_ref(),
-                bvh: self.scene_bvh.as_deref()?,
+                model: self.scene.model.as_ref(),
+                bvh: self.scene.bvh.as_deref()?,
                 origin,
                 size,
                 posed: self.animation.active,
@@ -173,9 +173,9 @@ impl App {
             // what a click is aiming at.
             WorkspaceMode::Opt => match self.opt_overlay_pick() {
                 Some(level) => level,
-                None => (self.scene_model.as_ref(), self.scene_bvh.as_deref()?),
+                None => (self.scene.model.as_ref(), self.scene.bvh.as_deref()?),
             },
-            _ => (self.scene_model.as_ref(), self.scene_bvh.as_deref()?),
+            _ => (self.scene.model.as_ref(), self.scene.bvh.as_deref()?),
         };
         Some(PickView {
             camera: renderer.camera,
@@ -279,7 +279,7 @@ impl App {
                     .is_none_or(|isolated| isolated.is_empty() || isolated.contains(&node))
         };
 
-        let hit = match (view.posed, self.posed_pick.as_ref()) {
+        let hit = match (view.posed, self.scene.posed_pick.as_ref()) {
             (true, Some((_, posed))) => {
                 let ctx = self.animation.context()?;
                 posed.pick(
@@ -305,26 +305,22 @@ impl App {
     /// it is looked at, and a static model never builds one at all.
     fn sync_posed_pick(&mut self) {
         if !self.animation.active || !self.ui.mode.shows_pose() {
-            self.posed_pick = None;
+            self.scene.posed_pick = None;
             return;
         }
-        let key = (self.scene_revision, self.animation.pose_revision);
-        if self
-            .posed_pick
-            .as_ref()
-            .is_some_and(|(seen, _)| *seen == key)
-        {
+        let pose = self.animation.pose_revision;
+        if (self.scene.posed_pick.as_ref()).is_some_and(|(seen, _)| *seen == pose) {
             return;
         }
-        let Some(bvh) = self.scene_bvh.as_deref() else {
+        let Some(bvh) = self.scene.bvh.as_deref() else {
             return;
         };
         let Some(ctx) = self.animation.context() else {
             return;
         };
         let _z = crate::prof::zone!("Build Posed Pick");
-        let posed = PosedScene::build(bvh, &self.scene_model, ctx, &self.animation.deform);
-        self.posed_pick = Some((key, posed));
+        let posed = PosedScene::build(bvh, &self.scene.model, ctx, &self.animation.deform);
+        self.scene.posed_pick = Some((pose, posed));
     }
 
     /// Resolve what the pointer is over, if a move has left one pending.

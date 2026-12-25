@@ -103,7 +103,7 @@ impl App {
     /// Advance the clock while playing, then re-evaluate the pose when the
     /// selected clip or the time moved. Runs once per frame from `render`.
     pub(crate) fn tick_animation(&mut self) {
-        let model = self.scene_model.clone();
+        let model = self.scene.model.clone();
         // A handful of `Arc`s, cloned so a clip can be held while the playback
         // state beside it changes.
         let attached = self.ui.attached_animations.clone();
@@ -121,11 +121,11 @@ impl App {
             return;
         }
 
-        let rebuilt = anim.model_revision != self.scene_revision;
+        let rebuilt = anim.model_revision != self.scene.revision;
         if rebuilt {
             anim.context = Some(AnimContext::new(&model));
             anim.pose = Pose::new(&model);
-            anim.model_revision = self.scene_revision;
+            anim.model_revision = self.scene.revision;
             anim.evaluated = None;
             anim.last_tick = None;
         }
@@ -199,14 +199,14 @@ impl App {
         let key = state
             .selected_clip
             .filter(|_| state.show_curves && self.ui.mode.shows_pose())
-            .map(|clip| (self.scene_revision, clip));
+            .map(|clip| (self.scene.revision, clip));
         let anim = &mut self.animation;
         if anim.paths.as_ref().map(|paths| paths.key) == key {
             return;
         }
         // Sampled against the context `tick_animation` built for this very
         // model; a load that landed since waits a frame for its own.
-        let model = &self.scene_model;
+        let model = &self.scene.model;
         let clips = Clips::new(model, &self.ui.attached_animations);
         let next = key.and_then(|key| {
             let context = anim
@@ -232,7 +232,7 @@ impl App {
             return Vec::new();
         };
         anim::selected_paths(
-            &self.scene_model,
+            &self.scene.model,
             &sampled.paths,
             &self.ui.selected_bone_nodes(),
             &self.ui.selected_node_set(),
@@ -244,7 +244,7 @@ impl App {
     /// pause itself is never counted as elapsed time.
     pub(crate) fn toggle_playback(&mut self) {
         let attached = self.ui.attached_animations.clone();
-        let clips = Clips::new(&self.scene_model, &attached);
+        let clips = Clips::new(&self.scene.model, &attached);
         let state = &mut self.ui.animation;
         let Some(clip) = state.selected_clip.and_then(|id| clips.get(id)) else {
             return;
@@ -257,7 +257,7 @@ impl App {
     /// frame rate, pausing playback.
     pub(crate) fn step_frame(&mut self, delta: i64) {
         let attached = self.ui.attached_animations.clone();
-        let clips = Clips::new(&self.scene_model, &attached);
+        let clips = Clips::new(&self.scene.model, &attached);
         let state = &mut self.ui.animation;
         let Some(clip) = state.selected_clip.and_then(|id| clips.get(id)) else {
             return;

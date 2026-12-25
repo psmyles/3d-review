@@ -101,7 +101,7 @@ impl App {
             let now = Instant::now();
             // Only on the empty start state: a skeleton with no mesh has no vertices
             // either, and a double-click there is a click on the model.
-            if self.scene_model.is_empty() && self.pointer.is_double_click(now) {
+            if self.scene.model.is_empty() && self.pointer.is_double_click(now) {
                 self.open_model_from_dialog();
                 self.pointer.end_drag();
                 return;

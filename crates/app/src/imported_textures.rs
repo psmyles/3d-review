@@ -61,16 +61,16 @@ impl App {
     /// Find and decode the textures the model on screen names, now that the
     /// capture naming them has landed.
     pub(crate) fn load_imported_textures(&mut self) {
-        let Some(extras) = self.scene_extras.clone() else {
+        let Some(extras) = self.scene.extras.clone() else {
             return;
         };
-        let model = Arc::clone(&self.scene_model);
+        let model = Arc::clone(&self.scene.model);
         if !names_textures(&model) {
             // Which, for a model opened again, may be news.
             self.set_file_textures(&[]);
             return;
         }
-        let model_path = self.scene_files.first().cloned();
+        let model_path = self.scene.files.first().cloned();
         let (activity, job) = self.begin_job(
             JobKind::ModelTextures,
             review_localization::tr(keys::app_notifications::LOADING_TEXTURES),
@@ -159,7 +159,8 @@ impl App {
             return;
         }
         let model = self
-            .scene_files
+            .scene
+            .files
             .first()
             .map(|path| file_label(path))
             .unwrap_or_default();

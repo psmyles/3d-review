@@ -234,10 +234,10 @@ impl App {
 
             let raw_input = egui_state.take_egui_input(window);
             let camera = renderer.camera;
-            let scene_model = self.scene_model.clone();
+            let scene_model = self.scene.model.clone();
             // Both the dimension labels' occlusion and the viewport pick read
             // this one index, built on the import worker; `None` until it lands.
-            let occlusion_bvh = self.scene_bvh.as_deref();
+            let occlusion_bvh = self.scene.bvh.as_deref();
             // Supplied for the whole Opt workspace, not only once a level exists:
             // the split lays out two halves either way, drawing the source into both
             // until a run lands, so its labels need that half's camera regardless.
@@ -475,8 +475,8 @@ impl App {
     /// before the renderer is borrowed.
     fn scene_inputs(&mut self, ppp: f32) -> SceneInputs {
         SceneInputs {
-            model: Arc::clone(&self.scene_model),
-            model_revision: self.scene_revision,
+            model: Arc::clone(&self.scene.model),
+            model_revision: self.scene.revision,
             look: self.ui.scene_look(),
             selection: self.ui.selection_view(),
             hidden_meshes: self.surface_hidden_nodes(),
@@ -954,6 +954,7 @@ mod tests {
         GpuFault, SceneInputs, UndeliveredTextures, UvLayout, ViewportContents, scene_viewport_px,
     };
     use crate::App;
+    use crate::scene::Scene;
     use review_audit::{
         AuditReport, DiagnosticView, ElementSet, Offender, RangeSet, RuleId, RuleResult, Severity,
         Status, Threshold,
@@ -1076,7 +1077,7 @@ mod tests {
         let model = review_model::demo_skinned_cube_model();
         let rest = anim::rest_deform(&model).expect("a skinned model is posed at rest");
         let mut app = App {
-            scene_model: Arc::new(model),
+            scene: Scene::showing(model),
             ..App::default()
         };
         app.tick_animation();
@@ -1090,7 +1091,7 @@ mod tests {
     #[test]
     fn a_uv_finding_is_shown_on_both_halves_of_the_issues_view_only() {
         let mut app = App {
-            scene_model: Arc::new(review_model::demo_cube_model()),
+            scene: Scene::showing(review_model::demo_cube_model()),
             ..App::default()
         };
         app.ui.mode = WorkspaceMode::Aud;

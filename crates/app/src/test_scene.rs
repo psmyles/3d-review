@@ -21,7 +21,7 @@ pub(crate) fn viewer() -> App {
 
 /// The part of the model on screen called `name`.
 pub(crate) fn part(app: &App, name: &str) -> usize {
-    let nodes = &app.scene_model.nodes;
+    let nodes = &app.scene.model.nodes;
     let found = nodes.iter().position(|node| node.name == name);
     found.unwrap_or_else(|| panic!("no part is called {name}"))
 }

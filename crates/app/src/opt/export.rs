@@ -161,16 +161,16 @@ impl App {
             .opt
             .as_ref()
             .is_some_and(OptSubsystem::processed_with_capture);
-        let extras = self.scene_extras.clone().filter(|_| with_capture);
+        let extras = self.scene.extras.clone().filter(|_| with_capture);
 
         self.ask(Dialog::ExportOpt {
             export: ExportRequest {
                 result,
-                source: Arc::clone(&self.scene_model),
+                source: Arc::clone(&self.scene.model),
                 extras,
                 options: self.ui.opt.stack.export,
             },
-            name: suggested_name(&self.scene_model.name),
+            name: suggested_name(&self.scene.model.name),
         });
     }
 
@@ -178,7 +178,7 @@ impl App {
     /// is asked about before anything is written: the picker has only said that a
     /// file of that name exists, not that it is the model they are looking at.
     pub(crate) fn export_to(&mut self, path: PathBuf, export: ExportRequest) {
-        match replaced_open_file(&export.files(&path), &self.scene_files) {
+        match replaced_open_file(&export.files(&path), &self.scene.files) {
             Some(file) => {
                 let file = crate::loading::file_label(file);
                 self.ask(Dialog::ReplaceOpenFile { path, export, file });
@@ -369,7 +369,7 @@ mod tests {
         let mut stack = OptStack::default();
         stack.push_op(operation);
         let result = process(ProcessInput {
-            model: &app.scene_model,
+            model: &app.scene.model,
             stack: &stack,
             render_vertex_size: 64,
             hidden_nodes: &[],
@@ -377,7 +377,7 @@ mod tests {
         });
         ExportRequest {
             result: Arc::new(result.expect("the test scene is processed")),
-            source: Arc::clone(&app.scene_model),
+            source: Arc::clone(&app.scene.model),
             extras: None,
             options: ExportOptions::default(),
         }
@@ -471,13 +471,13 @@ mod tests {
         let mut app = viewer();
         app.opt = Some(OptSubsystem::default());
         scene.open_in(&mut app);
-        let before = Arc::clone(&app.scene_model);
+        let before = Arc::clone(&app.scene.model);
         let settled = Instant::now() + 2 * RELOAD_SETTLE;
 
         app.replace_open_file(scene.model(), optimized(&app), true);
         app.model_file_changed(&scene.model());
         app.reload_if_due(settled);
-        assert!(Arc::ptr_eq(&app.scene_model, &before));
+        assert!(Arc::ptr_eq(&app.scene.model, &before));
 
         scene.export(&[named("Body"), named("Door")], &PAINT);
         app.model_file_changed(&scene.model());
@@ -493,7 +493,7 @@ mod tests {
         scene.export(&[named("Body")], &PAINT);
         let mut app = viewer();
         scene.open_in(&mut app);
-        let before = Arc::clone(&app.scene_model);
+        let before = Arc::clone(&app.scene.model);
         let settled = Instant::now() + 2 * RELOAD_SETTLE;
         let activity = app.notifications.begin_activity("");
         app.opt = Some(OptSubsystem {
@@ -507,7 +507,7 @@ mod tests {
         scene.export(&[named("Body"), named("Door")], &PAINT);
         app.model_file_changed(&scene.model());
         app.reload_if_due(settled);
-        assert!(Arc::ptr_eq(&app.scene_model, &before));
+        assert!(Arc::ptr_eq(&app.scene.model, &before));
 
         // It wrote nothing after all, so the change was somebody else's.
         app.handle_opt_exported(OptExported {

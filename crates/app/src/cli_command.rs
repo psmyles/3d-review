@@ -23,7 +23,7 @@ impl App {
 
     /// Copy that command with the stack `preset` holds.
     pub(crate) fn copy_optimize_command_with(&mut self, preset: &str) {
-        if let Some(model) = self.scene_files.first() {
+        if let Some(model) = self.scene.files.first() {
             let command = optimize_command(Shell::HERE, model, preset);
             self.copy_command(command);
         }
@@ -45,7 +45,7 @@ impl App {
 
     /// Copy that command with `profile`, a built-in one's name or a file.
     pub(crate) fn copy_check_command_with(&mut self, profile: &str) {
-        if let Some(model) = self.scene_files.first() {
+        if let Some(model) = self.scene.files.first() {
             let command = check_command(Shell::HERE, model, profile);
             self.copy_command(command);
         }
@@ -153,13 +153,17 @@ mod tests {
 
     use super::*;
     use crate::dialog::DialogAnswer;
+    use crate::scene::Scene;
     use crate::test_scene::TestScene;
 
     /// A viewer with `model` open, and a clipboard the test can read.
     fn viewer_with(model: PathBuf) -> App {
         App {
             egui_ctx: Some(egui::Context::default()),
-            scene_files: vec![model],
+            scene: Scene {
+                files: vec![model],
+                ..Scene::default()
+            },
             ..App::default()
         }
     }

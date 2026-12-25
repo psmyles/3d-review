@@ -46,6 +46,7 @@ use review_render::Renderer;
 use crate::dialog::Dialog;
 use crate::jobs::JobKind;
 use crate::paths::{FileStamp, same_file};
+use crate::scene::Scene;
 use crate::{APP_NAME, App, keys};
 
 mod classify;
@@ -175,7 +176,7 @@ impl App {
     /// Changed Files** on, is opened again once it has settled ([`RELOAD_SETTLE`]
     /// after its last change), so a save is read once, whole.
     pub(crate) fn model_file_changed(&mut self, changed: &Path) {
-        let model = self.scene_files.first();
+        let model = self.scene.files.first();
         if self.ui.reload_changed_files && model.is_some_and(|model| model == changed) {
             self.loads.reload_due = Some(Instant::now() + RELOAD_SETTLE);
         }
@@ -185,11 +186,12 @@ impl App {
     /// the model on screen, the change it raises is not one to open it for.
     pub(crate) fn wrote_file(&mut self, file: &Path, stamp: FileStamp) {
         if self
-            .scene_files
+            .scene
+            .files
             .first()
             .is_some_and(|model| same_file(model, file))
         {
-            self.model_written = Some(stamp);
+            self.scene.written = Some(stamp);
         }
     }
 
@@ -207,7 +209,7 @@ impl App {
         if now < due {
             return Some(due);
         }
-        let Some(model) = self.scene_files.first() else {
+        let Some(model) = self.scene.files.first() else {
             self.loads.reload_due = None;
             return None;
         };
@@ -215,11 +217,11 @@ impl App {
             return None;
         }
         self.loads.reload_due = None;
-        if self.model_written.is_some() && self.model_written == FileStamp::of(model) {
+        if self.scene.written.is_some() && self.scene.written == FileStamp::of(model) {
             log::info!("{} is as the viewer exported it", model.display());
         } else if self.ui.reload_changed_files {
             log::info!("{} changed on disk; reloading", model.display());
-            self.open_files(self.scene_files.clone(), OpenIntent::Reload);
+            self.open_files(self.scene.files.clone(), OpenIntent::Reload);
         }
         None
     }
@@ -431,13 +433,14 @@ impl App {
         // screen.
         self.loads.model.fetch_add(1, Ordering::Relaxed);
         self.stop_jobs(JobKind::Measure);
-        self.scene_model = model;
-        self.scene_files = files;
-        self.model_written = None;
-        // The capture describing this model arrives on its own event a moment
-        // later; the previous model's must not stand in for it.
-        self.scene_extras = None;
-        self.scene_revision = self.next_model_revision();
+        // All that was known about the outgoing model goes with it; what is measured
+        // about this one arrives on its own events a moment later.
+        self.scene = Scene {
+            model,
+            files,
+            revision: self.next_model_revision(),
+            ..Scene::default()
+        };
         if reload {
             // The stack is the one it was, so the row picked in it still is too.
             let stack_row = self.ui.opt.selected;
@@ -464,10 +467,6 @@ impl App {
     /// `model`, the one about to be shown. Part of [`Self::replace_scene_model`],
     /// which is the only caller, and which puts back what a `reload` keeps.
     fn reset_ui_for_new_model(&mut self, model: &ModelData, reload: bool) {
-        // Indexes the outgoing model's triangles; the worker rebuilds it for the
-        // incoming one a moment after it is drawn.
-        self.scene_bvh = None;
-        self.posed_pick = None;
         // Picking is a tool, not a document edit: a new file starts in View, so
         // opening one can never leave a stray click selecting something.
         self.ui.tool = review_ui::ViewportTool::View;
@@ -575,15 +574,15 @@ mod tests {
         let mut app = viewer();
         scene.open_in(&mut app);
         // An attached file is one more of the session's files.
-        app.scene_files.push(attached.model());
-        let before = Arc::clone(&app.scene_model);
+        app.scene.files.push(attached.model());
+        let before = Arc::clone(&app.scene.model);
         let settled = Instant::now() + 2 * RELOAD_SETTLE;
 
         std::fs::write(scene.model(), "half of a").expect("write the broken file");
         app.model_file_changed(&scene.model());
         app.reload_if_due(settled);
-        assert!(Arc::ptr_eq(&app.scene_model, &before));
-        assert_eq!(app.scene_files, [scene.model(), attached.model()]);
+        assert!(Arc::ptr_eq(&app.scene.model, &before));
+        assert_eq!(app.scene.files, [scene.model(), attached.model()]);
 
         scene.export(&[named("Body"), named("Door")], &PAINT);
         app.model_file_changed(&scene.model());
@@ -600,7 +599,7 @@ mod tests {
         scene.export(&[named("Body")], &PAINT);
         let mut app = viewer();
         scene.open_in(&mut app);
-        let before = Arc::clone(&app.scene_model);
+        let before = Arc::clone(&app.scene.model);
         let settled = Instant::now() + 2 * RELOAD_SETTLE;
         // Another file, being read on its worker.
         let (activity, job) = app.begin_job(JobKind::Read, "");
@@ -610,7 +609,7 @@ mod tests {
         app.model_file_changed(&scene.model());
         app.reload_if_due(settled);
         assert!(!job.is_cancelled(), "still being read");
-        assert!(Arc::ptr_eq(&app.scene_model, &before));
+        assert!(Arc::ptr_eq(&app.scene.model, &before));
 
         app.handle_files_parsed(FilesParsed {
             job,
@@ -636,7 +635,7 @@ mod tests {
         let (activity, job) = app.begin_job(JobKind::Read, "");
         app.loads.parsing = Some(OpenIntent::NewSession);
         app.open_files(vec![scene.model()], OpenIntent::Drop);
-        assert!(app.scene_model.is_empty(), "it waits its turn");
+        assert!(app.scene.model.is_empty(), "it waits its turn");
 
         let lost = scene.file("Lost.fbx");
         let failed = move |reason| {
@@ -701,7 +700,7 @@ mod tests {
             app.loads.gather(scene.model(), intent);
             app.loads.gather(walk, intent);
             app.open_gathered_files();
-            assert_eq!(app.scene_files, [scene.model()], "{intent:?}");
+            assert_eq!(app.scene.files, [scene.model()], "{intent:?}");
             assert!(app.loads.gathered.is_empty(), "nothing is left to open");
         }
     }

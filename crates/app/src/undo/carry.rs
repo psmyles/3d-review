@@ -414,7 +414,7 @@ impl App {
         // An edit made since the last frame is one more thing to carry, and only
         // means something while the old version is the one on screen.
         self.flush_pending_edit();
-        let moved = Rematch::between(&self.scene_model, model);
+        let moved = Rematch::between(&self.scene.model, model);
         self.report_dropped_edits(&moved);
 
         let was = std::mem::take(&mut self.file_materials);
@@ -516,7 +516,7 @@ impl App {
     /// to go for, one line each: what took the most work first.
     fn dropped_edits(&self, moved: &Rematch) -> Vec<String> {
         use keys::app_notifications as k;
-        let model = &self.scene_model;
+        let model = &self.scene.model;
         let live = self.undo.baseline();
         let gone_parts = |mut nodes: Vec<usize>| -> Vec<String> {
             nodes.retain(|&node| moved.node(node).is_none());
@@ -583,7 +583,8 @@ impl App {
             log::warn!("not carried over to the changed file: {line}");
         }
         let file = self
-            .scene_files
+            .scene
+            .files
             .first()
             .map(|path| file_label(path))
             .unwrap_or_default();
@@ -611,7 +612,7 @@ mod tests {
     }
 
     fn paint(app: &App, name: &str) -> usize {
-        let materials = &app.scene_model.materials;
+        let materials = &app.scene.model.materials;
         let found = materials.iter().position(|m| m.name == name);
         found.unwrap_or_else(|| panic!("no material is called {name}"))
     }
@@ -788,7 +789,7 @@ mod tests {
 
         let next = scene.export(&[Part("Body", None, "Wood")], &[wood()]);
         let next = review_import::load_model(&next).expect("the new version reads");
-        let dropped = app.dropped_edits(&Rematch::between(&app.scene_model, &next));
+        let dropped = app.dropped_edits(&Rematch::between(&app.scene.model, &next));
         assert_eq!(dropped.len(), 4, "{dropped:?}");
         assert!(dropped[0].contains("Glass"), "{dropped:?}");
         assert!(dropped[1..].iter().all(|line| line.contains("Door")));
@@ -822,8 +823,8 @@ mod tests {
         let mut app = viewer();
         scene.open_in(&mut app);
         // Back to the moment before they landed.
-        let extras = app.scene_extras.take();
-        let model = Arc::clone(&app.scene_model);
+        let extras = app.scene.extras.take();
+        let model = Arc::clone(&app.scene.model);
         app.reset_texture_state();
         app.start_materials(&model);
         app.reset_undo_history();
@@ -831,7 +832,7 @@ mod tests {
         edit(&mut app, |app| set_roughness(app, "Wood", 0.25));
         edit(&mut app, |app| assign(app, "Trim", rust.clone()));
 
-        app.scene_extras = extras;
+        app.scene.extras = extras;
         app.load_imported_textures();
         assert_eq!(worn(&app, "Wood").as_deref(), Some("wood.png"));
         assert_eq!(
