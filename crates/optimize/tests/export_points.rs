@@ -216,9 +216,7 @@ fn fold(bases: [Basis; 2]) -> String {
 #[test]
 fn a_hard_edge_is_no_tear() {
     let dir = temp_dir("points_fold");
-    let Some((source, extras)) = import(&dir, "fold", &fold([UP, DOWN_THE_SIDE])) else {
-        return;
-    };
+    let (source, extras) = import(&dir, "fold", &fold([UP, DOWN_THE_SIDE]));
     let path = dir.join("fold_out.fbx");
     // The order of the triangles is the source's own, so that corner is compared
     // with corner.
@@ -261,9 +259,7 @@ fn an_open_seam_stays_open() {
         .replace("Vertices: *18", "Vertices: *24")
         .replace("1,0,-1,1,1,-1", "1,0,-1,1,1,-1,1,0,0,1,1,0")
         .replace("1,4,5,-3", "6,4,5,-8");
-    let Some((source, extras)) = import(&dir, "open", &text) else {
-        return;
-    };
+    let (source, extras) = import(&dir, "open", &text);
     assert_eq!(points(&source), BTreeMap::from([("Fold", 8)]));
     let path = dir.join("open_out.fbx");
     let back = written(&source, Some(&extras), OpKind::VertexCache, &path);
@@ -274,9 +270,7 @@ fn an_open_seam_stays_open() {
 #[test]
 fn a_colour_on_one_corner_is_written() {
     let dir = temp_dir("points_colour");
-    let Some((mut source, _)) = import(&dir, "plain", &fold([UP, DOWN_THE_SIDE])) else {
-        return;
-    };
+    let (mut source, _) = import(&dir, "plain", &fold([UP, DOWN_THE_SIDE]));
     // The second quad's corner at point 1, which the first quad has reached before.
     source.vertices[4].vertex_color = Vec4::new(1.0, 0.0, 0.0, 1.0);
     let path = dir.join("plain_out.fbx");
@@ -290,9 +284,7 @@ fn a_colour_on_one_corner_is_written() {
 fn a_mirrored_seam_keeps_both_tangents() {
     let dir = temp_dir("points_tangents");
     let mirrored = [Vec3::Z, Vec3::NEG_X];
-    let Some((source, extras)) = import(&dir, "mirrored", &fold([UP, mirrored])) else {
-        return;
-    };
+    let (source, extras) = import(&dir, "mirrored", &fold([UP, mirrored]));
     let path = dir.join("mirrored_out.fbx");
     let back = written(&source, Some(&extras), OpKind::VertexCache, &path);
     assert_eq!(points(&back), BTreeMap::from([("Fold", 6)]));
@@ -321,9 +313,7 @@ fn an_edge_that_becomes_hard_stays_one_edge() {
     let text = fold([soft, soft])
         .replace(CUT, JOINED)
         .replace(&links(&[(4000, 1000)]), "");
-    let Some((source, extras)) = import(&dir, "soft", &text) else {
-        return;
-    };
+    let (source, extras) = import(&dir, "soft", &text);
     let path = dir.join("soft_out.fbx");
     written(&source, Some(&extras), OpKind::VertexCache, &path);
     let text = std::fs::read_to_string(&path).expect("ASCII output");
@@ -338,7 +328,7 @@ fn an_edge_that_becomes_hard_stays_one_edge() {
         back.vertices.iter().any(|vertex| vertex.normal == Vec3::X),
         "the edge is hard"
     );
-    let (_, back) = load_full(&path).expect("the FBX reads back");
+    let (_, back) = load_full(&path);
     let part = back.meshes.first().expect("a part");
     assert_eq!(part.edges.len(), 7);
     let hard = part.edge_smoothing.iter().filter(|&&smooth| !smooth);

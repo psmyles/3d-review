@@ -410,7 +410,7 @@ index a hook reads is the one git itself is committing.
           "rule": "geometry.triangle_budget", "severity": "error", "title": "Triangle budget",
           "what": "Parts, or the whole file, with more triangles than the profile allows. Found in one object. Measured 8200; the profile allows at most 5000.",
           "why": "Triangles cost memory and draw time on every frame the asset is seen.",
-          "how": "Reduce the mesh, or split detail into LODs. The Opt workspace can do both.",
+          "how": "Reduce the mesh, or split detail into LODs. In the Opt workspace, Reduce does the first and Generate LODs the second.",
           "note": "Quest budget for props.",
           "measured": { "value": 8200, "unit": "count", "total": 1 },
           "limit": { "max": 5000, "unit": "count" },
