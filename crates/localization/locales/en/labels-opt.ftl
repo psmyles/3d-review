@@ -282,6 +282,8 @@ labels-opt-opt-unavailable = Mesh optimization is not available in this build.
 labels-opt-preset-newer = This preset was saved by a newer version of the viewer.
     It is version { $found }, and this build understands up to version { $supported }.
     Open it with the version that saved it, or set the operations up again here.
+labels-opt-glb-too-large = The model is too big for a glb, which can hold 4 GB at most.
+    Export it as FBX, or write each level to its own file.
 
 ## A preset loaded against another model
 

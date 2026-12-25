@@ -29,7 +29,8 @@ game loads.
 
 FBX files are written as FBX version 7.7, in the same unit the original file
 used. glb files are in metres with +Y up, as glTF always is; a model from FBX is
-turned into those axes.
+turned into those axes. A glb can hold 4 GB at most, and a bigger model is not
+written: export it as FBX, or write each level to its own file.
 
 ## What the export keeps
 
