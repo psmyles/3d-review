@@ -1,8 +1,8 @@
 ; Inno Setup script for 3D Review.
 ;
 ; Do not run this directly — invoke packaging\build-windows-installer.ps1, which builds
-; the release exe, reads product.json (the canonical source of product identity)
-; and passes the values below as /D defines. Defaults are provided so the script
+; the programs product.json lists into target\package-windows, and passes the rest of
+; that file (the canonical source of product identity) as the /D defines below. Defaults are provided so the script
 ; can also be opened standalone in the Inno Setup IDE for editing.
 ;
 ; Requires Inno Setup 6 (ISCC.exe). https://jrsoftware.org/isdl.php
@@ -104,20 +104,21 @@ Name: "desktopicon"; GroupDescription: "Additional icons:"; \
   Description: "Create a desktop shortcut"; Flags: unchecked
 
 [Files]
-; The exe carries almost everything: toolbar/window icons, the baked lighting
-; maps, the message catalogs and every manual page's *text* are all
-; include_bytes!-embedded.
-Source: "..\target\release\{#MyAppExe}"; DestDir: "{app}"; Flags: ignoreversion
-; The console tool (docs\cli.md): the Opt and Aud workspaces for scripts,
-; pipelines and Launcher. Beside the viewer, so anything that finds the install
-; through its Uninstall key's InstallLocation finds this too.
-Source: "..\target\release\review3d-cli.exe"; DestDir: "{app}"; Flags: ignoreversion
-; `review3d-cli render`'s engine, which review3d-cli looks for beside itself.
-Source: "..\target\release\review-snapshot.exe"; DestDir: "{app}"; DestName: "review3d-render.exe"; Flags: ignoreversion
-; The updater (crates\update, on app-update): the viewer starts it at launch, and
-; it installs newer GitHub releases in the background by running this Setup
-; silently, after renaming every installed file to .old so none is in use.
-Source: "..\target\release\review3d-update.exe"; DestDir: "{app}"; Flags: ignoreversion
+; Every program product.json lists for Windows, as build-windows-installer.ps1
+; gathered them:
+;   - the viewer. It carries almost everything: toolbar/window icons, the baked
+;     lighting maps, the message catalogs and every manual page's *text* are all
+;     include_bytes!-embedded;
+;   - review3d-cli.exe, the console tool (docs\cli.md): the Opt and Aud workspaces
+;     for scripts, pipelines and Launcher. Beside the viewer, so anything that finds
+;     the install through its Uninstall key's InstallLocation finds this too;
+;   - review3d-render.exe, the engine behind `review3d-cli render`, which looks for
+;     it beside itself;
+;   - review3d-update.exe, the updater (crates\update, on app-update). The viewer
+;     starts it at launch, and it installs newer GitHub releases in the background by
+;     running this Setup silently, after renaming every installed file to .old so
+;     none is in use.
+Source: "..\target\package-windows\*.exe"; DestDir: "{app}"; Flags: ignoreversion
 ; The manual's images are the one exception (invariant 12): embedding
 ; screenshots would put megabytes in a binary whose startup time is a feature.
 ; An install without them still shows every page — each image renders as its

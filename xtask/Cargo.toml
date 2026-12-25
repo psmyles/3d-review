@@ -17,5 +17,9 @@ image.workspace = true
 # product.json, the one place the product's name and file type are set.
 serde_json.workspace = true
 
+# tests/shipped_programs.rs reads product.json and cargo's own metadata.
+[dev-dependencies]
+serde_json.workspace = true
+
 [lints]
 workspace = true

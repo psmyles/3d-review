@@ -10,17 +10,16 @@
 #                                        it; <dir> must not exist yet
 #
 # The tarball unpacks to one folder, `<exe>-<version>-linux-x86_64/`, with the viewer
-# (`3d-review`) and the console tool (`review3d-cli`, docs/cli.md) at its top, the
-# manual's pictures in `docs/` beside them (where the viewer's Help looks), and the
-# licence notices. There is no installer: unpack it anywhere, put the folder on PATH or
-# point a tool at the binary. A project that keeps its helpers in a folder of its own
-# (a git-ignored `tools/`, say) unpacks it there. `cargo xtask register` installs the
-# same folder for the current user, through --stage (D32).
+# (`3d-review`), the console tool (`review3d-cli`, docs/cli.md) and its render engine
+# at its top, the manual's pictures in `docs/` beside them (where the viewer's Help
+# looks), and the licence notices. There is no installer: unpack it anywhere, put the
+# folder on PATH or point a tool at the binary. A project that keeps its helpers in a
+# folder of its own (a git-ignored `tools/`, say) unpacks it there. `cargo xtask
+# register` installs the same folder for the current user, through --stage (D32).
 #
 # It edits no tracked files: everything it writes goes to target/ and dist/, or to the
-# --stage folder. The
-# version comes from product.json, the only place it is set; the crates' build.rs files
-# read the same file.
+# --stage folder. The version and the list of programs come from product.json, the only
+# place either is set; the crates' build.rs files read the same file.
 #
 # The archive is reproducible: entries in name order, owned by 0:0, stamped with the
 # Unix epoch, so the same binaries always give the same tarball.
@@ -28,7 +27,7 @@
 # What the binaries need from the machine: glibc at least as new as the build
 # machine's floor (printed at the end, read from the binaries' own symbol versions),
 # the C++ runtime (libstdc++), which meshoptimizer and psd_sdk need, and for the viewer
-# the Vulkan loader and a Vulkan 1.3 driver (D28). All come with a desktop
+# and the render engine the Vulkan loader and a Vulkan 1.3 driver (D28). All come with a desktop
 # distribution; a build meant for older ones has to be made on an older one.
 set -euo pipefail
 
@@ -37,7 +36,7 @@ do_build=1
 out_dir="$repo/dist"
 stage_to=""
 
-usage() { sed -n '2,32p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+usage() { awk 'NR > 1 { if (!/^#/) exit; sub(/^# ?/, ""); print }' "${BASH_SOURCE[0]}"; }
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -60,6 +59,8 @@ die() { echo "error: $*" >&2; exit 1; }
 meta() {
     sed -n "s/^  \"$1\": *\"\\([^\"]*\\)\".*/\\1/p" "$repo/product.json" | head -n 1
 }
+# shipped_programs and build_programs: product.json's list of what a release ships.
+. "$repo/scripts/programs.sh"
 version="$(meta version)"
 exe="$(meta exeName)"
 [[ -n "$version" && -n "$exe" ]] || die "could not read version / exeName from product.json"
@@ -70,20 +71,19 @@ if [[ -n "$stage_to" && -e "$stage_to" ]]; then
 fi
 
 if [[ $do_build -eq 1 ]]; then
-    say "build $exe, review3d-cli and its render engine $version"
-    cargo build --manifest-path "$repo/Cargo.toml" -p review-app -p review-cli -p review-snapshot --release
+    say "build $exe $version and the programs beside it"
+    build_programs linux --release
 fi
 
-viewer="$repo/target/release/$exe"
-cli="$repo/target/release/review3d-cli"
-# `review3d-cli render`'s engine (crates/snapshot), shipped under its product name.
-engine="$repo/target/release/review-snapshot"
-for bin in "$viewer" "$cli" "$engine"; do
-    [[ -x "$bin" ]] || die "no release build at $bin — drop --no-build?"
-    file -b "$bin" | grep -q 'ELF 64-bit.*x86-64' || die "$bin is not an x86_64 ELF"
+programs=()
+for program in $(shipped_programs linux); do
+    built="$repo/target/release/$program"
+    [[ -x "$built" ]] || die "no release build at $built — drop --no-build?"
+    file -b "$built" | grep -q 'ELF 64-bit.*x86-64' || die "$built is not an x86_64 ELF"
+    programs+=("$built")
 done
-built="$("$cli" --version)"
-[[ "$built" == "review3d-cli $version" ]] || die "the binary says '$built', product.json says $version"
+says="$("$repo/target/release/review3d-cli" --version)"
+[[ "$says" == "review3d-cli $version" ]] || die "the binary says '$says', product.json says $version"
 
 say "stage"
 name="$exe-$version-linux-x86_64"
@@ -95,9 +95,7 @@ else
     folder="$stage/$name"
 fi
 mkdir -p "$folder/licenses"
-cp "$viewer" "$folder/$exe"
-cp "$cli" "$folder/review3d-cli"
-cp "$engine" "$folder/review3d-render"
+cp "${programs[@]}" "$folder/"
 # The manual's pictures, when it has any (its text is compiled into the viewer); the
 # Windows installer skips them the same way when there are none.
 if [[ -d "$repo/docs/book/src/en/images" ]]; then
@@ -114,7 +112,7 @@ cp "$repo/LICENSE" "$folder/LICENSE.txt"
 cp "$repo/docs/THIRD-PARTY-NOTICES.md" "$repo/docs/CREDITS.md" "$folder/"
 cp "$repo"/licenses/*.txt "$folder/licenses/"
 
-floor="$(objdump -T "$viewer" "$cli" | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -uV | tail -n 1)"
+floor="$(objdump -T "${programs[@]}" | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -uV | tail -n 1)"
 if [[ -n "$stage_to" ]]; then
     say "done — $stage_to"
     exit 0
@@ -127,4 +125,4 @@ tar --create --directory "$stage" --sort=name --owner=0 --group=0 --numeric-owne
     --mtime=@0 --mode='u+rwX,go+rX,go-w' "$name" | gzip -9 -n > "$tarball"
 
 say "done — $tarball"
-echo "needs glibc $floor or newer, libstdc++, and for the viewer a Vulkan 1.3 driver"
+echo "needs glibc $floor or newer, libstdc++, and to draw (the viewer, review3d-cli render) a Vulkan 1.3 driver"

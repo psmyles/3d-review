@@ -189,7 +189,10 @@ sokol = { path = "vendor/sokol-rust" }
 # saved/loaded as a JSON preset. Deliberately not a `review-model` dependency —
 # that crate stays glam-only (invariant 10).
 serde = "1"
-serde_json = "1"
+# `float_roundtrip`: serde_json's default parser can land one unit in the last place
+# away from the number written. On for every crate, so the viewer, the console tool and
+# the render engine read the same value from the same file.
+serde_json = { version = "1", features = ["float_roundtrip"] }
 # The OS's own locale (`GetUserDefaultLocaleName` / `NSLocale`), so the viewer starts
 # in the user's language with no platform code of ours.
 sys-locale = "0.3"

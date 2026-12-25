@@ -19,13 +19,13 @@
          are also include_bytes!'d, so they must be current before the build).
          The freshness gate keeps this a fast no-op unless a source HDR or the IBL
          precompute code changed; an actual re-bake needs a GPU.
-      6. cargo build --release -p review-app, and the review3d-cli console tool and
-         the review3d-update updater
+      6. Builds the programs product.json lists for Windows, and the Explorer
+         extension.
       7. Verifies the committed shader bytecode matches the shader beside it.
-      8. Checks the built exe is there, locates ISCC.exe (Inno Setup 6) and
-         compiles packaging\3d-review.iss, passing product metadata as /D defines,
-         under the name every release carries for the updater (product.json's
-         update.asset).
+      8. Gathers the built programs in target\package-windows, locates ISCC.exe
+         (Inno Setup 6) and compiles packaging\3d-review.iss, passing product
+         metadata as /D defines, under the name every release carries for the
+         updater (product.json's update.asset).
       9. Writes the installer's SHA-256 beside it.
 
     Output: dist\<update.asset> (dist\3d-review-setup-windows-x64.exe) and its
@@ -35,7 +35,7 @@
     It edits no tracked files: everything it writes goes to target\ and dist\.
 
 .EXAMPLE
-    pwsh packaging\build-installer.ps1
+    pwsh packaging\build-windows-installer.ps1
 #>
 [CmdletBinding()]
 param(
@@ -87,6 +87,11 @@ if (-not $releaseAsset.EndsWith('.exe')) {
     throw "product.json's update.asset must end in .exe: $releaseAsset"
 }
 $outputBase = $releaseAsset.Substring(0, $releaseAsset.Length - 4)
+# What the installer puts beside each other: the one list of programs, which
+# scripts/programs.sh reads for the other two systems. `on` marks a program that
+# ships on a single system.
+$programs = @($meta.programs | Where-Object { -not $_.on -or $_.on -eq 'windows' })
+if ($programs.Count -eq 0) { throw 'product.json lists no programs to ship.' }
 
 # --- 3. Regenerate the app icon -------------------------------------------------
 # The .ico is read from disk by both crates/app/build.rs (exe resource icon) and
@@ -115,28 +120,23 @@ if (-not $SkipBuild) {
     & (Join-Path $PSScriptRoot 'generate-ibl-bake.ps1')
 }
 
-# --- 6. Build the release exe --------------------------------------------------
+# --- 6. Build the programs ------------------------------------------------------
 if (-not $SkipBuild) {
-    Write-Host '==> Building release exe (cargo build --release -p review-app)...' -ForegroundColor Cyan
     Push-Location $repoRoot
     try {
-        & cargo build --release -p review-app
-        if ($LASTEXITCODE -ne 0) { throw "cargo build failed (exit $LASTEXITCODE)." }
-        # The console tool (docs\cli.md), installed beside the viewer: the Opt and Aud
-        # workspaces for scripts, pipelines and Launcher.
-        & cargo build --release -p review-cli
-        if ($LASTEXITCODE -ne 0) { throw "cargo build of review3d-cli failed (exit $LASTEXITCODE)." }
-        # `review3d-cli render`'s engine (crates\snapshot), installed beside it as
-        # review3d-render.exe: a separate binary so the rest of the CLI needs no GPU.
-        & cargo build --release -p review-snapshot
-        if ($LASTEXITCODE -ne 0) { throw "cargo build of the render engine failed (exit $LASTEXITCODE)." }
+        # One cargo run each: built in one, they would share every feature any of them
+        # turns on, and the console tool would link the interface library only the
+        # viewer needs.
+        foreach ($program in $programs) {
+            Write-Host "==> Building $($program.name).exe..." -ForegroundColor Cyan
+            & cargo build --release -p $program.package
+            if ($LASTEXITCODE -ne 0) { throw "cargo build of $($program.name).exe failed (exit $LASTEXITCODE)." }
+        }
         # The Explorer thumbnail + preview extension, with its own profile: release,
         # but unwinding on panic, since it runs inside processes Explorer owns.
+        Write-Host '==> Building the Explorer extension...' -ForegroundColor Cyan
         & cargo build --profile release-shell -p review-shell-windows
         if ($LASTEXITCODE -ne 0) { throw "cargo build of review-shell-windows failed (exit $LASTEXITCODE)." }
-        # The updater (crates\update), installed beside the viewer as review3d-update.exe.
-        & cargo build --release -p review-update
-        if ($LASTEXITCODE -ne 0) { throw "cargo build of review3d-update failed (exit $LASTEXITCODE)." }
     }
     finally {
         Pop-Location
@@ -168,25 +168,21 @@ if ($licenseTexts.Count -eq 0) { throw "No license texts found in $repoRoot\lice
 Write-Host "    $($noticeFiles.Count) notice files + $($licenseTexts.Count) license texts."
 
 # --- 8. Package the installer ---------------------------------------------------
-$exePath = Join-Path $repoRoot "target\release\$appExe"
-if (-not (Test-Path $exePath)) {
-    throw "Release exe not found at $exePath. Run without -SkipBuild, or build first."
-}
-$cliPath = Join-Path $repoRoot 'target\release\review3d-cli.exe'
-if (-not (Test-Path $cliPath)) {
-    throw "review3d-cli.exe not found at $cliPath. Run without -SkipBuild, or build first."
-}
-$enginePath = Join-Path $repoRoot 'target\release\review-snapshot.exe'
-if (-not (Test-Path $enginePath)) {
-    throw "review-snapshot.exe (the render engine) not found at $enginePath. Run without -SkipBuild, or build first."
+# The programs go to a folder of their own, which 3d-review.iss installs whole, so
+# one added to product.json's list needs no entry of its own there.
+$stageDir = Join-Path $repoRoot 'target\package-windows'
+if (Test-Path $stageDir) { Remove-Item -Recurse -Force $stageDir }
+New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
+foreach ($program in $programs) {
+    $builtPath = Join-Path $repoRoot "target\release\$($program.name).exe"
+    if (-not (Test-Path $builtPath)) {
+        throw "$($program.name).exe not found at $builtPath. Run without -SkipBuild, or build first."
+    }
+    Copy-Item -LiteralPath $builtPath -Destination $stageDir
 }
 $shellPath = Join-Path $repoRoot 'target\release-shell\review_shell.dll'
 if (-not (Test-Path $shellPath)) {
     throw "review_shell.dll not found at $shellPath. Run without -SkipBuild, or build first."
-}
-$updaterPath = Join-Path $repoRoot 'target\release\review3d-update.exe'
-if (-not (Test-Path $updaterPath)) {
-    throw "review3d-update.exe not found at $updaterPath. Run without -SkipBuild, or build first."
 }
 
 # ISCC (Inno Setup 6) reads packaging\3d-review.iss and takes the product metadata

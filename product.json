@@ -7,6 +7,12 @@
   "copyright": "Copyright (c) 2026 Chandan Singh",
   "homepage": "https://github.com/psmyles/3d-review",
   "exeName": "3d-review",
+  "programs": [
+    { "package": "review-app", "name": "3d-review" },
+    { "package": "review-cli", "name": "review3d-cli" },
+    { "package": "review-snapshot", "name": "review3d-render" },
+    { "package": "review-update", "name": "review3d-update", "on": "windows" }
+  ],
   "fileAssociation": {
     "extension": ".fbx",
     "progId": "3DReview.fbx",
