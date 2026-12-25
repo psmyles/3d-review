@@ -13,9 +13,9 @@
 # the three cannot describe it differently.
 labels-opt-op-weld = Weld Vertices
     .description = Joins points that sit in the same place. Every run already joins points
-        that match in every way; this operation widens what counts as a match - for
-        example ignoring normals or texture layout, or allowing a small gap - which does
-        change the model.
+        that match in every way; this operation widens what counts as a match - by
+        ignoring normals, texture layout or colors, or letting them differ a little -
+        which does change the model.
 labels-opt-op-filter-triangles = Filter Triangles
     .description = Removes broken triangles (ones squashed into a line) and exact copies of
         other triangles. Copies that face the other way are kept, since they are how

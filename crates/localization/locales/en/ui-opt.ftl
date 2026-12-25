@@ -123,8 +123,9 @@ ui-opt-lod-level = LOD { $level }
 ## Weld and prune
 
 ui-opt-tolerance = Tolerance
-    .description = How close two points need to be before they are joined into one. Zero
-        joins only points that match exactly.
+    .description = How much the normals, UVs and colors being compared may differ between
+        two points in the same place for them to still be joined. Zero joins only points
+        that match exactly.
 ui-opt-compare-normals = Compare normals
 ui-opt-compare-uvs = Compare UVs
 ui-opt-compare-colors = Compare colors

@@ -9,7 +9,8 @@ all** below them puts every setting back to its starting value.
 - **Weld Vertices** - joins points that sit in the same place. Every run
   already joins points that match in every way; this operation goes further, by
   ignoring the shading direction, the texture layout or the colors when
-  comparing, or by allowing a small gap. This one _does_ change the model.
+  comparing, or by letting them differ a little. Points any distance apart are
+  never joined. This one _does_ change the model.
 - **Filter Triangles** - removes broken triangles (ones squashed into a line)
   and exact copies of other triangles. Copies that face the other way are kept,
   because that is how double-sided surfaces are made.
