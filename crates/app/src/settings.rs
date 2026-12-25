@@ -22,9 +22,10 @@ use std::path::{Path, PathBuf};
 use review_ui::UiState;
 
 use crate::App;
+use crate::paths::{config_file, write_config_file};
 use crate::recent::MAX_RECENT_FILES;
 
-/// The file's name inside `<config dir>/<app name>/`.
+/// The file's name in the config directory.
 const SETTINGS_FILE: &str = "settings.cfg";
 
 /// Whether the option-window values are carried into the next session.
@@ -129,19 +130,8 @@ impl App {
         };
         let contents = settings_text(&existing, &self.ui);
 
-        if let Some(dir) = path.parent()
-            && let Err(error) = std::fs::create_dir_all(dir)
-        {
-            log::warn!(
-                "failed to create settings directory {}: {error}",
-                dir.display()
-            );
-            return;
-        }
-        // Replaced rather than overwritten, as `window.cfg` is: a process killed
-        // mid-write would otherwise leave half a file.
-        if let Err(error) = review_optimize::write_bytes_replacing(&path, &contents) {
-            log::warn!("failed to save settings {}: {error}", path.display());
+        if let Err(error) = write_config_file(&path, &contents) {
+            log::warn!("failed to save settings {error}");
         }
     }
 }
@@ -193,10 +183,7 @@ fn storable_path(path: &Path) -> Option<&str> {
 }
 
 pub(crate) fn settings_file() -> Option<PathBuf> {
-    let mut path = dirs::config_dir()?;
-    path.push(crate::APP_NAME);
-    path.push(SETTINGS_FILE);
-    Some(path)
+    config_file(SETTINGS_FILE)
 }
 
 /// The settings file's text: empty when there is no file yet, an error when
