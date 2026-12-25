@@ -55,7 +55,7 @@ the source mesh and each processed Opt level.
 
 ## Crate map
 
-Sixteen crates. The boundaries carry real weight — see [Invariants](#invariants) 2,
+The boundaries carry real weight — see [Invariants](#invariants) 2,
 9 and 10.
 
 ### `app` — `review-app`
@@ -1005,9 +1005,9 @@ compiles whichever way round they are passed, and 17 calls had them swapped.
 The English catalog is `crates/localization/locales/en/*.ftl`, one file per area. Every
 id is prefixed with its file's stem: that is what keeps ids unique inside the one
 flat bundle, what the generated const name drops, and what lets one catalog serve
-five crates without handing each of them the others' keys (`ui` takes `common-`
-and `ui-`, `app` takes `app-`, `shell-macos` takes `menu-`, `labels` takes
-`labels-`, `cli` takes `cli-`).
+several crates without handing each of them the others' keys (`ui` takes
+`common-` and `ui-`, `app` takes `app-`, `shell-macos` takes `menu-`, `labels`
+takes `labels-`, `batch` takes `batch-`, `cli` takes `cli-`).
 
 ### `labels` — `review-labels`
 
@@ -1215,6 +1215,30 @@ viewer uses): e.g. `review-snapshot --clip 4:6 --curves --skeleton dog.fbx`.
 and `--attach file.fbx` attaches an animation file first, printing its binding
 report's coverage and any mismatch.
 
+### `batch` — `review-batch`
+
+What the command line tools share: a run over models, from the files and folders
+named to the report written. Every `review3d-cli` command that works on models is
+built on it, so the contract in `docs/cli.md` is kept in one place. It links no
+GPU, for the reason in D31.
+
+- `inputs.rs` — files, folders and `--files-from` lists into models, each with
+  its place below the argument that named it (what an output keeps).
+- `load.rs` — the viewer's load: the funnel, the GPU-vertex count, the
+  source-property capture, which costs the model nothing when it fails, and what
+  the model opened without, in words.
+- `stack.rs` — a preset read from its file, its per-object settings matched to
+  each model by name, and the targets `--lods` and `--reduce` lay over it.
+- `outputs.rs` — which model writes which file. Settled before any model loads,
+  so `--if-exists` costs nothing and no model can write over another, or over a
+  model being read (`--replace-models` lets a model replace itself).
+- `report.rs` — the `--report` document: flat run-wide counts for a tool's
+  results, an entry per model, removed before a run and written after it.
+- `console.rs` — every line and the `OSC 9;4` bar. Writes ignore a closed pipe.
+
+Its messages are `batch.ftl`, and the localization gate scans it as it does
+`cli`. `#![forbid(unsafe_code)]`.
+
 ### `cli` — `review-cli`
 
 The console tool shipped beside the viewer as `review3d-cli` (`docs/cli.md` is
@@ -1224,6 +1248,8 @@ name cannot start with a digit, and was the binary's name up to 0.8.0):
 pipelines and Launcher. It links the libraries the viewer's Opt and Aud
 workspaces call — `import`, `optimize`, `audit`, `labels` — and nothing that
 draws, so a run measures and writes exactly what the viewer would, with no GPU.
+What a run does around its models is [`batch`](#batch--review-batch); a command
+here is what it does to one.
 
 It is also Asset Check's model checker, providing the Models category (Lookout's
 `docs/CHECKERS.md`): `check --rules / --results / --staged` and the `rules`
@@ -1238,16 +1264,10 @@ Aud workspace edits its own profiles.
   `--help` lists. Parsing is all or nothing: anything wrong is exit status 2 and
   nothing runs. An empty value is the option left out and a list is one
   comma-separated value, which is how a form-filled command line arrives.
-- `inputs.rs` — files, folders and `--files-from` lists into models, each with
-  its place below the argument that named it (what an output keeps).
-- `load.rs` — the viewer's load: the funnel, the GPU-vertex count, the
-  source-property capture, which costs the model nothing when it fails. A Git LFS
-  pointer is named as one.
 - `optimize.rs` — the preset with `--lods` / `--reduce` / the export options laid
-  over it, then per model the rebind, the run and `export_fbx`. Every file a model
+  over it, then per model the rebind, the run and the export. Every file a model
   will write is known before it loads (`export::planned_files`, the export's own
-  naming), so `--if-exists` costs nothing and no model can write over another, or
-  over a model being read (`--replace-models` lets a model replace itself).
+  naming), which is what `review_batch::outputs` settles `--if-exists` from.
 - `audit.rs` — `check`: each model checked against its profile (`--profile`'s,
   or the one its type's settings make), its entry carrying the
   `3d-review.audit-report` document; `--fail-on` is the run's verdict, and rules
@@ -1265,9 +1285,6 @@ Aud workspace edits its own profiles.
   reads the Models category against the catalog), `rules catalog`, and the
   repository context matching reads.
 - `info.rs` — the stats card's counts.
-- `report.rs` — the `--report` document: flat run-wide counts for a tool's
-  results, an entry per model, removed before a run and written after it.
-- `console.rs` — every line and the `OSC 9;4` bar. Writes ignore a closed pipe.
 
 Its messages are `cli.ftl`, and the localization gate scans it with print macros
 and `console::say` / `console::warn` as text sinks: the terminal is its screen.
@@ -1529,12 +1546,13 @@ one that nothing names is a `dead_code` warning that `-D warnings` turns into a
 failed build. A message that takes variables gets no key constant at all, only its
 typed formatter — so the formatter is what goes unused, and is reported, when no
 screen shows the message. `crates/localization/tests/no_inline_strings.rs` parses
-`ui`, `app` and `shell-macos` and fails on a literal handed to any text sink —
-egui's widgets and builders, `painter.text`, `LayoutJob`, the window title — or
-routed there through a `let` or a formatter's value; it carries self-tests for
-each sink, since a gate that silently misses one is worse than none, and reports a
-file it cannot parse rather than passing it. A literal
-that genuinely is not user-visible is marked `// localization: exempt <reason>`.
+every crate a user reads text from (its `SCANNED` list) and fails on a literal
+handed to any text sink — egui's widgets and builders, `painter.text`,
+`LayoutJob`, the window title, a printed line — or routed there through a `let` or
+a formatter's value; it carries self-tests for each sink, since a gate that
+silently misses one is worse than none, and reports a file it cannot parse rather
+than passing it. A literal that genuinely is not user-visible is marked
+`// localization: exempt <reason>`.
 
 Widgets take `impl Into<egui::WidgetText>`, into which a `Key` converts, and a
 runtime value — a file name, a count — is formatted *through* a message with a

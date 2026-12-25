@@ -46,6 +46,10 @@ use asset_rules::rules::{FileMatch, Matcher, Mode, NoProperties, RulesRepo, Skip
 use review_audit::profile::{Engine, envelope};
 use review_audit::report::{ReportSource, to_value};
 use review_audit::{AuditInput, AuditProfile, RuleId, RunOptions, Severity};
+use review_batch::Common;
+use review_batch::console::{self, Bar};
+use review_batch::report::{Entry, Report, Status, now_unix};
+use review_batch::{inputs, load};
 use review_labels::audit::{
     explain_audit_error, finding_line, profile_name, severity, summary_lines,
 };
@@ -53,12 +57,9 @@ use review_localization::tr;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::args::{AuditArgs, CommandName, Common, FailOn, Judge, ProfileChoice};
-use crate::console::{self, Bar};
-use crate::inputs;
+use crate::args::{AuditArgs, CommandName, FailOn, Judge, ProfileChoice};
+use crate::generator;
 use crate::keys::cli as k;
-use crate::load;
-use crate::report::{Entry, Report, Status, generator, now_unix};
 use crate::results::{self, ResultsOut, audit_severity, profile_entry, tool, unreadable};
 use crate::staged;
 
@@ -70,7 +71,11 @@ const MAX_MODELS_AT_ONCE: usize = 4;
 /// `--fail-on`, 2 when Asset Check's rules can't be used, 1 otherwise.
 pub(crate) fn run(common: &Common, args: &AuditArgs) -> u8 {
     let bar = Bar::new(common.progress_bar);
-    let mut report = Report::start(common.report.clone(), CommandName::Audit);
+    let mut report = Report::start(
+        common.report.clone(),
+        generator(),
+        CommandName::Audit.word(),
+    );
     let mut results = ResultsOut::start(args.results.clone());
     let worked = work(common, args, &bar, &mut report, &mut results);
     bar.clear();

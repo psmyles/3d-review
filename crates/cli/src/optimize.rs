@@ -10,27 +10,30 @@
 //! batch can never write one model over another - or over a model it is
 //! reading, but for a model replacing itself under `--replace-models`.
 
-use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use review_audit::report::figure;
+use review_batch::console::{self, Bar};
+use review_batch::inputs::{self, Model};
+use review_batch::outputs::Claims;
+use review_batch::report::{Entry, Report, Status};
+use review_batch::stack::{for_model, level_count, load_preset, set_lods, set_reduce};
+use review_batch::{Common, load};
 use review_labels::opt::{
-    explain_export_note, explain_opt_error, explain_opt_warning, rebind_notes, repair_notes,
+    explain_export_note, explain_opt_error, explain_opt_warning, rebind_notes,
 };
 use review_localization::tr;
 use review_model::ENGINE_VERTEX_BYTES;
 use review_optimize::{
-    Aim, ExportFileType, LodLevel, LodParams, OpKind, OptProgress, OptStack, OptStage,
-    ProcessInput, ProcessedResult, ReduceParams, Shortfall, SimplifySettings, TargetMode, export,
-    export::planned_files, preset, process_with_progress,
+    Aim, ExportFileType, LodLevel, OpKind, OptProgress, OptStack, OptStage, ProcessInput,
+    ProcessedResult, Shortfall, SimplifySettings, export, export::planned_files,
+    process_with_progress,
 };
 use serde_json::{Value, json};
 
-use crate::args::{CommandName, Common, IfExists, Lods, OptimizeArgs, Target};
-use crate::console::{self, Bar};
-use crate::inputs::{self, Model};
+use crate::args::{CommandName, OptimizeArgs};
+use crate::generator;
 use crate::keys::cli as k;
-use crate::load;
-use crate::report::{Entry, Report, Status, figure};
 
 /// How a model's share of the progress bar divides between its steps.
 const LOADED: f32 = 0.2;
@@ -38,7 +41,11 @@ const PROCESSED: f32 = 0.9;
 
 pub(crate) fn run(common: &Common, args: &OptimizeArgs) -> bool {
     let bar = Bar::new(common.progress_bar);
-    let mut report = Report::start(common.report.clone(), CommandName::Optimize);
+    let mut report = Report::start(
+        common.report.clone(),
+        generator(),
+        CommandName::Optimize.word(),
+    );
     work(common, args, &bar, &mut report);
     bar.clear();
     let ok = !report.has_problem() && report.failed() == 0;
@@ -86,7 +93,8 @@ fn work(common: &Common, args: &OptimizeArgs, bar: &Bar, report: &mut Report) {
     }
     let expected = jobs.len() + report.failed() + listed.len();
     for (path, job_args) in listed {
-        let made = inputs::job_model(&path)
+        let made = inputs::single(&path)
+            .and_then(|model| model.ok_or_else(|| tr(k::JOBS_ONE_MODEL).into_owned()))
             .and_then(|model| build_stack(&job_args).map(|stack| (model, stack)));
         match made {
             Ok((model, stack)) => jobs.push(Job {
@@ -122,11 +130,11 @@ fn work(common: &Common, args: &OptimizeArgs, bar: &Bar, report: &mut Report) {
     );
     let mut batch = Batch {
         args,
-        sources: jobs
-            .iter()
-            .map(|job| inputs::identity(&job.model.path))
-            .collect(),
-        claimed: HashMap::new(),
+        claims: Claims::new(
+            jobs.iter().map(|job| &job.model),
+            args.if_exists,
+            args.replace_models,
+        ),
     };
     let (mut done, mut skipped) = (0usize, 0usize);
     let mut outputs: Vec<String> = Vec::new();
@@ -222,36 +230,16 @@ fn percent(share: Option<f32>) -> String {
 fn build_stack(args: &OptimizeArgs) -> Result<OptStack, String> {
     let mut stack = match &args.preset {
         Some(path) => {
-            let unreadable = |reason: String| {
-                k::OptimizePresetUnreadable {
-                    file: path.display().to_string(),
-                    reason,
-                }
-                .text()
-            };
-            let json =
-                std::fs::read_to_string(path).map_err(|error| unreadable(error.to_string()))?;
-            let (stack, repairs) = preset::from_json_with_repairs(&json)
-                .map_err(|error| unreadable(explain_opt_error(&error)))?;
-            // Only a preset edited by hand breaks the stack's rules; say what was
-            // left out rather than run something other than what it reads as.
-            for note in repair_notes(repairs) {
+            let (stack, notes) = load_preset(path)?;
+            for note in notes {
                 console::warn(&note);
             }
             stack
         }
         None => OptStack::default(),
     };
-    match &args.lods {
-        None => {}
-        Some(Lods::None) => {
-            for op in &mut stack.ops {
-                if matches!(op.kind, OpKind::SimplifyLod(_)) {
-                    op.enabled = false;
-                }
-            }
-        }
-        Some(Lods::Levels(targets)) => set_lods(&mut stack, targets),
+    if let Some(lods) = &args.lods {
+        set_lods(&mut stack, lods);
     }
     if let Some(target) = args.reduce {
         set_reduce(&mut stack, target);
@@ -310,120 +298,10 @@ fn build_stack(args: &OptimizeArgs) -> Result<OptStack, String> {
     Ok(stack)
 }
 
-/// Aim `level` at `target`: a share or a count, the other of the two kept as
-/// it was, as the Inspector keeps both.
-fn aim(level: &mut LodLevel, target: Target) {
-    match target {
-        Target::Share(ratio) => {
-            level.target_mode = TargetMode::Ratio;
-            level.target_ratio = ratio;
-        }
-        Target::Triangles(count) => {
-            level.target_mode = TargetMode::Triangles;
-            level.target_triangles = count;
-        }
-    }
-}
-
-/// `--lods`: the stack's LOD chain becomes these levels. A level the preset
-/// already has keeps its error limit; a new one gets the one before it, which
-/// is what the Inspector's "add level" does.
-fn set_lods(stack: &mut OptStack, targets: &[Target]) {
-    let chain = |existing: &[LodLevel]| {
-        let mut levels: Vec<LodLevel> = Vec::with_capacity(targets.len());
-        for (index, &target) in targets.iter().enumerate() {
-            let target_error = existing.get(index).map_or_else(
-                || {
-                    levels
-                        .last()
-                        .map_or(LodLevel::default().target_error, |previous| {
-                            previous.target_error
-                        })
-                },
-                |level| level.target_error,
-            );
-            let mut level = LodLevel {
-                target_error,
-                ..LodLevel::default()
-            };
-            aim(&mut level, target);
-            levels.push(level);
-        }
-        levels
-    };
-    if let Some(op) = stack
-        .ops
-        .iter_mut()
-        .find(|op| matches!(op.kind, OpKind::SimplifyLod(_)))
-    {
-        op.enabled = true;
-        if let OpKind::SimplifyLod(params) = &mut op.kind {
-            params.levels = chain(&params.levels);
-        }
-        return;
-    }
-    let defaults = LodParams::default();
-    let params = LodParams {
-        levels: chain(&defaults.levels),
-        ..defaults
-    };
-    insert(stack, OpKind::SimplifyLod(params), false);
-}
-
-/// `--reduce`: the stack's Reduce takes this target, or one is added.
-fn set_reduce(stack: &mut OptStack, target: Target) {
-    if let Some(op) = stack
-        .ops
-        .iter_mut()
-        .find(|op| matches!(op.kind, OpKind::Reduce(_)))
-    {
-        op.enabled = true;
-        if let OpKind::Reduce(params) = &mut op.kind {
-            aim(&mut params.target, target);
-        }
-        return;
-    }
-    let mut params = ReduceParams::default();
-    aim(&mut params.target, target);
-    insert(stack, OpKind::Reduce(params), true);
-}
-
-/// Add an operation the command line asked for where it does what it says: in
-/// front of the reorders (vertex cache, overdraw, fetch), which only pay off
-/// when nothing changes the triangles after them - and, for a Reduce, in front
-/// of the LOD chain too, so every level is made from the reduced model.
-fn insert(stack: &mut OptStack, kind: OpKind, before_lods: bool) {
-    stack.push_op(kind);
-    let added = stack.ops.len() - 1;
-    let target = stack.ops[..added].iter().position(|op| {
-        matches!(
-            op.kind,
-            OpKind::VertexCache | OpKind::Overdraw { .. } | OpKind::VertexFetch
-        ) || (before_lods && matches!(op.kind, OpKind::SimplifyLod(_)))
-    });
-    if let Some(target) = target {
-        stack.reorder(added, target as isize - added as isize);
-    }
-}
-
-/// How many levels a run of `stack` produces: level 0, plus the LOD chain's.
-fn level_count(stack: &OptStack) -> usize {
-    stack
-        .lod_params()
-        .map_or(1, |params| 1 + params.levels.len())
-}
-
 /// What a whole run shares between its models.
 struct Batch<'a> {
-    /// The run's options: what a job's line cannot change (`--if-exists`,
-    /// `--replace-models`) is read from here.
     args: &'a OptimizeArgs,
-    /// Every model being read, by [`inputs::identity`]: none of them may be
-    /// written over, but by its own results under `--replace-models`.
-    sources: HashSet<PathBuf>,
-    /// Every file a model of this run is to write, by [`inputs::identity`],
-    /// with that model.
-    claimed: HashMap<PathBuf, String>,
+    claims: Claims,
 }
 
 impl Batch<'_> {
@@ -439,7 +317,7 @@ impl Batch<'_> {
         let mut entry = Entry::new(&model.label());
         let destination = destination(model, job_args, job.stack.export.file_type);
         let planned = planned_files(0..level_count(&job.stack), &destination, &job.stack.export);
-        if let Err((status, problem)) = self.claim(model, &planned) {
+        if let Err((status, problem)) = self.claims.claim(model, &planned) {
             return (status, entry, Some(problem), Vec::new());
         }
 
@@ -451,11 +329,8 @@ impl Batch<'_> {
             warn(&mut entry, warning.clone());
         }
 
-        // The preset's per-object settings name objects of the model it was
-        // saved from; rebind them to this one's by name, as Load preset does.
-        let mut stack = job.stack.clone();
-        let rebind = stack.rebind_to_model(&loaded.model.nodes);
-        if !job.stack.overrides.is_empty() {
+        let (stack, rebind) = for_model(&job.stack, &loaded.model);
+        if let Some(rebind) = rebind {
             entry.set(
                 "overrides",
                 json!({
@@ -514,7 +389,7 @@ impl Batch<'_> {
             &stack.export,
         );
         if files != planned
-            && let Err((status, problem)) = self.claim(model, &files)
+            && let Err((status, problem)) = self.claims.claim(model, &files)
         {
             return (status, entry, Some(problem), Vec::new());
         }
@@ -558,68 +433,6 @@ impl Batch<'_> {
         entry.set("outputs", json!(written));
         progress(1.0);
         (Status::Done, entry, None, written)
-    }
-
-    /// Where `model` is written: its place under `--out`, its name with the
-    /// suffix, and the export's lower-case extension whatever the source's case.
-    /// Claim `files` for `model`, or say why it cannot have them: one is a
-    /// model of this run, another model of this run is to write one, or one is
-    /// already there and `--if-exists` does not say to replace it.
-    ///
-    /// `--replace-models` lets one of them be `model` itself, whatever
-    /// `--if-exists` says: the model is loaded in full before anything is
-    /// written, and the export puts a file in place only once it is all on
-    /// disk. Another model of the run is still refused - it may not have been
-    /// read yet.
-    ///
-    /// The first two are asked of each file's identity, not its spelling: the
-    /// output's `.fbx` is lower case whatever the source's, `Rock.FBX` and
-    /// `Rock.fbx` are one file on Windows and macOS, and a folder `--out`
-    /// creates part-way through the run must not make a later model's file look
-    /// different from an earlier one's. Both are asked before the third, so a
-    /// file another model of this run has just written is reported as that,
-    /// never as one `--if-exists replace` would let it overwrite.
-    fn claim(&mut self, model: &Model, files: &[PathBuf]) -> Result<(), (Status, String)> {
-        let resolved: Vec<PathBuf> = files.iter().map(|file| inputs::identity(file)).collect();
-        let itself = inputs::identity(&model.path);
-        let replaces_itself = |resolved: &PathBuf| self.args.replace_models && *resolved == itself;
-        for (file, resolved) in files.iter().zip(&resolved) {
-            let shown = file.display().to_string();
-            if *resolved == itself && !replaces_itself(resolved) {
-                return Err((Status::Failed, k::optimize_is_this_model(shown)));
-            }
-            if *resolved != itself && self.sources.contains(resolved) {
-                return Err((Status::Failed, k::optimize_is_a_model(shown)));
-            }
-            if let Some(other) = self.claimed.get(resolved)
-                && *other != model.label()
-            {
-                return Err((
-                    Status::Failed,
-                    k::OptimizeWrittenTwice {
-                        file: shown,
-                        other: other.clone(),
-                    }
-                    .text(),
-                ));
-            }
-        }
-        let existing = files
-            .iter()
-            .zip(&resolved)
-            .find(|(file, resolved)| !replaces_itself(resolved) && file.exists());
-        for resolved in &resolved {
-            self.claimed.insert(resolved.clone(), model.label());
-        }
-        let Some((existing, _)) = existing else {
-            return Ok(());
-        };
-        let shown = existing.display().to_string();
-        match self.args.if_exists {
-            IfExists::Replace => Ok(()),
-            IfExists::Skip => Err((Status::Skipped, k::optimize_skipped(shown))),
-            IfExists::Fail => Err((Status::Failed, k::optimize_exists(shown))),
-        }
     }
 }
 
@@ -740,7 +553,9 @@ fn record_levels(entry: &mut Entry, result: &ProcessedResult) {
 
 #[cfg(test)]
 mod tests {
-    use review_optimize::{SimplifyAlgorithm, SimplifyFlags};
+    use review_batch::outputs::IfExists;
+    use review_batch::stack::{Lods, Target};
+    use review_optimize::{LodParams, ReduceParams, SimplifyAlgorithm, SimplifyFlags, preset};
 
     use super::*;
 
@@ -785,79 +600,6 @@ mod tests {
             destination(&model, &glb, stack.export.file_type),
             Path::new("out").join("props").join("Rock.glb")
         );
-    }
-
-    fn kinds(stack: &OptStack) -> Vec<&'static str> {
-        stack.ops.iter().map(|op| op.kind.label()).collect()
-    }
-
-    #[test]
-    fn lods_alone_make_a_chain_with_one_error_limit() {
-        let shares = [0.5, 0.25, 0.1, 0.05].map(Target::Share).to_vec();
-        let stack = build_stack(&args(Some(Lods::Levels(shares)), None)).expect("a stack");
-        let params = stack.lod_params().expect("a LOD op");
-        let levels: Vec<(f32, f32)> = params
-            .levels
-            .iter()
-            .map(|level| (level.target_ratio, level.target_error))
-            .collect();
-        // The first three keep the defaults' limits; the fourth takes the third's.
-        assert_eq!(
-            levels,
-            [(0.5, 0.01), (0.25, 0.01), (0.1, 0.01), (0.05, 0.01)]
-        );
-        assert_eq!(level_count(&stack), 5);
-    }
-
-    #[test]
-    fn an_added_reduce_goes_before_the_chain_and_an_added_chain_before_the_reorders() {
-        let mut stack = OptStack::default();
-        stack.push_op(OpKind::SimplifyLod(LodParams::default()));
-        stack.push_op(OpKind::VertexCache);
-        set_reduce(&mut stack, Target::Share(0.5));
-        assert_eq!(
-            kinds(&stack)[0],
-            OpKind::Reduce(ReduceParams::default()).label()
-        );
-
-        let mut stack = OptStack::default();
-        stack.push_op(OpKind::VertexCache);
-        set_lods(&mut stack, &[Target::Share(0.5)]);
-        assert_eq!(
-            kinds(&stack),
-            [
-                OpKind::SimplifyLod(LodParams::default()).label(),
-                OpKind::VertexCache.label()
-            ]
-        );
-    }
-
-    /// Counts land in the same levels shares do, with the error limits the chain
-    /// would have given shares, and a Reduce takes one too; a level keeps the share
-    /// it had, so switching it back in the Inspector gives back what it was.
-    #[test]
-    fn counts_aim_the_chain_and_the_reduce() {
-        let lods = Lods::Levels(vec![Target::Triangles(750), Target::Share(0.25)]);
-        let stack = build_stack(&args(Some(lods), Some(Target::Triangles(1500)))).expect("a stack");
-        let params = stack.lod_params().expect("a LOD op");
-        assert_eq!(params.levels[0].target_mode, TargetMode::Triangles);
-        assert_eq!(params.levels[0].target_triangles, 750);
-        assert_eq!(
-            params.levels[0].target_ratio, 0.5,
-            "the default share is kept"
-        );
-        assert_eq!(params.levels[1].target_mode, TargetMode::Ratio);
-        assert_eq!(params.levels[1].target_ratio, 0.25);
-        let reduce = stack
-            .ops
-            .iter()
-            .find_map(|op| match &op.kind {
-                OpKind::Reduce(params) => Some(params),
-                _ => None,
-            })
-            .expect("a Reduce");
-        assert_eq!(reduce.target.target_mode, TargetMode::Triangles);
-        assert_eq!(reduce.target.target_triangles, 1500);
     }
 
     /// `--target-error`, `--simplifier` and `--simplify-flags` set the Reduce's and
@@ -937,22 +679,5 @@ mod tests {
             kept.simplify.flags.lock_border,
             "the override keeps its own"
         );
-    }
-
-    #[test]
-    fn no_lods_switches_the_presets_chain_off() {
-        let mut stack = OptStack::default();
-        stack.push_op(OpKind::SimplifyLod(LodParams::default()));
-        stack.push_op(OpKind::VertexCache);
-        let json = preset::to_json(&stack).expect("serializes");
-        let path =
-            std::env::temp_dir().join(format!("review3d-cli-preset-{}.json", std::process::id()));
-        std::fs::write(&path, json).expect("written");
-        let mut with_preset = args(Some(Lods::None), None);
-        with_preset.preset = Some(path.clone());
-        let stack = build_stack(&with_preset).expect("a stack");
-        assert!(stack.lod_params().is_none());
-        assert_eq!(level_count(&stack), 1);
-        let _ = std::fs::remove_file(path);
     }
 }

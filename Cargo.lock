@@ -3325,12 +3325,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "review-batch"
+version = "0.1.0"
+dependencies = [
+ "review-import",
+ "review-labels",
+ "review-localization",
+ "review-localization-build",
+ "review-model",
+ "review-optimize",
+ "serde_json",
+]
+
+[[package]]
 name = "review-cli"
 version = "0.1.0"
 dependencies = [
  "asset-rules",
  "review-audit",
- "review-import",
+ "review-batch",
  "review-labels",
  "review-localization",
  "review-localization-build",

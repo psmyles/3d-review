@@ -14,7 +14,8 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::{Command, ExitCode};
 
-use crate::console;
+use review_batch::console;
+
 use crate::keys::cli as k;
 
 /// The engine's names, as shipped and as a development build makes it.

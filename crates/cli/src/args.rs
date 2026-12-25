@@ -17,6 +17,10 @@ use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
 
 use review_audit::{Engine, Severity};
+use review_batch::Common;
+use review_batch::console::BarMode;
+use review_batch::outputs::IfExists;
+use review_batch::stack::{Lods, Target};
 use review_localization::{Key, tr};
 use review_optimize::stack::limits::{
     DISTANCE_LIMIT_MAX, DISTANCE_LIMIT_MIN, LOD_ERROR_MAX, LOD_ERROR_MIN, LOD_RATIO_MAX,
@@ -115,17 +119,6 @@ pub(crate) struct Run {
     pub(crate) command: Command,
 }
 
-#[derive(Debug)]
-pub(crate) struct Common {
-    /// Models and folders, as given.
-    pub(crate) inputs: Vec<PathBuf>,
-    /// `--files-from`: a file listing more of them, one per line.
-    pub(crate) files_from: Option<PathBuf>,
-    pub(crate) recurse: bool,
-    pub(crate) report: Option<PathBuf>,
-    pub(crate) progress_bar: BarMode,
-}
-
 /// `rules check` and `rules explain`.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum RulesArgs {
@@ -181,31 +174,6 @@ pub(crate) struct OptimizeArgs {
     pub(crate) replace_models: bool,
 }
 
-/// `--lods`: the chain to make, or none at all.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) enum Lods {
-    None,
-    Levels(Vec<Target>),
-}
-
-/// One triangle target, as `--lods` and `--reduce` take it: a share of the
-/// triangles (`0.5`, `50%`) or a number of them (`1500t`), which is how a game
-/// states a budget. Either is measured against the mesh the operation starts from.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) enum Target {
-    Share(f32),
-    Triangles(u32),
-}
-
-/// `--if-exists`: what to do about a file a model would write that is already
-/// there.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum IfExists {
-    Fail,
-    Skip,
-    Replace,
-}
-
 #[derive(Debug)]
 pub(crate) struct AuditArgs {
     pub(crate) judge: Judge,
@@ -238,14 +206,6 @@ pub(crate) enum ProfileChoice {
 pub(crate) enum FailOn {
     At(Severity),
     Never,
-}
-
-/// `--progress-bar`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum BarMode {
-    Auto,
-    On,
-    Off,
 }
 
 /// A command line `review3d-cli` cannot follow. Nothing has run.

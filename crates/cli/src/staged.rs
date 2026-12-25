@@ -10,8 +10,8 @@
 use std::path::Path;
 
 use asset_rules::git::{Repo, StagedFile};
+use review_batch::inputs::is_model;
 
-use crate::inputs::is_model;
 use crate::keys::cli as k;
 
 /// The repository the current folder is in, and its staged models.

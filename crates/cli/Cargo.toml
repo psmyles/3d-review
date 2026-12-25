@@ -22,7 +22,9 @@ path = "src/main.rs"
 # resolution, results format, git helpers and cache.
 asset-rules.workspace = true
 review-audit = { path = "../audit" }
-review-import = { path = "../import" }
+# A run over models - finding them, loading them, presets, the report, what is
+# printed - as every command here makes it.
+review-batch.workspace = true
 review-labels.workspace = true
 review-localization.workspace = true
 review-model = { path = "../model" }

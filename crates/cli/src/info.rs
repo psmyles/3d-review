@@ -6,20 +6,22 @@
 //! report's top-level totals, so a tool reads `triangles` straight off it.
 
 use review_audit::Axis;
+use review_audit::report::figure;
+use review_batch::Common;
+use review_batch::console::{self, Bar};
+use review_batch::report::{Entry, Report, Status};
+use review_batch::{inputs, load};
 use review_labels::units::{match_known_unit, meters_value};
 use review_localization::tr;
 use serde_json::json;
 
-use crate::args::{CommandName, Common};
-use crate::console::{self, Bar};
-use crate::inputs;
+use crate::args::CommandName;
+use crate::generator;
 use crate::keys::cli as k;
-use crate::load;
-use crate::report::{Entry, Report, Status, figure};
 
 pub(crate) fn run(common: &Common) -> bool {
     let bar = Bar::new(common.progress_bar);
-    let mut report = Report::start(common.report.clone(), CommandName::Info);
+    let mut report = Report::start(common.report.clone(), generator(), CommandName::Info.word());
     work(common, &bar, &mut report);
     bar.clear();
     let ok = !report.has_problem() && report.failed() == 0;

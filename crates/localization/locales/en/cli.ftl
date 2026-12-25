@@ -98,14 +98,9 @@ cli-usage-rules-explain-no-files = Give at least one file for rules explain to e
 
 ## What a run says
 
-cli-no-models = Found no FBX models to work on.
-cli-not-there = { $file } isn't there.
-cli-folder-unreadable = Couldn't look in { $folder }: { $reason }
 cli-warning = Warning: { $text }
 cli-note = Note: { $text }
-cli-report-failed = Couldn't write the report { $file }: { $reason }
 cli-results-failed = Couldn't write the results { $file }: { $reason }
-cli-files-from-unreadable = Couldn't read the list { $file }: { $reason }
 cli-jobs-unreadable = Couldn't read the job list { $file }: { $reason }
 cli-jobs-bad-line = { $file }, line { $line }: { $problem }
 cli-jobs-needs-model = A job starts with its model, then its options.
@@ -118,7 +113,6 @@ cli-optimize-start = { $count ->
         [one] Optimizing one model into { $out }.
        *[other] Optimizing { $count } models into { $out }.
     }
-cli-optimize-preset-unreadable = Couldn't read the preset { $file }: { $reason }
 cli-optimize-nothing-enabled = The preset has nothing switched on, and no --lods or --reduce was given.
 cli-optimize-level = LOD{ $level }: { $triangles } triangles, { $vertices } vertices
 cli-optimize-level-held-by-limit = { $line } (target { $target }, held back by the error limit { $limit })
@@ -126,11 +120,6 @@ cli-optimize-level-held-by-seams = { $line } (target { $target }, held back by t
 cli-optimize-level-held-by-volume = { $line } (target { $target }, held back by the volume limit { $limit })
 cli-optimize-level-held-by-distance = { $line } (target { $target }, held back by the distance limit { $limit })
 cli-optimize-wrote = Wrote { $file }
-cli-optimize-skipped = Skipped: { $file } is already there.
-cli-optimize-exists = { $file } is already there. Use --if-exists skip or --if-exists replace to go on.
-cli-optimize-is-a-model = { $file } is one of the models being optimized. Choose another --out folder, or add a --suffix.
-cli-optimize-is-this-model = { $file } is one of the models being optimized: this one. Choose another --out folder, add a --suffix, or replace it with --replace-models.
-cli-optimize-written-twice = { $file } is also where { $other } goes. Give the two models different names, or optimize them into different --out folders.
 cli-optimize-failed = Couldn't optimize { $file }: { $problem }
 cli-optimize-done = Done: { $done } optimized, { $skipped } skipped, { $failed } didn't work.
 

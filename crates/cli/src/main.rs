@@ -42,13 +42,9 @@
 
 mod args;
 mod audit;
-mod console;
 mod info;
-mod inputs;
-mod load;
 mod optimize;
 mod render;
-mod report;
 mod results;
 mod rules;
 mod staged;
@@ -57,6 +53,7 @@ use std::ffi::OsString;
 use std::process::ExitCode;
 
 use args::{Command, PROGRAM, Parsed};
+use review_batch::{console, report};
 
 /// The typed message keys, generated from `cli.ftl` by this crate's build
 /// script.
@@ -66,6 +63,11 @@ mod keys {
 
 /// The product version, from `product.json` (see build.rs).
 pub(crate) const VERSION: &str = env!("REVIEW_VERSION");
+
+/// This program and its version, as every file it writes names what made it.
+pub(crate) fn generator() -> String {
+    format!("{PROGRAM} {VERSION}")
+}
 
 fn main() -> ExitCode {
     review_localization::init(sys_locale::get_locale().as_deref());

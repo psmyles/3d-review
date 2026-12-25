@@ -1,4 +1,4 @@
-//! Everything `review3d-cli` prints, and the progress bar.
+//! Everything a run prints, and the progress bar.
 //!
 //! Lines go out whole: results on standard output, problems on standard error.
 //! A write that fails is ignored rather than allowed to end the run - a reader
@@ -21,16 +21,23 @@ use std::cell::Cell;
 use std::io::{IsTerminal, Write};
 use std::sync::OnceLock;
 
-use crate::args::BarMode;
+/// When to show the terminal's progress bar (`--progress-bar`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BarMode {
+    /// Where the terminal is known to show one.
+    Auto,
+    On,
+    Off,
+}
 
 /// One line of results.
-pub(crate) fn say(text: &str) {
+pub fn say(text: &str) {
     let mut out = std::io::stdout().lock();
     let _ = writeln!(out, "{text}");
 }
 
 /// The line that starts a model's part of the run, yellow where colour shows.
-pub(crate) fn heading(text: &str) {
+pub fn heading(text: &str) {
     let mut out = std::io::stdout().lock();
     if colour() {
         let _ = writeln!(out, "{YELLOW}{text}{PLAIN}");
@@ -73,13 +80,13 @@ fn shows_colour(terminal: bool, windows: bool, var: impl Fn(&str) -> Option<Stri
 }
 
 /// One line about a problem.
-pub(crate) fn warn(text: &str) {
+pub fn warn(text: &str) {
     let mut err = std::io::stderr().lock();
     let _ = writeln!(err, "{text}");
 }
 
 /// The terminal's progress bar, for one run.
-pub(crate) struct Bar {
+pub struct Bar {
     shown: bool,
     /// The last whole percent sent, so a run sends a hundred updates rather
     /// than one per progress report.
@@ -87,7 +94,7 @@ pub(crate) struct Bar {
 }
 
 impl Bar {
-    pub(crate) fn new(mode: BarMode) -> Self {
+    pub fn new(mode: BarMode) -> Self {
         let shown = match mode {
             BarMode::On => true,
             BarMode::Off => false,
@@ -100,7 +107,7 @@ impl Bar {
     }
 
     /// How far through the whole run, `0.0..=1.0`.
-    pub(crate) fn set(&self, fraction: f32) {
+    pub fn set(&self, fraction: f32) {
         if !self.shown {
             return;
         }
@@ -115,7 +122,7 @@ impl Bar {
     }
 
     /// Take the bar down. Every run ends with this, whatever its outcome.
-    pub(crate) fn clear(&self) {
+    pub fn clear(&self) {
         if self.shown {
             send(0, 0);
         }

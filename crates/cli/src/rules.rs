@@ -20,8 +20,9 @@ use asset_rules::Context;
 use asset_rules::git::Repo;
 use asset_rules::rules::{NoProperties, RulesRepo, check_exit_code, check_report, explain};
 
+use review_batch::console;
+
 use crate::args::RulesArgs;
-use crate::console;
 use crate::keys::cli as k;
 use crate::results::tool;
 

@@ -12,16 +12,16 @@ use review_import::{Import, ImportProgress, ImportStage, ImportWarning};
 use review_labels::import::{explain_import_error, explain_import_warning};
 use review_model::{ModelData, SourceExtras};
 
-pub(crate) struct Loaded {
-    pub(crate) model: ModelData,
-    pub(crate) extras: Option<SourceExtras>,
+pub struct Loaded {
+    pub model: ModelData,
+    pub extras: Option<SourceExtras>,
     /// Things worth saying that did not stop the load.
-    pub(crate) warnings: Vec<String>,
+    pub warnings: Vec<String>,
 }
 
 /// Load `path`, reporting how far through reading the file it is (`0.0..=1.0`),
 /// or say why it did not load.
-pub(crate) fn load(path: &Path, progress: &dyn Fn(f32)) -> Result<Loaded, String> {
+pub fn load(path: &Path, progress: &dyn Fn(f32)) -> Result<Loaded, String> {
     let report = |update: ImportProgress| {
         if matches!(update.stage, ImportStage::Reading)
             && let Some(fraction) = update.fraction()

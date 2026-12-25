@@ -31,13 +31,14 @@ use syn::visit::Visit;
 /// The crates whose sources may not carry user-visible literals: the ones that
 /// draw, announce, or name something on screen - and, for the console tool, the
 /// terminal is the screen.
-const SCANNED: [&str; 7] = [
+const SCANNED: [&str; 8] = [
     "ui",
     "app",
     "shell-macos",
     "shell-quicklook",
     "shell-windows",
     "labels",
+    "batch",
     "cli",
 ];
 
