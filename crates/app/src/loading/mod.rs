@@ -65,11 +65,6 @@ pub(crate) use measure::{ModelMeasured, SourceExtrasReady};
 use parse::ParsedFile;
 pub(crate) use parse::{FilesParsed, ModelLoadProgress};
 
-/// A second primary click counts as a double-click only within this interval…
-const DOUBLE_CLICK_MAX_INTERVAL: Duration = Duration::from_millis(450);
-/// …and only if the pointer stayed within this many physical pixels of the first.
-const DOUBLE_CLICK_MAX_DISTANCE_PX: f32 = 6.0;
-
 /// What the user meant by handing the viewer some files.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum OpenIntent {
@@ -521,24 +516,6 @@ impl App {
                 *channel = 0;
             }
         }
-    }
-
-    pub(crate) fn should_open_on_double_click(&self) -> bool {
-        // Only on the empty start state: a skeleton with no mesh has no vertices
-        // either, and a double-click there is a click on the model.
-        if !self.scene_model.is_empty() {
-            return false;
-        }
-
-        let Some((last_click_time, last_click_position)) = self.last_primary_click else {
-            return false;
-        };
-        let Some(current_position) = self.last_pointer_position else {
-            return false;
-        };
-
-        last_click_time.elapsed() <= DOUBLE_CLICK_MAX_INTERVAL
-            && current_position.distance(last_click_position) <= DOUBLE_CLICK_MAX_DISTANCE_PX
     }
 }
 

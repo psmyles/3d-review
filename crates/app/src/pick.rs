@@ -58,16 +58,6 @@ struct PickView<'a> {
     posed: bool,
 }
 
-/// Whether a press and release that far apart still counts as a click rather
-/// than a drag.
-///
-/// The whole of what lets one button both turn the camera and select: past the
-/// threshold the gesture was a drag and belongs to the camera, and nothing is
-/// selected when the button comes up.
-pub(crate) fn is_click(press: Vec2, release: Vec2) -> bool {
-    press.distance(release) <= crate::input::CLICK_MAX_DISTANCE_PX
-}
-
 impl App {
     /// Whether clicking the viewport picks anything right now.
     ///
@@ -101,8 +91,8 @@ impl App {
 
         // The Opt split is the only layout with more than one view. Which half
         // the pointer is in is decided by the *rectangle*, not by
-        // `in_opt_right_view` — that answers "which camera does a drag move",
-        // which is deliberately false while the cameras are synced, and a pick
+        // `camera_at` — that answers "which camera does a drag move", which is
+        // deliberately the left one's while the cameras are synced, and a pick
         // still has to target the processed mesh on that side.
         // The Opt UV view draws the processed mesh in its left half alone,
         // through the main camera; its right half is a UV layout.
@@ -354,11 +344,11 @@ impl App {
         // pointer changes faster than a highlight could usefully report it, and
         // each pose would cost a fresh index.
         if !self.picking_enabled() || self.animation_playing() {
-            self.hover_pending = None;
+            self.pointer.hover = None;
             self.set_hover(None);
             return;
         }
-        let Some(position) = self.hover_pending.take() else {
+        let Some(position) = self.pointer.hover.take() else {
             return;
         };
         let target = self.cast(position);
@@ -439,32 +429,5 @@ impl App {
         // whatever the previous one's `F` toggle had reached.
         self.frame_showing_selection = false;
         self.redraw.requested = true;
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The threshold has to absorb the shake of clicking a mouse without ever
-    /// letting a deliberate orbit select something.
-    #[test]
-    fn a_click_is_a_press_that_barely_moved() {
-        let press = Vec2::new(400.0, 300.0);
-        assert!(is_click(press, press), "not moving at all is a click");
-        assert!(
-            is_click(press, press + Vec2::new(2.0, 2.0)),
-            "a couple of pixels of hand shake is still a click"
-        );
-        assert!(
-            !is_click(press, press + Vec2::new(40.0, 0.0)),
-            "a deliberate drag is not"
-        );
-        // Exactly at the threshold counts as a click, so the boundary is not a
-        // dead zone where neither gesture happens.
-        assert!(is_click(
-            press,
-            press + Vec2::new(crate::input::CLICK_MAX_DISTANCE_PX, 0.0)
-        ));
     }
 }

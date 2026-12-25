@@ -161,7 +161,7 @@ impl App {
         // The pass above is what decides whether egui took the last press — a
         // panel divider or a window's resize edge grabs it here, a frame after
         // `egui_winit` had to guess. Resolve the proposal before anything reads
-        // `drag_mode`.
+        // the drag.
         self.settle_pending_drag(&egui_ctx);
 
         {

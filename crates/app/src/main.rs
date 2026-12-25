@@ -27,6 +27,7 @@ mod opt;
 mod palette;
 mod paths;
 mod pick;
+mod pointer;
 mod prof;
 mod recent;
 mod redraw;
@@ -59,10 +60,8 @@ static GLOBAL: review_import::TracyAllocator<std::alloc::System> =
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Instant;
 
 use anyhow::Context;
-use glam::Vec2;
 use review_import::StartupShow;
 use review_model::{ModelData, PosedScene, SceneBvh};
 use review_render::{
@@ -80,7 +79,8 @@ use animation::AnimationSubsystem;
 use events::UserEvent;
 use flycam::FlyCam;
 use gate::Gate;
-use input::{DragMode, startup_framing_area};
+use input::startup_framing_area;
+use pointer::Pointer;
 use redraw::RedrawScheduler;
 use texture_manager::TextureSubsystem;
 use undo::{FileMaterials, UndoStack};
@@ -258,29 +258,13 @@ struct App {
     /// because the backbuffer was refused before the chrome was prepared. Held
     /// for the next frame that draws (`frame.rs`).
     undelivered_textures: frame::UndeliveredTextures,
-    drag_mode: Option<DragMode>,
-    /// A press that has not yet been confirmed as the viewer's to act on.
-    ///
-    /// `egui_winit` answers "did egui claim this press?" from the layout of the
-    /// *previous* frame, and a resize handle is precisely where that answer is
-    /// wrong — see [`App::settle_pending_drag`], which turns one of these into
-    /// [`App::drag_mode`] a frame later, or drops it.
-    pending_drag: Option<DragMode>,
-    /// Whether the in-progress drag started in the *right* half of the Opt
-    /// workspace's split view. Fixed at press time so a drag that wanders across
-    /// the divider keeps moving the camera it began with.
-    drag_in_opt_right_view: bool,
-    /// Whether the in-progress drag started in a split's UV half (the Aud
-    /// split's, or the Opt UV view's), fixed at press time like
-    /// [`Self::drag_in_opt_right_view`].
-    drag_in_split_uv: bool,
+    /// Where the pointer is and what the button held on it does (`pointer.rs`).
+    pointer: Pointer,
     /// The right-button WASD/QE flycam's held movement keys (`flycam.rs`); its
     /// speed is the Camera panel's, on `ui.camera`. Held here rather than in the renderer
     /// because it is input state — the renderer only ever sees the resulting
     /// per-frame move (invariant 2).
     flycam: FlyCam,
-    last_pointer_position: Option<Vec2>,
-    last_primary_click: Option<(Instant, Vec2)>,
     /// Latest keyboard modifier state, tracked from `ModifiersChanged` so
     /// per-key events (which don't carry modifiers in winit) can test for
     /// chords like Ctrl+N.
@@ -351,15 +335,6 @@ struct App {
     /// indexed once however long it is looked at, and a static model never builds
     /// one at all.
     posed_pick: Option<((u64, u64), PosedScene)>,
-    /// Where the left button went down, while a click could still come of it.
-    /// Dropped as soon as the pointer moves far enough to be a drag, which is
-    /// what lets the same button orbit and select without either taking the
-    /// other's gesture.
-    click_press: Option<Vec2>,
-    /// A pointer position whose hover has not been resolved yet. `CursorMoved`
-    /// can fire many times between frames and only the last position matters, so
-    /// the cast is deferred to once per event batch.
-    hover_pending: Option<Vec2>,
     /// The viewport tool the mode notice last announced.
     ///
     /// Held across frames rather than snapshotted inside one, because the tool
@@ -508,13 +483,8 @@ impl Default for App {
             egui_state: None,
             egui_renderer: None,
             undelivered_textures: frame::UndeliveredTextures::default(),
-            drag_mode: None,
-            pending_drag: None,
-            drag_in_opt_right_view: false,
-            drag_in_split_uv: false,
+            pointer: Pointer::default(),
             flycam: FlyCam::default(),
-            last_pointer_position: None,
-            last_primary_click: None,
             modifiers: ModifiersState::empty(),
             redraw: RedrawScheduler::default(),
             scene_model,
@@ -532,8 +502,6 @@ impl Default for App {
             audit: audit::AuditSubsystem::default(),
             scene_bvh: None,
             posed_pick: None,
-            click_press: None,
-            hover_pending: None,
             announced_tool: ViewportTool::default(),
             animation: AnimationSubsystem::default(),
             ui,
