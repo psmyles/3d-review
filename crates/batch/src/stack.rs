@@ -2,11 +2,10 @@
 //! objects, the triangle targets a command line lays over it, and the run itself.
 
 use std::borrow::Cow;
-use std::cell::RefCell;
 use std::io::ErrorKind;
 use std::path::Path;
 
-use review_labels::opt::{explain_opt_error, explain_opt_warning, repair_notes};
+use review_labels::opt::{explain_opt_error, repair_notes};
 use review_model::{ENGINE_VERTEX_BYTES, ModelData};
 use review_optimize::{
     LodLevel, LodParams, OpKind, OptProgress, OptStack, OptStage, ProcessInput, ProcessedResult,
@@ -24,6 +23,10 @@ use crate::starters::{self, STARTERS};
 /// ([`starters`]), and what reading it had to leave out, in words: only a preset
 /// edited by hand breaks the stack's rules, and a run says so rather than do
 /// something other than what the file reads as.
+///
+/// One with an operation this version does not have is refused. The viewer opens it
+/// without, where its user sees the list and the mesh; a run would write files that
+/// are not what the preset is for, and call that done.
 pub fn load_preset(path: &Path) -> Result<(OptStack, Vec<String>), String> {
     let unreadable = |reason: String| {
         k::PresetUnreadable {
@@ -48,6 +51,11 @@ pub fn load_preset(path: &Path) -> Result<(OptStack, Vec<String>), String> {
     };
     let (stack, repairs) = preset::from_json_with_repairs(&json)
         .map_err(|error| unreadable(explain_opt_error(&error)))?;
+    if !repairs.unknown_operations.is_empty() {
+        return Err(unreadable(k::preset_unknown_operations(
+            repairs.unknown_operations.join(", "),
+        )));
+    }
     let notes = repair_notes(repairs).into_iter().map(|note| {
         let file = path.display().to_string();
         k::PresetNote { file, note }.text()
@@ -200,9 +208,8 @@ pub fn level_count(stack: &OptStack) -> usize {
 /// Run `stack` over a model as the Opt workspace does, or say why it could not. The
 /// stack is the model's own already ([`for_model`]).
 ///
-/// `progress` hears how far through it is (`0.0..=1.0`), and `warn` each of the run's
-/// warnings once, in words: one about work that is about to start comes before it,
-/// while the run can still be stopped, and the rest when it is done.
+/// `progress` hears how far through it is (`0.0..=1.0`), and `warn` the run's
+/// warnings, in words, when it is done.
 pub fn process(
     loaded: &Loaded,
     stack: &OptStack,
@@ -215,7 +222,6 @@ pub fn process(
         .filter(|op| op.enabled)
         .map(|op| &op.kind)
         .collect();
-    let said = RefCell::new(Vec::new());
     let result = process_with_progress(
         ProcessInput {
             model: &loaded.model,
@@ -226,21 +232,10 @@ pub fn process(
             hidden_nodes: &[],
             extras: loaded.extras.as_ref(),
         },
-        &|update| {
-            if let Some(warning) = update.warning {
-                warn(explain_opt_warning(warning));
-                said.borrow_mut().push(warning.clone());
-            }
-            progress(run_fraction(&enabled, update));
-        },
+        &|update| progress(run_fraction(&enabled, update)),
     )
     .map_err(|error| explain_opt_error(&error))?;
-    let said = said.into_inner();
-    let rest = result
-        .warnings
-        .iter()
-        .filter(|&warning| !said.contains(warning));
-    for text in opt_warnings(&rest.cloned().collect::<Vec<_>>()) {
+    for text in opt_warnings(&result.warnings) {
         warn(text);
     }
     Ok(result)

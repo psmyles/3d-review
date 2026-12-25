@@ -29,19 +29,6 @@ pub(super) fn on_order(stack: &OptStack, warnings: &mut Warnings) {
     {
         warnings.push(OptWarning::QuadsLostToSimplify);
     }
-
-    // A wrap replaces the object outright, so everything above it was work on
-    // geometry that no longer exists. Worth saying once: the pairing the two
-    // operations exist for is Shrinkwrap *then* Remesh, and the other order is
-    // the mistake that looks most like it should work.
-    let first_shrinkwrap = ops
-        .iter()
-        .position(|op| matches!(op.kind, OpKind::Shrinkwrap(_)));
-    if let Some(shrinkwrap) = first_shrinkwrap
-        && ops[..shrinkwrap].iter().any(|op| op.kind.alters_geometry())
-    {
-        warnings.push(OptWarning::ShrinkwrapBelowShapeChange);
-    }
 }
 
 /// Whether `remesh` makes quads of any object: all of them, or one whose own
@@ -64,7 +51,6 @@ fn baked_too_early(kind: &OpKind) -> Option<OptWarning> {
         | OpKind::PruneComponents { .. }
         | OpKind::Reduce(_)
         | OpKind::Remesh(_)
-        | OpKind::Shrinkwrap(_)
         | OpKind::ConvexHull(_)
         | OpKind::RecalculateNormals(_)
         | OpKind::SimplifyLod(_)

@@ -24,8 +24,7 @@
 //! sizes after); `export_ffi` (the export bridge's declarations) and
 //! `export::write`'s `write_scene` (the one call into that bridge); and the
 //! test-only writer probe, `probe`. Nothing else — [`ops`],
-//! [`process`](mod@process), [`remesh`], [`shrinkwrap`], [`stack`], [`preset`]
-//! — contains any.
+//! [`process`](mod@process), [`remesh`], [`stack`], [`preset`] — contains any.
 //!
 // Everything outside the FFI modules is ordinary safe Rust (invariant 9). The
 // crate refuses `unsafe`, and those sites opt in individually with an `allow`
@@ -62,7 +61,6 @@ pub mod process;
 pub mod quality;
 pub mod remesh;
 pub mod replace_file;
-pub mod shrinkwrap;
 pub mod stack;
 pub mod submesh;
 
@@ -81,8 +79,8 @@ pub use stack::{
     ExportFileType, ExportOptions, FbxFormat, GlbTangents, HierarchyMode, HullParams, LodLevel,
     LodPackaging, LodParams, NodeOverride, NormalMode, NormalParams, NormalWeighting, OpInstance,
     OpKind, OptStack, RebindReport, ReduceParams, RemeshDensity, RemeshParams, RemeshTopology,
-    ShellTarget, ShrinkwrapMethod, ShrinkwrapParams, SimplifyAlgorithm, SimplifyFlags,
-    SimplifySettings, StackRepairs, TargetMode, UnknownSetting, WeldParams,
+    SimplifyAlgorithm, SimplifyFlags, SimplifySettings, StackRepairs, TargetMode, UnknownSetting,
+    WeldParams,
 };
 pub use stack::{ExistingSeams, Flattening, SeamSource, UnwrapParams, UvLayout};
 

@@ -22,8 +22,7 @@ use std::process::Command;
 use review_optimize::{
     BakeAoParams, BakeSource, BakeWearParams, HullParams, LodLevel, LodParams, NormalParams,
     NormalWeighting, OpKind, OptStack, QualityLimits, ReduceParams, RemeshParams, RemeshTopology,
-    ShrinkwrapMethod, ShrinkwrapParams, SimplifyAlgorithm, SimplifyFlags, SimplifySettings,
-    UnwrapParams, WeldParams, preset,
+    SimplifyAlgorithm, SimplifyFlags, SimplifySettings, UnwrapParams, WeldParams, preset,
 };
 use sha2::{Digest, Sha256};
 
@@ -95,13 +94,15 @@ fn stacks() -> Vec<(&'static str, OptStack, Vec<&'static str>, Vec<&'static str>
     chain.push_op(OpKind::Overdraw { threshold: 1.05 });
     chain.push_op(OpKind::VertexFetch);
 
-    // The two rebuilds, which are this repository's own parallel code: a closed
-    // shell, then retopology of it. Not over the wall, whose 94 separate pieces
-    // each get a shell of their own: two minutes in a debug build, and nothing
-    // the monkey and the cube do not already cover.
-    let mut rebuild = OptStack::default();
-    rebuild.push_op(OpKind::Shrinkwrap(ShrinkwrapParams::default()));
-    rebuild.push_op(OpKind::Remesh(RemeshParams::default()));
+    // Retopology, which is this repository's own parallel code, to triangles and to
+    // quads.
+    let mut triangles = OptStack::default();
+    triangles.push_op(OpKind::Remesh(RemeshParams::default()));
+    let mut quads = OptStack::default();
+    quads.push_op(OpKind::Remesh(RemeshParams {
+        topology: RemeshTopology::Quads,
+        ..RemeshParams::default()
+    }));
 
     // The glb run's chain also unwraps every level into CAD-face islands, the
     // xatlas and as-rigid-as-possible paths among them, and bakes edge wear.
@@ -173,18 +174,6 @@ fn stacks() -> Vec<(&'static str, OptStack, Vec<&'static str>, Vec<&'static str>
         ..BakeWearParams::default()
     }));
 
-    // The other shell and the other topology: meshoptimizer's voxel remesher, then
-    // quads over it.
-    let mut voxel = OptStack::default();
-    voxel.push_op(OpKind::Shrinkwrap(ShrinkwrapParams {
-        method: ShrinkwrapMethod::Voxel,
-        ..ShrinkwrapParams::default()
-    }));
-    voxel.push_op(OpKind::Remesh(RemeshParams {
-        topology: RemeshTopology::Quads,
-        ..RemeshParams::default()
-    }));
-
     // A convex collision mesh for every object.
     let mut hull = OptStack::default();
     hull.push_op(OpKind::ConvexHull(HullParams {
@@ -192,10 +181,8 @@ fn stacks() -> Vec<(&'static str, OptStack, Vec<&'static str>, Vec<&'static str>
         ..HullParams::default()
     }));
 
-    let rebuildable = vec![
-        "assets/test_models/meter_cube.fbx",
-        "assets/test_models/monkey.fbx",
-    ];
+    // The one a Remesh rebuilds: the others' parts have too few triangles.
+    let rebuildable = vec!["assets/test_models/monkey.fbx"];
     // The two with enough triangles to lose some.
     let reducible = vec![
         "assets/test_models/monkey.fbx",
@@ -203,9 +190,9 @@ fn stacks() -> Vec<(&'static str, OptStack, Vec<&'static str>, Vec<&'static str>
     ];
     vec![
         ("chain", chain, FIXTURES.to_vec(), Vec::new()),
-        ("rebuild", rebuild, rebuildable.clone(), Vec::new()),
+        ("triangles", triangles, rebuildable.clone(), Vec::new()),
+        ("quads", quads, rebuildable, Vec::new()),
         ("clean", clean, reducible.clone(), Vec::new()),
-        ("voxel", voxel, rebuildable, Vec::new()),
         ("hull", hull, FIXTURES.to_vec(), Vec::new()),
         // The glb writer, and custom attributes through every operation.
         ("glb", glb_chain, GLB.to_vec(), vec!["--format", "glb"]),

@@ -22,7 +22,7 @@ use review_labels::opt::op_kind;
 
 /// The operation that puts right what `rule` reports, or `None` where nothing in
 /// Opt does. An operation that would also throw away work the finding says
-/// nothing about - an unwrap for overlapping UVs, a shrinkwrap for a
+/// nothing about - an unwrap for overlapping UVs, a remesh for a
 /// non-manifold edge - is not an answer.
 fn operation_for(rule: RuleId, profile: &AuditProfile) -> Option<OpKind> {
     Some(match rule {

@@ -56,15 +56,22 @@ pub fn to_json(stack: &OptStack) -> Result<String, OptError> {
 /// ([`OptStack::sanitize`]). Nothing a file can say makes this panic.
 ///
 /// [`from_json_with_repairs`] also says what had to be removed, and which of the
-/// file's settings this version does not have.
+/// file's operations and settings this version does not have.
 pub fn from_json(json: &str) -> Result<OptStack, OptError> {
     from_json_with_repairs(json).map(|(stack, _)| stack)
 }
 
 /// [`from_json`], with what the load left out so the caller can say so.
 pub fn from_json_with_repairs(json: &str) -> Result<(OptStack, StackRepairs), OptError> {
-    let preset: Preset =
-        serde_json::from_str(json).map_err(|error| OptError::Preset(error.to_string()))?;
+    let unreadable = |error: serde_json::Error| OptError::Preset(error.to_string());
+    let mut document: Value = serde_json::from_str(json).map_err(unreadable)?;
+    let unknown_operations = drop_unknown_operations(&mut document);
+    // From the text wherever it can be: its errors say which line they are on.
+    let preset: Preset = if unknown_operations.is_empty() {
+        serde_json::from_str(json).map_err(unreadable)?
+    } else {
+        Preset::deserialize(&document).map_err(unreadable)?
+    };
 
     if preset.version > PRESET_VERSION {
         return Err(OptError::PresetVersion {
@@ -78,10 +85,61 @@ pub fn from_json_with_repairs(json: &str) -> Result<(OptStack, StackRepairs), Op
     let mut repairs = stack.enforce_rules();
     stack.prune_overrides();
     stack.sanitize();
-    if let Ok(document) = serde_json::from_str(json) {
-        repairs.unknown_settings = unknown_settings(document);
-    }
+    repairs.unknown_operations = unknown_operations;
+    repairs.unknown_settings = unknown_settings(document);
     Ok((stack, repairs))
+}
+
+/// Take the operations this version does not have out of a preset, with the
+/// per-object settings given for them, and name each.
+///
+/// One of them would otherwise fail the whole file, and every other operation in it
+/// along with it.
+fn drop_unknown_operations(document: &mut Value) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    let mut sift = |ops: Option<&mut Value>| {
+        let Some(Value::Array(ops)) = ops else {
+            return;
+        };
+        ops.retain(|op| match op.get("kind").and_then(operation_name) {
+            Some(name) if !is_operation(name) => {
+                if !found.iter().any(|known| known == name) {
+                    found.push(name.to_owned());
+                }
+                false
+            }
+            _ => true,
+        });
+    };
+    sift(document.pointer_mut("/stack/ops"));
+    if let Some(Value::Array(overrides)) = document.pointer_mut("/stack/overrides") {
+        for entry in overrides {
+            sift(entry.get_mut("ops"));
+        }
+    }
+    found
+}
+
+/// What a preset calls the operation `kind` is: a bare word for one without
+/// settings, else the one name its settings are under.
+fn operation_name(kind: &Value) -> Option<&str> {
+    match kind {
+        Value::String(name) => Some(name),
+        Value::Object(settings) if settings.len() == 1 => {
+            settings.keys().next().map(String::as_str)
+        }
+        _ => None,
+    }
+}
+
+/// Whether this version has an operation called `name`. Asked of the reader, which
+/// knows older spellings too: given the name with no settings, it takes offence at the
+/// name only when it does not know it.
+fn is_operation(name: &str) -> bool {
+    match OpKind::deserialize(Value::from(name)) {
+        Ok(_) => true,
+        Err(error) => !error.to_string().starts_with("unknown variant"),
+    }
 }
 
 /// The settings of a preset that reading it passed over.
@@ -190,7 +248,7 @@ mod tests {
     use super::*;
     use crate::stack::{
         AoQuality, AoTarget, BakeAoParams, LodParams, NormalMode, NormalParams, OpKind,
-        ReduceParams, SeamSource, ShellTarget, SimplifyAlgorithm, TargetMode, WeldParams,
+        ReduceParams, SeamSource, SimplifyAlgorithm, TargetMode, WeldParams,
     };
 
     #[test]
@@ -399,26 +457,20 @@ mod tests {
         assert_eq!(reloaded.ops, loaded.ops);
     }
 
-    /// A Remesh or Shrinkwrap saved before rebuilt surfaces could generate
-    /// their normals keeps projecting them, so it reproduces what it always did.
+    /// A Remesh saved before rebuilt surfaces could generate their normals keeps
+    /// projecting them, so it reproduces what it always did.
     #[test]
     fn older_rebuilds_keep_projecting_their_normals() {
         let json = r#"{
             "version": 1,
             "stack": { "ops": [
-                { "id": 1, "enabled": true, "kind": { "Shrinkwrap": { "resolution": 48 } } },
-                { "id": 2, "enabled": true, "kind": { "Remesh": { "ratio": 0.5 } } }
+                { "id": 1, "enabled": true, "kind": { "Remesh": { "ratio": 0.5 } } }
             ] }
         }"#;
         let loaded = from_json(json).expect("an older preset still parses");
-        let OpKind::Shrinkwrap(wrap) = &loaded.ops[0].kind else {
-            panic!("a Shrinkwrap: {:?}", loaded.ops[0].kind);
+        let OpKind::Remesh(remesh) = &loaded.ops[0].kind else {
+            panic!("a Remesh: {:?}", loaded.ops[0].kind);
         };
-        let OpKind::Remesh(remesh) = &loaded.ops[1].kind else {
-            panic!("a Remesh: {:?}", loaded.ops[1].kind);
-        };
-        assert_eq!(wrap.resolution, 48);
-        assert_eq!(wrap.normals, NormalMode::Project);
         assert_eq!(remesh.normals, NormalMode::Project);
 
         let mut stack = loaded.clone();
@@ -431,35 +483,6 @@ mod tests {
         assert_eq!(
             reloaded.ops.last().map(|op| &op.kind),
             stack.ops.last().map(|op| &op.kind)
-        );
-    }
-
-    /// Every preset names a target for the voxel method, whichever method it
-    /// wraps with. One saved when that was the only method with a target keeps
-    /// its distance-field shell whole, and its voxel one reduced as before.
-    #[test]
-    fn an_older_wraps_target_stays_with_the_voxel_method() {
-        let wrap = |method: &str| {
-            let json = format!(
-                r#"{{ "version": 1, "stack": {{ "ops": [{{ "id": 1, "enabled": true, "kind": {{
-                    "Shrinkwrap": {{ "method": "{method}", "resolution": 64, "voxel_target": "Ratio",
-                        "voxel_ratio": 0.5, "voxel_triangles": 700, "voxel_regularize": true }}
-                }} }}] }} }}"#
-            );
-            let loaded = from_json(&json).expect("an older preset still parses");
-            let reloaded = from_json(&to_json(&loaded).expect("serializes")).expect("parses");
-            assert_eq!(reloaded.ops, loaded.ops);
-            match loaded.ops[0].kind {
-                OpKind::Shrinkwrap(params) => params,
-                ref other => panic!("a Shrinkwrap: {other:?}"),
-            }
-        };
-        assert_eq!(wrap("Winding").target(), ShellTarget::Keep);
-        let voxel = wrap("Voxel");
-        assert_eq!(voxel.target(), ShellTarget::Ratio);
-        assert_eq!(
-            (voxel.target_ratio, voxel.target_triangles, voxel.regularize),
-            (0.5, 700, true)
         );
     }
 
@@ -700,7 +723,7 @@ mod tests {
             StackRepairs {
                 lods_removed: 1,
                 overrides_dropped: 1,
-                unknown_settings: Vec::new(),
+                ..StackRepairs::default()
             }
         );
         assert_eq!(stack.ops.len(), 2);
@@ -710,6 +733,57 @@ mod tests {
             stack.overrides
         );
         assert_eq!(from_json(json).expect("loads").ops, stack.ops);
+    }
+
+    /// An operation that was removed, or is newer than this version, is left out and
+    /// named; the rest of the stack loads as it was saved, whatever it was above or
+    /// below, and nothing is said of the settings it had.
+    #[test]
+    fn an_operation_this_version_does_not_have_is_left_out_and_named() {
+        let json = r#"{
+            "version": 1,
+            "stack": {
+                "ops": [
+                    { "id": 1, "enabled": true, "kind": "FilterTriangles" },
+                    { "id": 2, "enabled": true, "kind": { "Shrinkwrap": {
+                        "method": "Winding", "resolution": 64
+                    } } },
+                    { "id": 3, "enabled": true, "kind": { "Reduce": { "target_ratio": 0.4 } } },
+                    { "id": 4, "enabled": true, "kind": "Sparkle" }
+                ],
+                "overrides": [{ "node": 2, "ops": [
+                    { "id": 2, "enabled": true, "kind": { "Shrinkwrap": { "resolution": 96 } } },
+                    { "id": 3, "enabled": true, "kind": { "Reduce": { "target_ratio": 0.8 } } }
+                ] }]
+            }
+        }"#;
+        let (stack, repairs) = from_json_with_repairs(json).expect("the rest loads");
+        assert_eq!(
+            repairs,
+            StackRepairs {
+                unknown_operations: vec!["Shrinkwrap".to_owned(), "Sparkle".to_owned()],
+                ..StackRepairs::default()
+            }
+        );
+        let [filter, reduce] = &stack.ops[..] else {
+            panic!("two are left: {:?}", stack.ops);
+        };
+        assert_eq!(filter.kind, OpKind::FilterTriangles);
+        assert!(matches!(&reduce.kind, OpKind::Reduce(kept) if kept.target.target_ratio == 0.4));
+        let [own] = &stack.overrides[0].ops[..] else {
+            panic!("the object keeps its Reduce: {:?}", stack.overrides);
+        };
+        assert_eq!(own.id, reduce.id);
+
+        // A mistake in an operation there is, is still a mistake, and says where.
+        let wrong = r#"{ "version": 1, "stack": { "ops": [
+            { "id": 1, "enabled": true, "kind": { "Remesh": { "topology": "Hexagons" } } }
+        ] } }"#;
+        let error = from_json(wrong).expect_err("not a topology").to_string();
+        assert!(
+            error.contains("Hexagons") && error.contains("line 2"),
+            "{error}"
+        );
     }
 
     /// A misspelt setting, or one from a newer version, still loads, and the load

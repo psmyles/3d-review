@@ -64,11 +64,8 @@
 //! on the original is this" has an answer for every one of them, and a bound
 //! only ever turned that answer into a missing face. It used to be a quarter of
 //! the object's bounding radius, generous for a Remesh, whose surface lies on the
-//! source - and not for a Shrinkwrap, whose offset puts the whole shell a fixed
-//! distance off the surface whatever the object's size (half a metre at most):
-//! a 1 m cube wrapped at 0.25 m, or a 30 cm prop at 7 cm, lost every face and
-//! came back as nothing, with no warning. A cap a wrap draws across an opening
-//! is as far from the source as the opening is wide, for the same reason.
+//! source - and not for a Convex Hull: a face it draws across an opening is as
+//! far from the source as the opening is wide.
 //!
 //! An unbounded search costs no more than a bounded one in practice: the
 //! hierarchy descends nearer child first, so the first leaf it reaches already
@@ -681,10 +678,9 @@ mod tests {
         ProjectionSource::build(&borrowed, None).expect("nothing cancels it")
     }
 
-    /// A face far off the surface still finds it. A Shrinkwrap offset puts a
-    /// whole shell that far out, and a bounded search used to drop every face
-    /// past a quarter of the object's radius - so a cube wrapped at an offset of
-    /// half its width came back with nothing in it.
+    /// A face far off the surface still finds it. A hull puts one that far out
+    /// wherever it spans an opening, and a bounded search used to drop every face
+    /// past a quarter of the object's radius.
     #[test]
     fn a_face_far_off_the_surface_is_still_placed() {
         let source = cube_source();

@@ -109,4 +109,7 @@ preset on a whole folder without opening each model, see
 
 A preset can name a setting your version doesn't have, because a newer version
 saved it or someone misspelt it in a text editor. The rest of the preset loads as
-usual, and a message names the settings that were left out.
+usual, and a message names the settings that were left out. The same goes for a
+whole operation your version doesn't have, such as the Shrinkwrap of earlier
+versions: the list opens without it. The command line tool refuses such a preset
+instead, because nobody is there to look at what it makes without the operation.

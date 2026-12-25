@@ -18,6 +18,9 @@ batch-preset-unreadable = Couldn't read the preset { $file }: { $reason }
 # The `$reason` for a preset given by a name that is no file and none that comes with 3D
 # Review. `$names` lists those.
 batch-no-such-starter = there is no such file, and the presets that come with 3D Review are { $names }.
+# The `$reason` for a preset with operations this version does not have: removed from it,
+# or newer than it. `$operations` holds their names as the file spells them.
+batch-preset-unknown-operations = this version of 3D Review doesn't have an operation it uses: { $operations }. Open the preset in 3D Review and save it again to go on without it.
 # `$note` is a sentence about the preset: one of its settings could not be used.
 batch-preset-note = { $file }: { $note }
 

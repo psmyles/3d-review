@@ -22,7 +22,7 @@ use glam::{Quat, Vec2, Vec3};
 use review_model::ModelData;
 use review_optimize::{
     NodeOverride, OpKind, OptStack, OptWarning, ProcessedLod, RemeshDensity, RemeshParams,
-    RemeshTopology, ShrinkwrapMethod, ShrinkwrapParams, WeldParams,
+    RemeshTopology, WeldParams,
 };
 
 mod common;
@@ -489,52 +489,19 @@ fn every_rebuilt_face_carries_a_material_the_source_authored() {
 }
 
 /// A pipe with a wall a centimeter thick, one material outside and another
-/// inside, through each way a surface is made anew. The new faces are wider than
-/// the wall and flat where it curves, so the nearest source surface to the middle
-/// of an outer one is often the inner side's. Turned inside out it is told apart
-/// as well, by a Remesh, which keeps it so, and by a wrap, which does not.
+/// inside. The new faces are wider than the wall and flat where it curves, so the
+/// nearest source surface to the middle of an outer one is often the inner side's.
+/// Turned inside out it is told apart as well, and stays so.
 #[test]
 fn each_side_of_a_thin_wall_keeps_its_own_material() {
     let pipe = shapes::pipe(0.01);
     let turned = inside_out(&pipe, 0..pipe.indices.len() / 3);
-    let wrap = |method| {
-        OpKind::Shrinkwrap(ShrinkwrapParams {
-            method,
-            resolution: 96,
-            voxel_resolution: 96,
-            ..ShrinkwrapParams::default()
-        })
-    };
-    let remesh = OpKind::Remesh(RemeshParams {
+    let stack = remesh_stack(RemeshParams {
         ratio: 0.05,
         ..RemeshParams::default()
     });
     // Whether the outside of the pipe comes back facing out.
-    for (label, source, kind, faces_out) in [
-        ("remesh", &pipe, remesh.clone(), true),
-        (
-            "distance field",
-            &pipe,
-            wrap(ShrinkwrapMethod::Winding),
-            true,
-        ),
-        ("voxel", &pipe, wrap(ShrinkwrapMethod::Voxel), true),
-        ("remesh, inside out", &turned, remesh, false),
-        (
-            "distance field, inside out",
-            &turned,
-            wrap(ShrinkwrapMethod::Winding),
-            true,
-        ),
-        (
-            "voxel, inside out",
-            &turned,
-            wrap(ShrinkwrapMethod::Voxel),
-            true,
-        ),
-    ] {
-        let mut stack = OptStack::default();
-        stack.push_op(kind);
+    for (label, source, faces_out) in [("pipe", &pipe, true), ("inside out", &turned, false)] {
         let result = run(source, &stack);
         let level = &result.lods[0].model;
         // Per side, its faces and those with the other side's material.
@@ -570,8 +537,7 @@ fn each_side_of_a_thin_wall_keeps_its_own_material() {
 
 /// The same for what is read at the corners, on a leaf whose two sides are one
 /// smooth surface with one layout: no seam keeps them apart, only which way each
-/// looks. It is thinner than a voxel towards its rim, where the skin of one side
-/// lies past the other.
+/// looks.
 #[test]
 fn each_side_of_a_thin_leaf_keeps_its_own_texture() {
     let leaf = shapes::model(
@@ -587,9 +553,7 @@ fn each_side_of_a_thin_leaf_keeps_its_own_texture() {
         }],
         1,
     );
-    let mut stack = OptStack::default();
-    stack.push_op(OpKind::Shrinkwrap(ShrinkwrapParams::default()));
-    let result = run(&leaf, &stack);
+    let result = run(&leaf, &remesh_stack(RemeshParams::default()));
     let level = &result.lods[0].model;
     let (mut corners, mut astray) = (0, 0);
     for triangle in level.indices.as_chunks::<3>().0 {
@@ -597,7 +561,7 @@ fn each_side_of_a_thin_leaf_keeps_its_own_texture() {
         let [a, b, c] = triangle.map(|vertex| vertex.position);
         let up = (b - a).cross(c - a).y > 0.0;
         for vertex in triangle {
-            // Off the rim, where the skin turns over and a vertex is on both sides.
+            // Off the rim, where the surface turns over and a vertex is on both sides.
             let across = Vec2::new(vertex.position.x, vertex.position.z / 0.35);
             if across.length() < 0.75 {
                 corners += 1;
@@ -606,7 +570,7 @@ fn each_side_of_a_thin_leaf_keeps_its_own_texture() {
             }
         }
     }
-    assert!(corners > 10_000, "the leaf was wrapped: {corners}");
+    assert!(corners > 10_000, "the leaf was rebuilt: {corners}");
     assert_eq!(
         astray, 0,
         "of {corners} corners, {astray} read the other side"

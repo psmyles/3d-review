@@ -16,10 +16,6 @@ all** below them puts every setting back to its starting value.
   because that is how double-sided surfaces are made.
 - **Prune Components** - removes small loose pieces below a size you choose:
   stray shells, and single faces left floating around by mistake.
-- **Shrinkwrap** - [replaces](shrinkwrap.md) each object with a single closed
-  skin that hugs it, fusing a pile of overlapping parts into one solid and
-  sealing holes. Usually first in the list, with a Remesh below it to make the
-  skin it produces even. Still objects only.
 - **Convex Hull** - [replaces](hull.md) the objects whose names say they are
   collision meshes (`*_hull` and `UCX_*` to start with) with their convex hull,
   within a vertex limit, as a physics engine wants one. Still objects only.

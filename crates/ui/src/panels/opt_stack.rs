@@ -146,9 +146,9 @@ pub(super) fn add_operation(state: &mut UiState, kind: OpKind) {
                 AoTarget::Rgb | AoTarget::MultiplyRgb => VertexColorMode::Rgb,
             };
         }
-        // The whole point of a remesh - or of a wrap - is the new topology, and
-        // a shaded surface hides it completely.
-        OpKind::Remesh(_) | OpKind::Shrinkwrap(_) => state.debug.wireframe_overlay = true,
+        // The whole point of a remesh is the new topology, and a shaded surface
+        // hides it completely.
+        OpKind::Remesh(_) => state.debug.wireframe_overlay = true,
         // An unwrap is read on the model and flat at once: the UV view,
         // following the set it writes.
         OpKind::Unwrap(_) => {

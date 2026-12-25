@@ -297,13 +297,6 @@ impl Notifications {
         self.push(NoticeKind::Warning, message.into(), Vec::new(), None);
     }
 
-    /// Push a warning into a named slot, replacing whatever warning already
-    /// holds it. For one whose figure follows a slider, so a drag rewrites one
-    /// card rather than stacking one per step.
-    pub fn warning_keyed(&mut self, key: &'static str, message: impl Into<String>) {
-        self.push(NoticeKind::Warning, message.into(), Vec::new(), Some(key));
-    }
-
     /// Push an error notice. Stays until dismissed.
     pub fn error(&mut self, message: impl Into<String>) {
         self.push(NoticeKind::Error, message.into(), Vec::new(), None);

@@ -1,7 +1,7 @@
 //! Where a run has got to, reported as it goes.
 //!
-//! A stack run is one call that can take a minute — Remesh and Shrinkwrap
-//! rebuild a whole surface per object, seconds apiece on a dense one — and
+//! A stack run is one call that can take a minute — Remesh rebuilds a
+//! whole surface per object, seconds apiece on a dense one — and
 //! until this existed the only thing on screen for all of it was
 //! "Optimizing mesh...". That says nothing about whether the run is close, and
 //! nothing about whether it is moving at all, which is the question a user
@@ -14,7 +14,6 @@
 //! channel — the side that draws text maps it to a catalog key (invariant 12).
 
 use crate::cancel::CancelToken;
-use crate::notice::OptWarning;
 use crate::stack::OpKind;
 use crate::submesh::Submesh;
 
@@ -34,7 +33,7 @@ pub enum OptStage {
     Measuring,
     /// One of the user's operations, named by [`OptProgress::op`]. Carries a
     /// `done`/`total` over objects for the operations that work one object at a
-    /// time (Remesh, Shrinkwrap); the rest are a single step.
+    /// time (Remesh); the rest are a single step.
     Operation,
     /// Rebuilding one level's `ModelData` and measuring it; `done`/`total`
     /// count levels.
@@ -71,10 +70,6 @@ pub struct OptProgress<'a> {
     /// operation are meaningful.
     pub done: u32,
     pub total: u32,
-    /// Something about the work [`Self::op`] is about to start that its user may
-    /// want to stop it for. The run goes on, and its result lists the warning
-    /// with the rest; this is the one that would come too late there.
-    pub warning: Option<&'a OptWarning>,
 }
 
 impl<'a> OptProgress<'a> {
@@ -86,7 +81,6 @@ impl<'a> OptProgress<'a> {
             object: None,
             done: 0,
             total: 0,
-            warning: None,
         }
     }
 
@@ -95,14 +89,6 @@ impl<'a> OptProgress<'a> {
         Self {
             op: Some(op),
             ..Self::stage(OptStage::Operation)
-        }
-    }
-
-    /// An operation starting work its user should hear about first.
-    pub fn warning(op: &'a OpKind, warning: &'a OptWarning) -> Self {
-        Self {
-            warning: Some(warning),
-            ..Self::operation(op)
         }
     }
 

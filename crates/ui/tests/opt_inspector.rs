@@ -1,7 +1,7 @@
 //! The settings of an operation in the Opt list, as the Inspector shows them.
 
 use review_localization::catalog;
-use review_optimize::{ExportFileType, OpKind, ShrinkwrapMethod, UvLayout};
+use review_optimize::{ExportFileType, OpKind, UvLayout};
 use review_ui::{StackItem, WorkspaceMode};
 
 mod common;
@@ -16,7 +16,6 @@ fn edited(kind: &OpKind) -> Option<OpKind> {
         OpKind::Overdraw { threshold } => *threshold *= 2.0,
         OpKind::Reduce(params) => params.target.target_ratio *= 0.5,
         OpKind::Remesh(params) => params.sharp_edges ^= true,
-        OpKind::Shrinkwrap(params) => params.keep_largest_shell ^= true,
         OpKind::ConvexHull(params) => params.max_vertices /= 2,
         OpKind::RecalculateNormals(params) => params.crease_angle *= 0.5,
         OpKind::SimplifyLod(params) => params.levels.truncate(1),
@@ -95,7 +94,6 @@ fn every_settings_name_is_shown_whole() {
                 params.layout = UvLayout::Tiled;
                 params.align_to_reference = true;
             }
-            OpKind::Shrinkwrap(params) => params.set_method(ShrinkwrapMethod::Voxel),
             _ => return None,
         }
         Some(kind)

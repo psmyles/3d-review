@@ -561,15 +561,12 @@ pub(crate) fn apply_op(
             |pieces, op, stack| crate::wear::bake_wear_submeshes(pieces, op, stack, model, run),
         ),
 
-        // These three do not edit pieces, they *replace* them: a node's materials
-        // share one surface, a wrap or a hull of one material's half of an object
-        // is not a shell of anything, and the new mesh may use a different set of
-        // materials. That is why they take the `Vec` itself.
+        // These two do not edit pieces, they *replace* them: a node's materials
+        // share one surface, a hull of one material's half of an object is not a
+        // hull of anything, and the new mesh may use a different set of materials.
+        // That is why they take the `Vec` itself.
         OpKind::Remesh(_) => {
             crate::remesh::remesh_submeshes(submeshes, op, stack, model, warnings, run);
-        }
-        OpKind::Shrinkwrap(_) => {
-            crate::shrinkwrap::shrinkwrap_submeshes(submeshes, op, stack, model, warnings, run);
         }
         OpKind::ConvexHull(_) => {
             crate::hull::hull_submeshes(submeshes, op, stack, model, warnings, run);

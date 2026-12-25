@@ -297,11 +297,7 @@ mod tests {
     }
 
     fn proxy_of(positions: Vec<f32>, indices: Vec<u32>) -> Proxy {
-        let mut bounds = review_model::Bounds::EMPTY;
         let mut area = 0.0f64;
-        for point in positions.as_chunks::<3>().0 {
-            bounds.include_point(glam::Vec3::new(point[0], point[1], point[2]));
-        }
         for corners in indices.as_chunks::<3>().0 {
             let at = |vertex: u32| {
                 let base = vertex as usize * 3;
@@ -316,7 +312,6 @@ mod tests {
             indices,
             source_triangles: triangles,
             area: area as f32,
-            bounds,
         }
     }
 

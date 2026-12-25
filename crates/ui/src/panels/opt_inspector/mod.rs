@@ -79,7 +79,6 @@ fn operation_body(ui: &mut egui::Ui, state: &mut UiState, id: u64, model: &Model
         OpKind::Overdraw { threshold } => cleanup::overdraw(ui, threshold),
         OpKind::Reduce(params) => simplify::reduce(ui, params).map(OpKind::Reduce),
         OpKind::Remesh(params) => rebuild::remesh(ui, params).map(OpKind::Remesh),
-        OpKind::Shrinkwrap(params) => rebuild::shrinkwrap(ui, params).map(OpKind::Shrinkwrap),
         OpKind::ConvexHull(params) => rebuild::hull(ui, &params).map(OpKind::ConvexHull),
         OpKind::RecalculateNormals(params) => {
             rebuild::normals(ui, params).map(OpKind::RecalculateNormals)
@@ -121,7 +120,6 @@ fn operation_page(kind: &OpKind) -> Option<Page> {
         }
         OpKind::Reduce(_) | OpKind::SimplifyLod(_) => Page::OptSimplify,
         OpKind::Remesh(_) => Page::OptRemesh,
-        OpKind::Shrinkwrap(_) => Page::OptShrinkwrap,
         OpKind::ConvexHull(_) => Page::OptHull,
         OpKind::RecalculateNormals(_) => Page::OptNormals,
         OpKind::BakeAo(_) => Page::OptAo,

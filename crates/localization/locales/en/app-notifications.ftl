@@ -219,6 +219,9 @@ app-notifications-preset-saved = Saved { $file }
 app-notifications-preset-load-failed = Couldn't load that preset: { $detail }
 app-notifications-last-stack-reset = The Opt operations you used last couldn't be read, so
     the list starts empty: { $detail }
+# `$operations` holds the names as the kept list spells them.
+app-notifications-last-stack-shortened = The Opt operations you used last include some this
+    version doesn't have, so they were left out: { $operations }
 app-notifications-watcher-unavailable = Files will not reload on their own (the file watcher could not start)
     .description = Normally a texture refreshes by itself when you save it in your paint
         program, and the model when you export it again. That will not happen this time;

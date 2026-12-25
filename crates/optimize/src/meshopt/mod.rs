@@ -35,14 +35,12 @@ mod remap;
 mod reorder;
 mod shading;
 mod simplify;
-mod voxel;
 
 pub use analyze::*;
 pub use remap::*;
 pub use reorder::*;
 pub use shading::*;
 pub use simplify::*;
-pub use voxel::*;
 
 /// Result of a simplification pass: the reduced index buffer (still referencing
 /// the *original* vertex buffer) and the error meshoptimizer actually achieved.

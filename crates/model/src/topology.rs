@@ -68,7 +68,7 @@ pub fn logical_ids(model: &ModelData) -> Cow<'_, [u32]> {
 /// This is exact rather than tolerant, and that is not a simplification. A glTF
 /// writer copies one point into each of its vertices and import moves them all by
 /// the same transform, so the copies agree bit for bit. On a processed level it is
-/// not that every position is one the source had — Remesh and Shrinkwrap rebuild
+/// not that every position is one the source had — Remesh and Convex Hull rebuild
 /// whole objects, and the attribute-preserving simplify refits the vertices it
 /// keeps — but that the copies of one processed point agree bit for bit, and they
 /// do. The refit moves a vertex together with every vertex at its position,

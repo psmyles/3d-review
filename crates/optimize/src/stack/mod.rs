@@ -25,7 +25,6 @@ pub mod limits;
 mod normals;
 mod params;
 mod remesh;
-mod shrinkwrap;
 mod unwrap;
 
 pub use ao::*;
@@ -34,7 +33,6 @@ pub use hull::*;
 pub use normals::*;
 pub use params::*;
 pub use remesh::*;
-pub use shrinkwrap::*;
 pub use unwrap::*;
 
 /// What [`OptStack::rebind_to_model`] did with a loaded preset's per-object
@@ -59,6 +57,9 @@ pub struct StackRepairs {
     /// Per-object settings that held another kind of operation than the one
     /// they named, or repeated an object or an operation already overridden.
     pub overrides_dropped: usize,
+    /// Operations this version does not have, removed or from a newer one, each once
+    /// and as the file spells it. The rest of the stack is there without them.
+    pub unknown_operations: Vec<String>,
     /// Settings nothing read, each once.
     pub unknown_settings: Vec<UnknownSetting>,
 }
@@ -507,9 +508,6 @@ pub enum OpKind {
     /// Regenerate each object's surface as evenly sized triangles or quads, with
     /// the materials, UVs and colors projected back on.
     Remesh(RemeshParams),
-    /// Replace each object with one closed shell that hugs it, fusing
-    /// interpenetrating parts into a single watertight surface.
-    Shrinkwrap(ShrinkwrapParams),
     /// Replace each selected object (by name) with its convex hull, limited
     /// to a number of vertices: a convex collision mesh.
     ConvexHull(HullParams),
@@ -669,47 +667,6 @@ impl OpKind {
                 );
                 normals(normal_params);
             }
-            OpKind::Shrinkwrap(ShrinkwrapParams {
-                method: _,
-                resolution,
-                offset,
-                keep_largest_shell: _,
-                normals: _,
-                normal_params,
-                voxel_resolution,
-                voxel_solve: _,
-                voxel_shell: _,
-                winding_target: _,
-                voxel_target: _,
-                target_ratio,
-                target_triangles,
-                regularize: _,
-            }) => {
-                let default = ShrinkwrapParams::default();
-                *resolution =
-                    (*resolution).clamp(SHRINKWRAP_RESOLUTION_MIN, SHRINKWRAP_RESOLUTION_MAX);
-                fit(
-                    offset,
-                    SHRINKWRAP_OFFSET_MIN,
-                    SHRINKWRAP_OFFSET_MAX,
-                    default.offset,
-                );
-                *voxel_resolution = (*voxel_resolution).clamp(
-                    SHRINKWRAP_VOXEL_RESOLUTION_MIN,
-                    SHRINKWRAP_VOXEL_RESOLUTION_MAX,
-                );
-                fit(
-                    target_ratio,
-                    SHRINKWRAP_TARGET_RATIO_MIN,
-                    SHRINKWRAP_TARGET_RATIO_MAX,
-                    default.target_ratio,
-                );
-                *target_triangles = (*target_triangles).clamp(
-                    SHRINKWRAP_TARGET_TRIANGLES_MIN,
-                    SHRINKWRAP_TARGET_TRIANGLES_MAX,
-                );
-                normals(normal_params);
-            }
             OpKind::RecalculateNormals(params) => normals(params),
             OpKind::SimplifyLod(LodParams {
                 simplify: settings,
@@ -829,11 +786,10 @@ impl OpKind {
     /// Every operation the "Add" menu offers, in menu order — cleanup first
     /// (what you almost always want before anything else), then the LOD
     /// generator, then the GPU reorder passes that belong at the end.
-    pub const ALL: [fn() -> OpKind; 15] = [
+    pub const ALL: [fn() -> OpKind; 14] = [
         || OpKind::Weld(WeldParams::default()),
         || OpKind::FilterTriangles,
         || OpKind::PruneComponents { error: 0.01 },
-        || OpKind::Shrinkwrap(ShrinkwrapParams::default()),
         || OpKind::ConvexHull(HullParams::default()),
         || OpKind::Reduce(ReduceParams::default()),
         || OpKind::Remesh(RemeshParams::default()),
@@ -855,7 +811,6 @@ impl OpKind {
             OpKind::PruneComponents { .. } => "Prune Components",
             OpKind::Reduce(_) => "Reduce",
             OpKind::Remesh(_) => "Remesh",
-            OpKind::Shrinkwrap(_) => "Shrinkwrap",
             OpKind::ConvexHull(_) => "Convex Hull",
             OpKind::RecalculateNormals(_) => "Recalculate Normals",
             OpKind::SimplifyLod(_) => "Generate LODs",
@@ -878,7 +833,6 @@ impl OpKind {
             | OpKind::PruneComponents { .. }
             | OpKind::Reduce(_)
             | OpKind::Remesh(_)
-            | OpKind::Shrinkwrap(_)
             | OpKind::ConvexHull(_)
             | OpKind::SimplifyLod(_) => true,
             OpKind::BakeAo(_)
@@ -907,7 +861,6 @@ impl OpKind {
             | OpKind::PruneComponents { .. }
             | OpKind::Reduce(_)
             | OpKind::Remesh(_)
-            | OpKind::Shrinkwrap(_)
             | OpKind::ConvexHull(_)
             | OpKind::RecalculateNormals(_)
             | OpKind::SimplifyLod(_)
@@ -928,7 +881,6 @@ impl OpKind {
             | OpKind::FilterTriangles
             | OpKind::PruneComponents { .. }
             | OpKind::Remesh(_)
-            | OpKind::Shrinkwrap(_)
             | OpKind::ConvexHull(_)
             | OpKind::RecalculateNormals(_)
             | OpKind::Unwrap(_)
@@ -951,7 +903,6 @@ impl OpKind {
             | OpKind::PruneComponents { .. }
             | OpKind::Reduce(_)
             | OpKind::Remesh(_)
-            | OpKind::Shrinkwrap(_)
             | OpKind::ConvexHull(_)
             | OpKind::SimplifyLod(_)
             | OpKind::BakeAo(_)
@@ -1112,9 +1063,8 @@ mod tests {
     }
 
     #[test]
-    fn the_add_menu_offers_fifteen_distinct_operations() {
+    fn the_add_menu_offers_each_operation_once() {
         let labels: Vec<&str> = OpKind::ALL.iter().map(|build| build().label()).collect();
-        assert_eq!(labels.len(), 15);
         for (index, label) in labels.iter().enumerate() {
             assert!(
                 !labels[index + 1..].contains(label),

@@ -13,7 +13,6 @@
 //! [`super::project`] puts the attributes back afterwards.
 
 use glam::Vec3;
-use review_model::Bounds;
 
 use crate::submesh::Submesh;
 use crate::welded::Points;
@@ -31,7 +30,6 @@ pub(crate) struct Proxy {
     /// Surface area in world units squared, for the area-weighted split of an
     /// absolute face budget.
     pub area: f32,
-    pub bounds: Bounds,
 }
 
 impl Proxy {
@@ -48,7 +46,6 @@ pub(crate) fn build(pieces: &[&Submesh]) -> Proxy {
     let mut indices: Vec<u32> = Vec::new();
     let mut source_triangles = 0usize;
     let mut area = 0.0f64;
-    let mut bounds = Bounds::EMPTY;
 
     for piece in pieces {
         source_triangles += piece.triangle_count();
@@ -61,7 +58,6 @@ pub(crate) fn build(pieces: &[&Submesh]) -> Proxy {
                 positions.extend_from_slice(&vertex.position.to_array());
             }
             local.push(slot);
-            bounds.include_point(vertex.position);
         }
 
         for triangle in piece.indices.as_chunks::<3>().0 {
@@ -100,6 +96,5 @@ pub(crate) fn build(pieces: &[&Submesh]) -> Proxy {
         indices,
         source_triangles,
         area: area as f32,
-        bounds,
     }
 }

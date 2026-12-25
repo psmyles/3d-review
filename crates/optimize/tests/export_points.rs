@@ -13,7 +13,7 @@ use review_model::topology::{edge_uses, group_edge_uses};
 use review_model::{ModelData, SourceExtras};
 use review_optimize::{
     ExportFileType, ExportOptions, FbxFormat, HullParams, NormalParams, OpKind, OptStack,
-    RemeshParams, ShrinkwrapParams, UnwrapParams, export,
+    RemeshParams, UnwrapParams, export,
 };
 
 mod common;
@@ -396,7 +396,6 @@ fn a_rebuilt_shape_is_closed() {
     for kind in [
         OpKind::ConvexHull(HullParams::default()),
         OpKind::Remesh(RemeshParams::default()),
-        OpKind::Shrinkwrap(ShrinkwrapParams::default()),
     ] {
         let context = format!("{kind:?}");
         let back = written(&source, None, kind, &dir.join("out.fbx"));

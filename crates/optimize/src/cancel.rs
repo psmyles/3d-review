@@ -43,9 +43,7 @@
 //! field's smoothing — so a cancelled rebuild stops part way through the object
 //! it is on rather than finishing it. The parallel sweeps a pass is built from
 //! (`parallel::sweep`) do not check: each is one pass over a flat array and
-//! short. Shrinkwrap checks only between its stages, so it can still wait out
-//! one of them (the distance field or the extraction). Every other operation
-//! stops almost at once.
+//! short. Every other operation stops almost at once.
 
 pub use review_model::CancelToken;
 

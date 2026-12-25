@@ -1,12 +1,9 @@
-//! An object's parts, each the right way out, for the operations that put one new
+//! An object's parts, each the right way out, for a Convex Hull, which puts one new
 //! surface around all of them.
 //!
-//! A new surface faces out whatever the original does, and two questions are asked
-//! of the original on the way that a part turned inside out answers backwards.
-//! Which points are inside the object: such a part counts against the rest of it,
-//! so it would be nothing on its own and a bite out of whatever it overlaps. And
-//! which side of a thin wall a new face was made from, which is told by which way
-//! the original faces there.
+//! The hull faces out whatever the original does. Which side of a thin wall one of
+//! its faces was made from is told by which way the original faces there, and a part
+//! turned inside out answers that backwards.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -124,4 +121,48 @@ fn turned(piece: &Submesh, mut inside_out: impl FnMut(&[u32; 3]) -> bool) -> Sub
         }
     }
     piece
+}
+
+#[cfg(test)]
+mod tests {
+    use review_model::demo_cube_model;
+
+    use super::*;
+    use crate::submesh::partition;
+
+    /// A closed part that faces in is turned around, its normals along with it. One
+    /// that is open there is not: the inside of a cup faces in as it should.
+    #[test]
+    fn only_a_closed_part_is_turned() {
+        let mut cube = partition(&demo_cube_model(), None).0.remove(0);
+        for corners in cube.indices.as_chunks_mut::<3>().0 {
+            corners.swap(1, 2);
+        }
+        for vertex in &mut cube.vertices {
+            vertex.normal = -vertex.normal;
+        }
+        let mut open = cube.clone();
+        // One of its six sides, two triangles to each.
+        open.indices.truncate(10 * 3);
+
+        let volume = |piece: &Submesh| -> f32 {
+            let at = |corner: u32| piece.vertices[corner as usize].position;
+            let triangles = piece.indices.as_chunks::<3>().0.iter();
+            triangles
+                .map(|&[a, b, c]| at(a).dot(at(b).cross(at(c))))
+                .sum()
+        };
+        assert!(volume(&cube) < 0.0, "it faces in");
+        let [turned] = &turned_outward(&[&cube])[..] else {
+            panic!("a piece for a piece");
+        };
+        assert!(volume(turned) > 0.0);
+        for (now, was) in turned.vertices.iter().zip(&cube.vertices) {
+            assert_eq!(now.normal, -was.normal);
+        }
+        let [left] = &turned_outward(&[&open])[..] else {
+            panic!("a piece for a piece");
+        };
+        assert_eq!(left.indices, open.indices);
+    }
 }

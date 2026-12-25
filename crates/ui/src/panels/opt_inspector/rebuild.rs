@@ -1,10 +1,10 @@
-//! The settings of the operations that make a surface anew - Remesh, Shrinkwrap and
-//! Convex Hull - and of its normals, which a rebuild can generate as Recalculate
-//! Normals does.
+//! The settings of the operations that make a surface anew - Remesh and Convex
+//! Hull - and of its normals, which a rebuild can generate as Recalculate Normals
+//! does.
 
 use review_optimize::{
     HullParams, NormalMode, NormalParams, NormalWeighting, RemeshDensity, RemeshParams,
-    RemeshTopology, ShellTarget, ShrinkwrapMethod, ShrinkwrapParams,
+    RemeshTopology,
 };
 
 use crate::docs::Page;
@@ -14,10 +14,6 @@ use crate::state::range::{
     NORMAL_CREASE_MAX, NORMAL_CREASE_MIN, NORMAL_SMOOTHING_MAX, NORMAL_SMOOTHING_MIN,
     REMESH_ADAPTIVE_MAX, REMESH_ADAPTIVE_MIN, REMESH_CREASE_MAX, REMESH_CREASE_MIN,
     REMESH_FACES_MAX, REMESH_FACES_MIN, REMESH_RATIO_MAX, REMESH_RATIO_MIN, REMESH_SMOOTH_MAX,
-    SHRINKWRAP_OFFSET_MAX, SHRINKWRAP_OFFSET_MIN, SHRINKWRAP_RESOLUTION_MAX,
-    SHRINKWRAP_RESOLUTION_MIN, SHRINKWRAP_TARGET_RATIO_MAX, SHRINKWRAP_TARGET_RATIO_MIN,
-    SHRINKWRAP_TARGET_TRIANGLES_MAX, SHRINKWRAP_TARGET_TRIANGLES_MIN,
-    SHRINKWRAP_VOXEL_RESOLUTION_MAX, SHRINKWRAP_VOXEL_RESOLUTION_MIN,
 };
 use crate::theme::{color, size};
 use crate::widgets::{
@@ -133,149 +129,6 @@ pub(super) fn remesh(ui: &mut egui::Ui, params: RemeshParams) -> Option<RemeshPa
     ui.label(egui::RichText::from(keys::ui_opt::REMESH_EXPLAINED).color(color::TEXT_MUTED));
 
     (edited != params).then_some(edited)
-}
-
-/// Returns the edited parameters only when they actually changed.
-///
-/// The rows follow the method: each extraction reads its own settings, and
-/// showing the other's would invite setting one and wondering why nothing
-/// changed. Changing method goes through [`ShrinkwrapParams::set_method`], which
-/// also resets the normals to that method's default.
-pub(super) fn shrinkwrap(ui: &mut egui::Ui, params: ShrinkwrapParams) -> Option<ShrinkwrapParams> {
-    let mut edited = params;
-    panel_grid(ui, "opt_shrinkwrap", |ui| {
-        let mut method = edited.method;
-        labeled_choice(
-            ui,
-            Tip::new(keys::ui_opt::SHRINKWRAP_METHOD)
-                .describe(keys::ui_opt::SHRINKWRAP_METHOD_DESCRIPTION)
-                .page(Page::OptShrinkwrap),
-            "opt_shrinkwrap_method",
-            &mut method,
-            ShrinkwrapMethod::ALL,
-            labels::shrinkwrap_method,
-        );
-        edited.set_method(method);
-
-        match edited.method {
-            ShrinkwrapMethod::Winding => {
-                labeled_slider_with_value(
-                    ui,
-                    Tip::new(keys::ui_opt::SHRINKWRAP_RESOLUTION)
-                        .describe(keys::ui_opt::SHRINKWRAP_RESOLUTION_DESCRIPTION)
-                        .page(Page::OptShrinkwrap),
-                    &mut edited.resolution,
-                    SHRINKWRAP_RESOLUTION_MIN..=SHRINKWRAP_RESOLUTION_MAX,
-                    0,
-                );
-                labeled_slider_with_value(
-                    ui,
-                    Tip::new(keys::ui_opt::SHRINKWRAP_OFFSET)
-                        .describe(keys::ui_opt::SHRINKWRAP_OFFSET_DESCRIPTION)
-                        .page(Page::OptShrinkwrap),
-                    &mut edited.offset,
-                    SHRINKWRAP_OFFSET_MIN..=SHRINKWRAP_OFFSET_MAX,
-                    3,
-                );
-            }
-            ShrinkwrapMethod::Voxel => voxel_rows(ui, &mut edited),
-        }
-        shell_target_rows(ui, &mut edited);
-        labeled_checkbox(
-            ui,
-            Tip::new(keys::ui_opt::SHRINKWRAP_LARGEST_SHELL)
-                .describe(keys::ui_opt::SHRINKWRAP_LARGEST_SHELL_DESCRIPTION)
-                .page(Page::OptShrinkwrap),
-            &mut edited.keep_largest_shell,
-        );
-        normal_source_rows(
-            ui,
-            "opt_shrinkwrap_normals",
-            &mut edited.normals,
-            &mut edited.normal_params,
-        );
-    });
-
-    ui.add_space(size::PANEL_ROW_GAP);
-    ui.label(egui::RichText::from(keys::ui_opt::SHRINKWRAP_EXPLAINED).color(color::TEXT_MUTED));
-
-    (edited != params).then_some(edited)
-}
-
-/// The voxel method's own rows, inside the Shrinkwrap grid.
-fn voxel_rows(ui: &mut egui::Ui, edited: &mut ShrinkwrapParams) {
-    labeled_slider_with_value(
-        ui,
-        Tip::new(keys::ui_opt::SHRINKWRAP_VOXEL_RESOLUTION)
-            .describe(keys::ui_opt::SHRINKWRAP_VOXEL_RESOLUTION_DESCRIPTION)
-            .page(Page::OptShrinkwrap),
-        &mut edited.voxel_resolution,
-        SHRINKWRAP_VOXEL_RESOLUTION_MIN..=SHRINKWRAP_VOXEL_RESOLUTION_MAX,
-        0,
-    );
-    labeled_checkbox(
-        ui,
-        Tip::new(keys::ui_opt::SHRINKWRAP_FIT_SURFACE)
-            .describe(keys::ui_opt::SHRINKWRAP_FIT_SURFACE_DESCRIPTION)
-            .page(Page::OptShrinkwrap),
-        &mut edited.voxel_solve,
-    );
-    labeled_checkbox(
-        ui,
-        Tip::new(keys::ui_opt::SHRINKWRAP_TWO_SIDED)
-            .describe(keys::ui_opt::SHRINKWRAP_TWO_SIDED_DESCRIPTION)
-            .page(Page::OptShrinkwrap),
-        &mut edited.voxel_shell,
-    );
-}
-
-/// How far the current method's shell is reduced, inside the Shrinkwrap grid.
-/// The amount row shows a ratio *or* a count, never both, as Remesh's density
-/// does.
-fn shell_target_rows(ui: &mut egui::Ui, edited: &mut ShrinkwrapParams) {
-    let target = edited.target_mut();
-    labeled_choice(
-        ui,
-        Tip::new(keys::ui_opt::SHRINKWRAP_TARGET)
-            .describe(keys::ui_opt::SHRINKWRAP_TARGET_DESCRIPTION)
-            .page(Page::OptShrinkwrap),
-        "opt_shrinkwrap_target",
-        target,
-        ShellTarget::ALL,
-        labels::shell_target,
-    );
-    match edited.target() {
-        ShellTarget::Keep => return,
-        ShellTarget::Ratio => {
-            labeled_slider_with_value(
-                ui,
-                Tip::new(keys::ui_opt::SHRINKWRAP_TARGET_RATIO)
-                    .describe(keys::ui_opt::SHRINKWRAP_TARGET_RATIO_DESCRIPTION)
-                    .page(Page::OptShrinkwrap),
-                &mut edited.target_ratio,
-                SHRINKWRAP_TARGET_RATIO_MIN..=SHRINKWRAP_TARGET_RATIO_MAX,
-                2,
-            );
-        }
-        ShellTarget::Triangles => {
-            labeled_slider_with_value(
-                ui,
-                Tip::new(keys::ui_opt::SHRINKWRAP_TARGET_TRIANGLES)
-                    .describe(keys::ui_opt::SHRINKWRAP_TARGET_TRIANGLES_DESCRIPTION)
-                    .page(Page::OptShrinkwrap),
-                &mut edited.target_triangles,
-                SHRINKWRAP_TARGET_TRIANGLES_MIN..=SHRINKWRAP_TARGET_TRIANGLES_MAX,
-                0,
-            );
-        }
-    }
-    labeled_checkbox(
-        ui,
-        Tip::new(keys::ui_opt::SHRINKWRAP_EVEN_TRIANGLES)
-            .describe(keys::ui_opt::SHRINKWRAP_EVEN_TRIANGLES_DESCRIPTION)
-            .page(Page::OptShrinkwrap),
-        &mut edited.regularize,
-    );
 }
 
 pub(super) fn hull(ui: &mut egui::Ui, params: &HullParams) -> Option<HullParams> {

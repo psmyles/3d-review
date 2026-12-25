@@ -19,9 +19,9 @@
 //! `xtask/tests/c_bindings` reads both as text and compares every function and
 //! struct bound below with the header's.
 //!
-//! Three bindings are **experimental** upstream and may change shape in any
-//! release: `meshopt_remesh`, `meshopt_generateNormals`, and the
-//! `PreserveFolds` / `ErrorClamped` simplify bits.
+//! Two bindings are **experimental** upstream and may change shape in any
+//! release: `meshopt_generateNormals`, and the `PreserveFolds` / `ErrorClamped`
+//! simplify bits.
 
 #![allow(
     unsafe_code,
@@ -269,20 +269,6 @@ unsafe extern "C" {
         crease_angle: c_float,
         smoothing: c_float,
     );
-
-    /// Experimental. Voxel remesh into an unindexed position soup (`9` floats
-    /// per triangle); with too small a destination it returns an upper bound.
-    pub fn meshopt_remesh(
-        destination: *mut c_float,
-        max_triangle_count: usize,
-        indices: *const c_uint,
-        index_count: usize,
-        vertex_positions: *const c_float,
-        vertex_count: usize,
-        vertex_positions_stride: usize,
-        resolution: c_int,
-        options: c_uint,
-    ) -> usize;
 
     pub fn meshopt_analyzeOverdraw(
         indices: *const c_uint,

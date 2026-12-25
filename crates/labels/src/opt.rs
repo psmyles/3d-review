@@ -29,7 +29,6 @@ pub fn op_kind(kind: &OpKind) -> Key {
         OpKind::PruneComponents { .. } => k::OP_PRUNE_COMPONENTS,
         OpKind::Reduce(_) => k::OP_REDUCE,
         OpKind::Remesh(_) => k::OP_REMESH,
-        OpKind::Shrinkwrap(_) => k::OP_SHRINKWRAP,
         OpKind::ConvexHull(_) => k::OP_CONVEX_HULL,
         OpKind::RecalculateNormals(_) => k::OP_RECALCULATE_NORMALS,
         OpKind::SimplifyLod(_) => k::OP_SIMPLIFY_LOD,
@@ -57,7 +56,6 @@ pub fn op_description(kind: &OpKind) -> Key {
         OpKind::PruneComponents { .. } => k::OP_PRUNE_COMPONENTS_DESCRIPTION,
         OpKind::Reduce(_) => k::OP_REDUCE_DESCRIPTION,
         OpKind::Remesh(_) => k::OP_REMESH_DESCRIPTION,
-        OpKind::Shrinkwrap(_) => k::OP_SHRINKWRAP_DESCRIPTION,
         OpKind::ConvexHull(_) => k::OP_CONVEX_HULL_DESCRIPTION,
         OpKind::RecalculateNormals(_) => k::OP_RECALCULATE_NORMALS_DESCRIPTION,
         OpKind::SimplifyLod(_) => k::OP_SIMPLIFY_LOD_DESCRIPTION,
@@ -107,9 +105,6 @@ pub fn explain_opt_warning(warning: &OptWarning) -> String {
         OptWarning::BakeBeforeSimplify => tr(k::WARNING_BAKE_BEFORE_SIMPLIFY).into_owned(),
         OptWarning::WearBeforeSimplify => tr(k::WARNING_WEAR_BEFORE_SIMPLIFY).into_owned(),
         OptWarning::QuadsLostToSimplify => tr(k::WARNING_QUADS_LOST).into_owned(),
-        OptWarning::ShrinkwrapBelowShapeChange => {
-            tr(k::WARNING_SHRINKWRAP_BELOW_SHAPE_CHANGE).into_owned()
-        }
         OptWarning::LodEmpty { level } => k::warning_lod_empty(count(*level)),
         OptWarning::AuthoredLodsReplaced { objects } => {
             k::warning_authored_lods_replaced(count(*objects))
@@ -136,28 +131,6 @@ pub fn explain_opt_warning(warning: &OptWarning) -> String {
             }
             .text()
         }
-        OptWarning::ShrinkwrapKeptDeforming { object } => {
-            k::warning_shrinkwrap_kept_deforming(object.clone())
-        }
-        OptWarning::ShrinkwrapTooFewTriangles { object, triangles } => {
-            k::WarningShrinkwrapTooFewTriangles {
-                object: object.clone(),
-                triangles: count(*triangles),
-            }
-            .text()
-        }
-        OptWarning::ShrinkwrapEmptyField { object, resolution } => k::WarningShrinkwrapEmptyField {
-            object: object.clone(),
-            resolution: f64::from(*resolution),
-        }
-        .text(),
-        OptWarning::ShrinkwrapEmptyVoxels { object, resolution } => {
-            k::WarningShrinkwrapEmptyVoxels {
-                object: object.clone(),
-                resolution: f64::from(*resolution),
-            }
-            .text()
-        }
         OptWarning::HullKeptDeforming { object } => k::warning_hull_kept_deforming(object.clone()),
         OptWarning::HullFlat { object } => k::warning_hull_flat(object.clone()),
         OptWarning::HullFailed { object, detail } => k::WarningHullFailed {
@@ -166,31 +139,6 @@ pub fn explain_opt_warning(warning: &OptWarning) -> String {
         }
         .text(),
         OptWarning::HullBadPattern => tr(k::WARNING_HULL_BAD_PATTERN).into_owned(),
-        OptWarning::ShrinkwrapVoxelFailed { object, detail } => k::WarningShrinkwrapVoxelFailed {
-            object: object.clone(),
-            detail: detail.clone(),
-        }
-        .text(),
-        OptWarning::ShrinkwrapFailed { object, detail } => k::WarningShrinkwrapFailed {
-            object: object.clone(),
-            detail: detail.clone(),
-        }
-        .text(),
-        OptWarning::ShrinkwrapResolutionLowered {
-            object,
-            requested,
-            resolution,
-        } => k::WarningShrinkwrapResolutionLowered {
-            object: object.clone(),
-            requested: f64::from(*requested),
-            resolution: f64::from(*resolution),
-        }
-        .text(),
-        OptWarning::ShrinkwrapHeavyScene { objects, millions } => k::WarningShrinkwrapHeavyScene {
-            millions: f64::from(*millions),
-            objects: count(*objects),
-        }
-        .text(),
         OptWarning::RemeshKeptDeforming { object } => {
             k::warning_remesh_kept_deforming(object.clone())
         }
@@ -357,6 +305,15 @@ pub fn repair_notes(repairs: StackRepairs) -> Vec<String> {
             repairs.overrides_dropped as f64,
         ));
     }
+    if !repairs.unknown_operations.is_empty() {
+        notes.push(
+            k::PresetUnknownOperations {
+                count: repairs.unknown_operations.len() as f64,
+                operations: repairs.unknown_operations.join(", "),
+            }
+            .text(),
+        );
+    }
     if !repairs.unknown_settings.is_empty() {
         let settings: Vec<String> = repairs
             .unknown_settings
@@ -398,6 +355,7 @@ mod tests {
         let notes = repair_notes(StackRepairs {
             lods_removed: 1,
             overrides_dropped: 3,
+            unknown_operations: vec!["Shrinkwrap".to_owned()],
             unknown_settings: vec![
                 UnknownSetting {
                     op: Some(OpKind::VertexCache),
@@ -409,9 +367,10 @@ mod tests {
                 },
             ],
         });
-        assert_eq!(notes.len(), 3);
+        assert_eq!(notes.len(), 4);
+        assert!(notes[2].contains("Shrinkwrap"), "by name: {}", notes[2]);
         let settings = format!("ratoi ({}), author", tr(op_kind(&OpKind::VertexCache)));
-        assert!(notes[2].contains(&settings), "each by name: {}", notes[2]);
+        assert!(notes[3].contains(&settings), "each by name: {}", notes[3]);
         assert!(notes.iter().all(|note| !note.is_empty()));
         assert!(
             notes[1].contains('3'),
@@ -471,14 +430,6 @@ mod tests {
             quads.contains("only 40 of 'Barrel' came back as quads (100 faces)"),
             "{quads}"
         );
-        let heavy = explain_opt_warning(&OptWarning::ShrinkwrapHeavyScene {
-            objects: 94,
-            millions: 9,
-        });
-        assert!(
-            heavy.contains("about 9 million triangles from these 94 objects"),
-            "{heavy}"
-        );
         let failed = explain_opt_warning(&OptWarning::RemeshFailed {
             object: "Barrel".to_owned(),
             detail: "it broke".to_owned(),
@@ -505,7 +456,7 @@ mod tests {
 
         // A catalogued message is typeable ASCII even where the diagnostic uses
         // a dash the keyboard does not have.
-        let reordered = OptWarning::ShrinkwrapBelowShapeChange;
+        let reordered = OptWarning::BakeBeforeSimplify;
         assert!(reordered.to_string().contains('\u{2014}'));
         assert!(explain_opt_warning(&reordered).is_ascii());
     }

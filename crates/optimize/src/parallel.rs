@@ -1,13 +1,12 @@
-//! Solving one object per core, for the operations that rebuild a surface.
+//! Solving one object per core, for Remesh, which rebuilds a surface.
 //!
 //! ## Why this exists
 //!
-//! Remesh and Shrinkwrap are the only operations whose unit of work is a whole
-//! object: each one throws a node's surface away and regenerates it, so two
-//! nodes share nothing and can be solved at the same time. Every other
-//! operation edits a buffer in place and is already fast.
+//! Remesh throws a node's surface away and regenerates it, so two nodes share
+//! nothing and can be solved at the same time. Most other operations edit a
+//! buffer in place and are already fast.
 //!
-//! Left serial they were the slowest thing in the workspace by a wide margin: a
+//! Left serial it was the slowest thing in the workspace by a wide margin: a
 //! rebuild is seconds on a dense object, and a scene of a dozen of them ran one
 //! at a time while the rest of the machine sat idle. Measured on a stylized
 //! palm: thirteen objects, one core busy, the other twenty-three not.

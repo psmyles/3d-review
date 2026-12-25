@@ -23,11 +23,22 @@ impl App {
     /// Start with the stack in `kept`, or with an empty one when there is none
     /// this build can read.
     fn start_with_stack(&mut self, mut kept: LastUsed) {
-        match kept.read().map(|json| preset::from_json(&json)) {
+        match kept
+            .read()
+            .map(|json| preset::from_json_with_repairs(&json))
+        {
             None => {}
-            Some(Ok(stack)) => {
+            Some(Ok((stack, repairs))) => {
                 self.ui.opt.set_stack(Arc::new(stack));
-                kept.holds(self.ui.opt.stack_revision);
+                if repairs.unknown_operations.is_empty() {
+                    kept.holds(self.ui.opt.stack_revision);
+                } else {
+                    self.notifications
+                        .warning(keys::app_notifications::last_stack_shortened(
+                            repairs.unknown_operations.join(", "),
+                        ));
+                    kept.outdated();
+                }
             }
             Some(Err(error)) => {
                 log::warn!("saved Opt stack rejected: {error}");
@@ -220,6 +231,27 @@ mod tests {
         assert_eq!(next.ui.opt.stack.export, app.ui.opt.stack.export);
         assert!(next.ui.opt.stack.overrides.is_empty());
         assert_eq!(app.ui.opt.stack.overrides.len(), 1, "this session's stay");
+    }
+
+    /// An operation this version no longer has goes, the rest is there, and it is said
+    /// once, since the file gives way to the list as it is now.
+    #[test]
+    fn a_stack_with_an_operation_that_was_removed_keeps_the_rest() {
+        let scene = TestScene::new("opt_stack_shortened");
+        let path = scene.file("opt-stack.json");
+        let kept = r#"{ "version": 1, "stack": { "ops": [
+            { "id": 1, "enabled": true, "kind": { "Shrinkwrap": { "resolution": 64 } } },
+            { "id": 2, "enabled": true, "kind": "VertexFetch" }
+        ] } }"#;
+        std::fs::write(&path, kept).expect("written");
+        let mut app = started(path.clone());
+        let ops = app.ui.opt.stack.ops.iter();
+        let kinds: Vec<_> = ops.map(|op| op.kind.clone()).collect();
+        assert_eq!(kinds, [OpKind::VertexFetch]);
+
+        app.keep_opt_stack();
+        let kept = std::fs::read_to_string(&path).expect("still there");
+        assert!(kept.contains("VertexFetch") && !kept.contains("Shrinkwrap"));
     }
 
     /// A file that is not a stack gives way to the one in use, so it is

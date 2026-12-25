@@ -39,7 +39,7 @@
 //! position-only mesh it runs over, `preview` the cheap mesh shown while it
 //! converges, `project` is the attribute transfer, and `layout` the
 //! canonicalization plus the corner-run expansion `process::assemble` uses.
-//! `nodes` is the per-object plumbing this shares with [`crate::shrinkwrap`].
+//! `nodes` is the per-object plumbing around the solves.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -556,16 +556,16 @@ fn rebuild_node(
 /// Turn a polygon soup into one [`Submesh`] per material, with every attribute
 /// projected from the source surface.
 ///
-/// Shared with [`crate::shrinkwrap`], which produces a soup of its own and needs
+/// Shared with [`crate::hull`], which produces a soup of its own and needs
 /// exactly this: the projection, the per-material split and the weld that turns
 /// the corner stream back into an indexed mesh.
 ///
 /// The soup's winding is kept exactly as it is. The collapse keeps the source's
-/// own, and a shell's is derived from the distance field's sign, which is *more*
-/// reliable than the source's — a kitbash whose parts face whichever way they
-/// were modelled. Re-deriving it from the source would flip individual faces of
-/// a consistently oriented surface, which is the one thing that turns a closed
-/// manifold back into a broken one.
+/// own, and a hull faces outward by construction, which is *more* reliable than
+/// the source's — a kitbash whose parts face whichever way they were modelled.
+/// Re-deriving it from the source would flip individual faces of a consistently
+/// oriented surface, which is the one thing that turns a closed manifold back
+/// into a broken one.
 ///
 /// **Every face comes back or none does.** A face the projection could not
 /// place is an error rather than a face quietly left out: what a caller hands

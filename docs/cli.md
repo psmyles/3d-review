@@ -66,7 +66,10 @@ These rules hold for every command, and they are what a tool calling it can rely
 - **No option is ignored quietly.** One that would do nothing with the others given
   is a line `render` can't follow. `optimize` can tell only once it has read the
   preset and found the models, so it says so on standard error and goes on; it says
-  which of a preset's settings this version doesn't know in the same way.
+  which of a preset's settings this version doesn't know in the same way. A preset
+  with an operation this version doesn't have (Shrinkwrap was removed in 0.12.0, and
+  a newer version may have more) can't be read: what it would write is not what the
+  preset is for.
 - **A batch never stops early.** Every model is tried, each failure is printed and
   recorded, and the exit status gives the verdict at the end. A model that runs
   into a bug in 3D Review itself is one more failure, and the rest still go on.

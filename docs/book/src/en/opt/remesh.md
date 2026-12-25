@@ -351,9 +351,5 @@ surface it just made and thins it out again, which is rarely what you meant.
 Remesh *after* a simplify is the usual order, and a Weld Vertices or an Optimize
 Vertex Fetch below it changes nothing about the layout.
 
-A [Shrinkwrap](shrinkwrap.md) above a Remesh is the pairing both operations exist
-for: the wrap fuses a pile of overlapping parts into one skin, and what it
-produces is dense and irregular, so the Remesh is what makes it even.
-
 Baking ambient occlusion works in either order, though below the Remesh is
 usually what you mean, so the bake describes the surface you are keeping.

@@ -62,25 +62,6 @@ pub const REMESH_SMOOTH_MAX: u32 = 10;
 pub const REMESH_ADAPTIVE_MIN: f32 = 0.0;
 pub const REMESH_ADAPTIVE_MAX: f32 = 1.0;
 
-/// Shrinkwrap: grid steps across the object's longest side, and how far the
-/// shell is pushed out (or, negative, pulled in) in world meters. The offset
-/// range is deliberately symmetric - a shell *inside* the object is a collision
-/// proxy, which is as normal a thing to ask for as one outside it.
-pub const SHRINKWRAP_RESOLUTION_MIN: u32 = 16;
-pub const SHRINKWRAP_RESOLUTION_MAX: u32 = 512;
-pub const SHRINKWRAP_OFFSET_MIN: f32 = -0.5;
-pub const SHRINKWRAP_OFFSET_MAX: f32 = 0.5;
-/// Shrinkwrap's voxel method: meshoptimizer's own resolution window, and the
-/// built-in reduction's target as a share of the object's triangles (above 1 is
-/// allowed - a coarse source can want a denser shell) or as a per-object count
-/// on Remesh's scale.
-pub const SHRINKWRAP_VOXEL_RESOLUTION_MIN: u32 = 4;
-pub const SHRINKWRAP_VOXEL_RESOLUTION_MAX: u32 = 256;
-pub const SHRINKWRAP_TARGET_RATIO_MIN: f32 = 0.01;
-pub const SHRINKWRAP_TARGET_RATIO_MAX: f32 = 2.0;
-pub const SHRINKWRAP_TARGET_TRIANGLES_MIN: u32 = 100;
-pub const SHRINKWRAP_TARGET_TRIANGLES_MAX: u32 = 200_000;
-
 /// Normal generation (Recalculate Normals, and a rebuild told to generate): the
 /// crease angle in degrees and the smoothing amount. The smoothing ceiling is
 /// meshoptimizer's recommended range; the library accepts more, but past it

@@ -34,14 +34,6 @@ pub mod simplify {
     pub const ERROR_CLAMPED: u32 = 1 << 8;
 }
 
-/// `meshopt_Remesh*`: the `options` of `meshopt_remesh` (experimental).
-pub mod remesh {
-    /// A two-sided shell around the surface instead of a filled solid.
-    pub const SHELL: u32 = 1 << 0;
-    /// Place output vertices to fit the source surface rather than on the grid.
-    pub const SOLVE: u32 = 1 << 1;
-}
-
 /// `meshopt_Tangent*`: the `options` of `meshopt_generateTangents`.
 pub mod tangent {
     /// `meshopt_TangentCompatible`: MikkTSpace's own weighting and fallbacks,
@@ -75,8 +67,6 @@ mod tests {
             ("SimplifyRegularizeLight", simplify::REGULARIZE_LIGHT),
             ("SimplifyPreserveFolds", simplify::PRESERVE_FOLDS),
             ("SimplifyErrorClamped", simplify::ERROR_CLAMPED),
-            ("RemeshShell", remesh::SHELL),
-            ("RemeshSolve", remesh::SOLVE),
             ("TangentCompatible", tangent::MIKKTSPACE),
             ("TangentZeroFallback", tangent::ZERO_FALLBACK),
         ] {

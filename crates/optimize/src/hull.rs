@@ -253,7 +253,7 @@ fn assign(
 }
 
 /// Replace every object `op` selects with its convex hull, its attributes
-/// projected from the object's own surface as Shrinkwrap's are.
+/// projected from the object's own surface as a Remesh's are.
 pub(crate) fn hull_submeshes(
     submeshes: &mut Vec<Submesh>,
     op: &OpInstance,

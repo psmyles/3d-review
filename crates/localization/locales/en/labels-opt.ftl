@@ -35,13 +35,6 @@ labels-opt-op-remesh = Remesh
         across, which is what turns a scan or a CAD part into something a game can use.
         Open borders and sharp edges are kept where they were. Works on still objects
         only.
-labels-opt-op-shrinkwrap = Shrinkwrap
-    .description = Replaces each object with a single closed skin that hugs it. The shape is
-        measured onto a grid and a new surface pulled back out of it, which fuses a pile of
-        overlapping parts into one solid and seals holes; the Voxel method also keeps thin
-        sheets such as leaves. What comes out is dense and
-        irregular, so a Remesh below it is what makes it even. Materials, texture layout
-        and colors are copied across. Works on still objects only.
 labels-opt-op-convex-hull = Convex Hull
     .description = Replaces each object whose name matches the object names (to start
         with the usual collision mesh names, *_hull and UCX_*) with its convex hull: the
@@ -108,10 +101,6 @@ labels-opt-warning-wear-before-simplify =
 labels-opt-warning-quads-lost =
     A simplifier runs after Remesh and rebuilds its faces as triangles, so the quads it
     produced are lost. Move Remesh below the simplifier to keep them.
-labels-opt-warning-shrinkwrap-below-shape-change =
-    Shrinkwrap runs below an operation that changes the shape, and it replaces the whole
-    object - so that operation's work is thrown away. Move Shrinkwrap to the top of the
-    list.
 labels-opt-warning-lod-empty =
     LOD { $level } simplified away completely. Raise its target ratio, or lower its error
     limit so the simplifier stops sooner.
@@ -132,24 +121,6 @@ labels-opt-warning-normals-failed = Recalculate Normals: '{ $object }': { $detai
 labels-opt-warning-unwrap-failed = Unwrap: '{ $object }' kept its UVs: { $detail }
 labels-opt-warning-unwrap-seam-attribute-missing =
     Unwrap: '{ $object }' has no attribute { $attribute }, so it was unwrapped without those seams.
-labels-opt-warning-shrinkwrap-kept-deforming =
-    Shrinkwrap: '{ $object }' is skinned or has blend shapes, so it was left as it is.
-    Wrapping replaces the surface entirely, and no skin weight authored against the old
-    vertices can follow it.
-labels-opt-warning-shrinkwrap-too-few-triangles =
-    Shrinkwrap: '{ $object }' has too few triangles to wrap ({ $triangles }), so it was left
-    as it is.
-labels-opt-warning-shrinkwrap-empty-field =
-    Shrinkwrap: '{ $object }' came back empty - at resolution { $resolution } the object is
-    thinner than one voxel. Raise the resolution, or add a small offset to give it some
-    thickness.
-labels-opt-warning-shrinkwrap-empty-voxels =
-    Shrinkwrap: '{ $object }' came back empty at voxel resolution { $resolution }. Raise the
-    resolution, or switch to the distance-field method.
-labels-opt-warning-shrinkwrap-voxel-failed =
-    Shrinkwrap: '{ $object }' could not be voxel remeshed ({ $detail }), so it was left as it
-    is.
-labels-opt-warning-shrinkwrap-failed = Shrinkwrap: '{ $object }' was left as it is - { $detail }
 labels-opt-warning-hull-kept-deforming =
     Convex Hull: '{ $object }' is skinned or has blend shapes, so it was left as it is.
 labels-opt-warning-hull-flat =
@@ -157,13 +128,6 @@ labels-opt-warning-hull-flat =
 labels-opt-warning-hull-failed = Convex Hull: '{ $object }' was left as it is - { $detail }
 labels-opt-warning-hull-bad-pattern =
     Convex Hull: a pattern in its object names does not parse, so nothing was replaced.
-labels-opt-warning-shrinkwrap-resolution-lowered =
-    Shrinkwrap: '{ $object }' would need more memory than a wrap is worth at resolution
-    { $requested }, so it ran at { $resolution } instead.
-labels-opt-warning-shrinkwrap-heavy-scene =
-    Shrinkwrap makes about { $millions } million triangles from these { $objects } objects.
-    That takes a while and a lot of memory. Lower Detail, or set Triangles to a share or a
-    count.
 labels-opt-warning-remesh-kept-deforming =
     Remesh: '{ $object }' is skinned or has blend shapes, so it was left as it is.
     Remeshing rebuilds the surface from scratch, and no skin weight authored against the
@@ -311,6 +275,13 @@ labels-opt-preset-lods-removed = { $count ->
 labels-opt-preset-overrides-repaired = { $count ->
         [one] One per-object setting in the preset did not match the operation it named, or repeated another one, so it was left out.
        *[other] { $count } per-object settings in the preset did not match the operations they named, or repeated others, so they were left out.
+    }
+
+# Operations the preset uses that this version does not have: removed since it was saved,
+# or newer than this version. The list holds the names as the file spells them.
+labels-opt-preset-unknown-operations = { $count ->
+        [one] The preset uses an operation this version doesn't have, so it was left out: { $operations }.
+       *[other] The preset uses { $count } operations this version doesn't have, so they were left out: { $operations }.
     }
 
 # Settings the preset gives that this version has no such setting for: misspelt, or

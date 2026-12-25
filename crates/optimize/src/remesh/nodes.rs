@@ -1,12 +1,9 @@
-//! What Remesh and Shrinkwrap share around their per-object solves: which
-//! objects there are, how much of the machine each one may use, and how the
-//! rebuilt ones are put back in place of the old.
+//! What goes on around the per-object solves: which objects there are, how much
+//! of the machine each one may use, and how the rebuilt ones are put back in
+//! place of the old.
 //!
-//! Both operations throw a node's pieces away and replace them, one node per
-//! core ([`crate::parallel::solve_nodes`]), and all of this used to be written
-//! once in each - with the second copy looking nodes up by `Vec::contains`,
-//! which is quadratic in exactly the scene a wrap is pointed at: a node of a
-//! thousand leaf cards.
+//! Remesh and Convex Hull both throw a node's pieces away and replace them; a
+//! Remesh does it one node per core ([`crate::parallel::solve_nodes`]).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};

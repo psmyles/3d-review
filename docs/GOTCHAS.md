@@ -1032,11 +1032,9 @@ Nothing defines `NDEBUG` for the vendored tree, so upstream's C `assert`s are
 compiled into release builds too, and a failed one aborts — it is not a Rust
 panic and nothing catches it. Every wrapper in `crates/optimize/src/meshopt/`
 therefore rejects in Rust whatever upstream asserts on before the call: whole
-triangles and in-range indices, exact stream lengths, a voxel resolution in
-`4..=256`, a crease angle in `[0, π]`, non-negative smoothing, and only the
-documented option bits (`meshopt_remesh` keeps a private debug bit at `1 << 30`).
-Each `// SAFETY:` comment names the asserts it satisfies. Do the same for any new
-binding.
+triangles and in-range indices, exact stream lengths, a crease angle in `[0, π]`,
+non-negative smoothing, and only the documented option bits. Each `// SAFETY:`
+comment names the asserts it satisfies. Do the same for any new binding.
 
 ### Normals and tangents are per corner; the split happens on the pieces
 
@@ -1106,23 +1104,13 @@ say it (see "In glTF a vertex is not a point") and an Opt-processed level carrie
 none, so for both `review_model::topology::welded_logical_ids` welds by **(owning
 node, exact position bits)** instead. Exact is correct, not a shortcut. The copies
 a glTF holds of one point are moved alike by import. In a processed level, outside
-Remesh and Shrinkwrap, which rebuild whole objects, the only operation that
+Remesh and Convex Hull, which rebuild whole objects, the only operation that
 synthesizes a position is the attribute-aware simplify, and it moves a vertex
 together with every vertex at the same position, writing the same bits to each —
 every other operation drops vertices or copies whole ones — so the copies of a
 processed point still share their position bit for bit. The node is in the key because reassembly
 concatenates per-object buffers, and a bare position weld would fuse two objects
 that merely touch and hide the border each really has.
-
-### A voxel shell is closed, but not always manifold
-
-Shrinkwrap's Voxel method (`meshopt_remesh`) keeps a thin sheet as two
-coincident, opposite-facing surfaces over the same welded vertices, so one edge
-can be used twice in each direction. Its closedness is *balanced* directed edges
-(each matched by as many reversed ones), not one edge one twin — the distance
-field's test would reject a correct result. The same sheets z-fight when
-back-face rendering is on, and are why the method defaults to generated normals:
-a sheet with one side has one shading, and projection reads it onto both.
 
 ### No unwrap seam may run inside a source polygon
 
@@ -1430,9 +1418,8 @@ the loop. `Collapsed::border` travels with the survivor instead.
 ### A rebuilt face is projected however far it is from the source
 
 The projection that reads attributes back from the source used to stop at a
-quarter of the object's radius, and a Shrinkwrap offset (±0.5 m whatever the
-object's size) put a small prop's whole shell past it: every face came back with
-nothing to read, and the object was replaced by an empty piece without a word.
+quarter of the object's radius, and a new surface further off than that came back
+with nothing to read: the object was replaced by an empty piece without a word.
 `ProjectionSource` now searches unbounded, and a face that still cannot be placed
 leaves the object as it was, with a warning.
 
@@ -1444,37 +1431,10 @@ back from a Remesh with the inside's material. `ProjectionSource::nearest` passe
 over a triangle that faces away from the new surface for the nearest that does not,
 no further off than the longest new edge there. The distance is what keeps a
 one-sided sheet's back reading the sheet rather than whatever lies behind it, and
-the longest edge *around* a face is needed, not its own: a wrap's slivers have none
-long enough. A wrap and a hull face out whatever the source does, so both turn the
-source's inside-out parts around first (`outward.rs`), or every face of one would
-read its far side.
-
-### A distance-field wrap closes an opening because every block has a value
-
-Blocks used to be allocated only near triangles, so the winding-number surface
-spanning a wide opening — mid-air, by definition — fell in cells with
-unallocated corners, which the extraction skips: an open bin came back with a
-ragged ring instead of a cap. The sampler now reads the inside test at block
-corners, allocates every block whose corners disagree, and stores every other
-block as one value (the band, signed by that test). Every cell then has eight
-values and the shell is closed by construction; a closed object allocates
-exactly what it did before.
-
-The inside test also holds the solid to the object's own box. Over the mouth of
-one open part the winding number falls below a half at the rim, but two parts
-that share a mouth add up (a box in a box, or a part pasted twice), and their cap
-would rise past the lattice's edge and be cut off there, open.
-
-### A wrap's crossings are kept apart in float steps, not in voxels
-
-A crate's faces lie on the lattice's own planes, so every crossing on a face of
-its shell sits right beside a lattice point, and the shell is only closed while
-each crossing is a point of its own. `GridDesc::inset` holds them that far inside
-their edges, and it is a number of float steps at the lattice's far end: a share
-of a voxel that is plenty at the origin rounds to nothing on a prop a few meters
-away. Its crossings then land on one another, and the shell comes back with edges
-used twice the same way. `GridDesc::cover` never makes voxels too small to hold
-an inset at both ends of an edge.
+the longest edge *around* a face is needed, not its own: a sliver has none long
+enough. A hull faces out whatever the source does, so it turns the source's
+inside-out parts around first (`outward.rs`), or every face of one would read its
+far side.
 
 ### Tangential relaxation is only as good as the vertex normal
 

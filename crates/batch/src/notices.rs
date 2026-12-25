@@ -60,13 +60,8 @@ pub fn opt_warnings(warnings: &[OptWarning]) -> Vec<String> {
     said(warnings, explain, |warning| {
         let (name, reason) = match warning {
             OptWarning::NormalsKeptForBlendShapes { object }
-            | OptWarning::ShrinkwrapKeptDeforming { object }
             | OptWarning::HullKeptDeforming { object }
             | OptWarning::HullFlat { object }
-            | OptWarning::ShrinkwrapTooFewTriangles { object, .. }
-            | OptWarning::ShrinkwrapEmptyField { object, .. }
-            | OptWarning::ShrinkwrapEmptyVoxels { object, .. }
-            | OptWarning::ShrinkwrapResolutionLowered { object, .. }
             | OptWarning::RemeshKeptDeforming { object }
             | OptWarning::RemeshTooFewTriangles { object, .. }
             | OptWarning::RemeshBudgetAboveInput { object, .. }
@@ -80,8 +75,6 @@ pub fn opt_warnings(warnings: &[OptWarning]) -> Vec<String> {
                 attribute: detail,
             }
             | OptWarning::HullFailed { object, detail }
-            | OptWarning::ShrinkwrapVoxelFailed { object, detail }
-            | OptWarning::ShrinkwrapFailed { object, detail }
             | OptWarning::RemeshFailed { object, detail } => (object, detail.as_str()),
             _ => return None,
         };

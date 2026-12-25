@@ -229,6 +229,29 @@ fn what_a_run_has_no_use_for_is_said_once() {
     assert!(!lines.contains("does nothing without"), "{lines}");
 }
 
+/// A preset with an operation that was removed is refused by name: what the rest of it
+/// writes is not what the preset is for.
+#[test]
+fn a_preset_with_an_operation_this_version_does_not_have_runs_nothing() {
+    let Some(cube) = cube() else { return };
+    let folder = scratch("removed-operation");
+    let [preset, out] = ["preset.json", "out"].map(|name| folder.join(name));
+    let json = r#"{ "version": 1, "stack": { "ops": [
+        { "id": 1, "enabled": true, "kind": { "Shrinkwrap": { "resolution": 64 } } },
+        { "id": 2, "enabled": true, "kind": "VertexFetch" }
+    ] } }"#;
+    std::fs::write(&preset, json).expect("the preset");
+    let [cube, preset, folder] = [&cube, &preset, &out].map(|path| text(path));
+    let output = run(&["optimize", cube, "--preset", preset, "--out", folder]);
+    assert_eq!(status(&output), 1);
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        said.contains("preset.json") && said.contains("Shrinkwrap"),
+        "{said}"
+    );
+    assert!(!out.exists(), "nothing ran");
+}
+
 /// The presets that come with the tool run by name, `--help` lists each, and a name it
 /// doesn't have is answered with the ones it does.
 #[test]

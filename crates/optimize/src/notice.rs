@@ -37,9 +37,6 @@ pub enum OptWarning {
     WearBeforeSimplify,
     /// A simplifier below Remesh rebuilt the quads Remesh produced as triangles.
     QuadsLostToSimplify,
-    /// Shrinkwrap sits below an operation that changes the shape, whose work it
-    /// then throws away.
-    ShrinkwrapBelowShapeChange,
     /// A LOD level simplified away to nothing.
     LodEmpty { level: usize },
     /// The model already carries a `_LOD<n>` chain, so Generate LODs built its
@@ -58,8 +55,6 @@ pub enum OptWarning {
     UnwrapFailed { object: String, detail: String },
     /// Unwrap was told to cut at a custom attribute the object does not carry.
     UnwrapSeamAttributeMissing { object: String, attribute: String },
-    /// Shrinkwrap skipped a skinned or blend-shaped object.
-    ShrinkwrapKeptDeforming { object: String },
     /// Convex Hull skipped a skinned or morphing object.
     HullKeptDeforming { object: String },
     /// Convex Hull found an object with no volume to hold: flat, or a line.
@@ -68,26 +63,6 @@ pub enum OptWarning {
     HullFailed { object: String, detail: String },
     /// Convex Hull's object names hold a pattern that does not parse.
     HullBadPattern,
-    /// Shrinkwrap skipped an object too small to wrap.
-    ShrinkwrapTooFewTriangles { object: String, triangles: usize },
-    /// The distance-field wrap produced nothing: the object is thinner than a voxel.
-    ShrinkwrapEmptyField { object: String, resolution: u32 },
-    /// The voxel wrap produced nothing.
-    ShrinkwrapEmptyVoxels { object: String, resolution: u32 },
-    /// The voxel wrap's remesh refused an object.
-    ShrinkwrapVoxelFailed { object: String, detail: String },
-    /// Shrinkwrap could not place its shell's faces on an object's surface and
-    /// left the object as it was.
-    ShrinkwrapFailed { object: String, detail: String },
-    /// Shrinkwrap ran at a lower resolution than asked, to bound its memory.
-    ShrinkwrapResolutionLowered {
-        object: String,
-        requested: u32,
-        resolution: u32,
-    },
-    /// Shrinkwrap is about to make a scene too big to work with: this many
-    /// objects, and about this many million triangles between them.
-    ShrinkwrapHeavyScene { objects: usize, millions: u32 },
     /// Remesh skipped a skinned or blend-shaped object.
     RemeshKeptDeforming { object: String },
     /// Remesh skipped an object too small to rebuild.
@@ -145,11 +120,6 @@ impl fmt::Display for OptWarning {
                 "A simplifier runs after Remesh and rebuilds its faces as triangles, so the \
                  quads it produced are lost. Move Remesh below the simplifier to keep them.",
             ),
-            Self::ShrinkwrapBelowShapeChange => f.write_str(
-                "Shrinkwrap runs below an operation that changes the shape, and it replaces \
-                 the whole object — so that operation's work is thrown away. Move Shrinkwrap \
-                 to the top of the list.",
-            ),
             Self::LodEmpty { level } => write!(
                 f,
                 "LOD {level} simplified away completely. Raise its target ratio, or lower its \
@@ -187,28 +157,6 @@ impl fmt::Display for OptWarning {
                 "Unwrap: '{object}' has no attribute {attribute}, so it was unwrapped without \
                  those seams."
             ),
-            Self::ShrinkwrapKeptDeforming { object } => write!(
-                f,
-                "Shrinkwrap: '{object}' is skinned or has blend shapes, so it was left as it \
-                 is. Wrapping replaces the surface entirely, and no skin weight authored \
-                 against the old vertices can follow it."
-            ),
-            Self::ShrinkwrapTooFewTriangles { object, triangles } => write!(
-                f,
-                "Shrinkwrap: '{object}' has too few triangles to wrap ({triangles}), so it was \
-                 left as it is."
-            ),
-            Self::ShrinkwrapEmptyField { object, resolution } => write!(
-                f,
-                "Shrinkwrap: '{object}' came back empty — at resolution {resolution} the \
-                 object is thinner than one voxel. Raise the resolution, or add a small offset \
-                 to give it some thickness."
-            ),
-            Self::ShrinkwrapEmptyVoxels { object, resolution } => write!(
-                f,
-                "Shrinkwrap: '{object}' came back empty at voxel resolution {resolution}. \
-                 Raise the resolution, or switch to the distance-field method."
-            ),
             Self::HullKeptDeforming { object } => write!(
                 f,
                 "Convex Hull: '{object}' is skinned or has blend shapes, so it was left as it is."
@@ -223,29 +171,6 @@ impl fmt::Display for OptWarning {
             Self::HullBadPattern => f.write_str(
                 "Convex Hull: a pattern in its object names does not parse, so nothing was \
                  replaced.",
-            ),
-            Self::ShrinkwrapVoxelFailed { object, detail } => write!(
-                f,
-                "Shrinkwrap: '{object}' could not be voxel remeshed ({detail}), so it was left \
-                 as it is."
-            ),
-            Self::ShrinkwrapFailed { object, detail } => {
-                write!(f, "Shrinkwrap: '{object}' was left as it is — {detail}")
-            }
-            Self::ShrinkwrapResolutionLowered {
-                object,
-                requested,
-                resolution,
-            } => write!(
-                f,
-                "Shrinkwrap: '{object}' would need more memory than a wrap is worth at \
-                 resolution {requested}, so it ran at {resolution} instead."
-            ),
-            Self::ShrinkwrapHeavyScene { objects, millions } => write!(
-                f,
-                "Shrinkwrap makes about {millions} million triangles from these {objects} \
-                 objects, which takes long and a lot of memory. Lower its detail, or give it a \
-                 triangle target."
             ),
             Self::RemeshKeptDeforming { object } => write!(
                 f,
