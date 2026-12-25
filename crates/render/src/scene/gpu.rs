@@ -450,6 +450,11 @@ impl SceneGpu {
         }
     }
 
+    /// See [`crate::Renderer::take_refused_textures`].
+    pub(crate) fn take_refused_textures(&mut self) -> Vec<std::path::PathBuf> {
+        self.materials.take_refused()
+    }
+
     /// Drop the processed model's cached buffers (invariant 3), whichever slot
     /// currently holds them.
     pub(crate) fn release_processed(&mut self) {
@@ -499,7 +504,7 @@ impl SceneGpu {
                 material_states,
                 self.active.unique_part_count,
             );
-            self.materials.sync(&effective, material_key)?;
+            self.materials.sync(&effective, material_key);
         }
 
         // The pose (palette + shape weights) the vertex shader deforms with, uploaded

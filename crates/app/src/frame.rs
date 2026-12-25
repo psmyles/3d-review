@@ -14,6 +14,7 @@
 //! inside `sg_end_pass`, so a second one would double-present — composite into it,
 //! paint the chrome over that, and finish.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -24,12 +25,13 @@ use review_render::{
     UvTexture,
 };
 use review_ui::{
-    ComparisonSide, OptLayout, OptOverlayLevel, OptOverlayView, TextureBackground, UiOutput,
-    WorkspaceMode, draw_overlay, theme,
+    ComparisonSide, NoticeKind, OptLayout, OptOverlayLevel, OptOverlayView, TextureBackground,
+    UiOutput, WorkspaceMode, draw_overlay, theme,
 };
 
 use crate::App;
 use crate::keys;
+use crate::loading::file_label;
 use crate::prof;
 
 /// egui's texture changes that have not reached the renderer yet.
@@ -73,6 +75,8 @@ enum GpuFault {
     Scene(GpuError),
     /// The chrome's images or its geometry.
     Ui(GpuError),
+    /// Textures of the model the device refused, whose materials draw without them.
+    Textures(Vec<PathBuf>),
     /// The device went away; `reason` is its own code for why.
     DeviceLost { reason: i32 },
 }
@@ -83,19 +87,12 @@ impl GpuFault {
         match self {
             GpuFault::Scene(error) => keys::app_notifications::gpu_scene_failed(error.to_string()),
             GpuFault::Ui(error) => keys::app_notifications::gpu_ui_failed(error.to_string()),
+            GpuFault::Textures(paths) => {
+                keys::app_notifications::gpu_textures_refused(paths.len() as f64)
+            }
             GpuFault::DeviceLost { reason } => {
                 keys::app_notifications::gpu_device_lost(format!("{reason:#x}"))
             }
-        }
-    }
-
-    /// The notice slot this kind of fault is told in, so a device that fails in a
-    /// new way each frame rewrites one card rather than filling the column.
-    fn notice_slot(&self) -> &'static str {
-        match self {
-            GpuFault::Scene(_) => "gpu-scene",
-            GpuFault::Ui(_) => "gpu-ui",
-            GpuFault::DeviceLost { .. } => "gpu-device",
         }
     }
 }
@@ -766,6 +763,10 @@ impl App {
             if let Err(err) = render_result {
                 faults.push(GpuFault::Scene(err));
             }
+            let refused = renderer.take_refused_textures();
+            if !refused.is_empty() {
+                faults.push(GpuFault::Textures(refused));
+            }
 
             // Ambient occlusion averages frames whenever the view holds still, and
             // asks for one more until it has converged (~0.4 s at 60 Hz, then it
@@ -820,12 +821,26 @@ impl App {
     /// The card logs itself, which is how the report reaches the log.
     fn report_gpu_fault(&mut self, fault: &GpuFault) {
         let message = fault.message();
+        // The notice slot this kind of fault is told in, so a device that fails in a
+        // new way each frame rewrites one card rather than filling the column.
+        let slot = match fault {
+            GpuFault::Scene(_) => "gpu-scene",
+            GpuFault::Ui(_) => "gpu-ui",
+            GpuFault::DeviceLost { .. } => "gpu-device",
+            // A card of its own every time: the renderer names each texture once, so
+            // this one is about files no other card has.
+            GpuFault::Textures(paths) => {
+                let files = paths.iter().map(|path| file_label(path)).collect();
+                self.notifications
+                    .report(NoticeKind::Warning, message, files);
+                return;
+            }
+        };
         if self.gpu_faults.contains(&message) {
             prof::msg(&message);
             return;
         }
-        self.notifications
-            .error_keyed(fault.notice_slot(), message.clone());
+        self.notifications.error_keyed(slot, message.clone());
         self.gpu_faults.insert(message);
     }
 
@@ -961,6 +976,7 @@ mod tests {
     use super::{GpuFault, UndeliveredTextures, scene_viewport_px};
     use crate::App;
     use review_render::GpuError;
+    use std::path::PathBuf;
 
     /// The words of every notice on screen.
     fn notices(app: &mut App) -> Vec<String> {
@@ -1009,6 +1025,22 @@ mod tests {
         app.notifications = Default::default();
         app.report_gpu_fault(&scene("no room for the targets"));
         assert_eq!(notices(&mut app), Vec::<String>::new());
+    }
+
+    /// Textures the device refused are named on a card of their own, and the next
+    /// model's are named too although the card opens with the same words.
+    #[test]
+    fn refused_textures_are_named() {
+        let mut app = App::default();
+        for file in ["hull.png", "deck.png"] {
+            app.report_gpu_fault(&GpuFault::Textures(vec![
+                PathBuf::from("/models/ship").join(file),
+            ]));
+        }
+        let shown = notices(&mut app);
+        for file in ["hull.png", "deck.png"] {
+            assert!(shown.iter().any(|text| text == file), "{shown:?}");
+        }
     }
 
     /// A refused frame's texture changes reach the renderer with the next

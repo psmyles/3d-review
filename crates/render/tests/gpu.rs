@@ -18,9 +18,9 @@ use review_model::{
 };
 use review_render::{
     AntiAliasing, CameraProjection, ChannelSelect, DecodedImage, EguiRenderer, EnvironmentSettings,
-    FramingArea, Gpu, GpuResult, GtaoSettings, MsaaSamples, OrbitCamera, Renderer, RendererConfig,
-    SceneDebugOptions, SceneFrame, SelectionView, ShadingMode, TextureSlot, TonemapSettings,
-    ViewportBackground,
+    FramingArea, Gpu, GpuResult, GtaoSettings, MaterialChange, MaterialEdit, MsaaSamples,
+    OrbitCamera, Renderer, RendererConfig, SceneDebugOptions, SceneFrame, SelectionView,
+    ShadingMode, TextureSlot, TonemapSettings, ViewportBackground,
 };
 use sokol::gfx as sg;
 
@@ -155,10 +155,11 @@ impl Stage {
     }
 }
 
-/// Take every image slot the device has left, so that the next image is refused.
-fn take_every_image_slot() -> Vec<sg::Image> {
+/// Take the device's image slots until `left` are free, so that one image more than
+/// that is refused.
+fn take_image_slots(left: u32) -> Vec<sg::Image> {
     let mut taken = Vec::new();
-    while sg::query_stats().total.images.free > 0 {
+    while sg::query_stats().total.images.free > left {
         taken.push(sg::alloc_image());
     }
     taken
@@ -256,18 +257,22 @@ fn flat_image([r, g, b]: [u8; 3]) -> Arc<DecodedImage> {
     })
 }
 
-/// Give every material of `model` a base color texture of its own colour.
+/// Load `model`'s materials afresh, each with a base color texture of its own colour.
 fn bind_swatches(renderer: &mut Renderer, model: &ModelData) {
     renderer.set_model_materials(&model.materials);
     for tile in 0..model.materials.len() {
         renderer.set_texture_slot(
             tile,
             TextureSlot::BaseColor,
-            PathBuf::from(format!("tile-{tile}.png")),
+            tile_path(tile),
             flat_image(swatch(tile)),
             ChannelSelect::Rgb,
         );
     }
+}
+
+fn tile_path(tile: usize) -> PathBuf {
+    PathBuf::from(format!("tile-{tile}.png"))
 }
 
 /// The tiles of `model` that do not show their own texture.
@@ -290,6 +295,69 @@ fn a_model_with_two_hundred_textures_shows_them_all() {
     assert_eq!(untextured_tiles(&picture, &wall), Vec::<usize>::new());
 }
 
+/// A new model's textures take the place of the last model's, so a device with room
+/// for one set shows both models in full.
+#[test]
+fn a_new_models_textures_need_no_room_beside_the_last_ones() {
+    let Some(mut stage) = Stage::new(256, 256) else {
+        return;
+    };
+    let wall = tiled_wall(40);
+    bind_swatches(&mut stage.renderer, &wall);
+    stage.draw_flat(&wall);
+    take_image_slots(0);
+
+    bind_swatches(&mut stage.renderer, &wall);
+    let picture = stage.draw_flat(&wall);
+    assert_eq!(untextured_tiles(&picture, &wall), Vec::<usize>::new());
+    assert_eq!(
+        stage.renderer.take_refused_textures(),
+        Vec::<PathBuf>::new()
+    );
+}
+
+/// A texture the device refuses is named, once, and only its own material is drawn
+/// without it.
+#[test]
+fn a_refused_texture_is_named_once() {
+    let Some(mut stage) = Stage::new(256, 256) else {
+        return;
+    };
+    let wall = tiled_wall(6);
+    stage.renderer.set_model_materials(&wall.materials);
+    stage.draw_flat(&wall);
+
+    take_image_slots(4);
+    bind_swatches(&mut stage.renderer, &wall);
+    // Another slot of a refused texture's own material, sampled as data rather than
+    // as colour: a second upload of the same file, and refused as well.
+    let refused_image = flat_image(swatch(5));
+    for slot in [TextureSlot::BaseColor, TextureSlot::Roughness] {
+        let image = Arc::clone(&refused_image);
+        let channel = ChannelSelect::R;
+        stage
+            .renderer
+            .set_texture_slot(5, slot, tile_path(5), image, channel);
+    }
+    let picture = stage.draw_flat(&wall);
+    assert_eq!(untextured_tiles(&picture, &wall), [4, 5]);
+    assert_eq!(
+        stage.renderer.take_refused_textures(),
+        [tile_path(4), tile_path(5)]
+    );
+
+    // An edit syncs the table again, and the same images are not said again.
+    stage.renderer.set_material_param(MaterialEdit {
+        index: 0,
+        change: MaterialChange::Roughness(0.5),
+    });
+    stage.draw_flat(&wall);
+    assert_eq!(
+        stage.renderer.take_refused_textures(),
+        Vec::<PathBuf>::new()
+    );
+}
+
 /// New render targets take the place of the old ones rather than standing beside them,
 /// so neither a resize nor another anti-aliasing level needs room for both. A model
 /// that has filled the device leaves none, and a set that is refused is a blank
@@ -302,7 +370,7 @@ fn new_render_targets_need_no_room_beside_the_old() {
     let wall = tiled_wall(4);
     bind_swatches(&mut stage.renderer, &wall);
     stage.draw_flat(&wall);
-    take_every_image_slot();
+    take_image_slots(0);
 
     stage.gpu.resize(320, 200);
     let picture = stage.draw_flat(&wall);
@@ -326,7 +394,7 @@ fn refused_render_targets_fail_the_frame_and_are_asked_for_again() {
     stage.draw_flat(&wall);
 
     // Anti-aliased targets take more images than the plain ones they replace.
-    let taken = take_every_image_slot();
+    let taken = take_image_slots(0);
     stage.anti_aliasing.enabled = true;
     assert!(stage.try_draw_flat(&wall).is_err());
 
@@ -361,7 +429,7 @@ fn a_refused_interface_image_costs_only_itself() {
 
     // Text the atlas has no glyphs for yet, beside an image of its own: both are
     // refused, and the panel still draws from the atlas as it was.
-    let taken = take_every_image_slot();
+    let taken = take_image_slots(0);
     let mut icon = ctx.load_texture(
         "icon",
         egui::ColorImage::filled([8, 8], ICON),
