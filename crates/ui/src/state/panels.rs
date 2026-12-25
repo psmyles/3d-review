@@ -175,32 +175,13 @@ impl Default for CollidersPanelState {
         Self {
             display: ColliderDisplay::default(),
             color: theme::color::COLLIDER_DEFAULT,
-            names: DEFAULT_COLLIDER_NAMES
+            names: review_model::naming::COLLIDER_NAMES
                 .iter()
                 .map(|&name| name.to_owned())
                 .collect(),
         }
     }
 }
-
-/// What marks a collision mesh to start with: a `_box`, `_sphere`, `_capsule`,
-/// `_hull` or `_convex` suffix, Unreal's `UBX_` / `USP_` / `UCP_` / `UCX_`
-/// prefixes, and Godot's `-col` / `-convcol` suffixes (and their `only` forms).
-pub const DEFAULT_COLLIDER_NAMES: [&str; 13] = [
-    "*_box",
-    "*_sphere",
-    "*_capsule",
-    "*_hull",
-    "*_convex",
-    "UBX_*",
-    "USP_*",
-    "UCP_*",
-    "UCX_*",
-    "*-col",
-    "*-colonly",
-    "*-convcol",
-    "*-convcolonly",
-];
 
 /// How the parts the Colliders panel's names match are drawn, while the
 /// toolbar's Colliders tile shows them.

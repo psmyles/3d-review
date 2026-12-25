@@ -1,9 +1,45 @@
 //! Naming conventions read off node names: the `_LOD<n>` suffix game pipelines
-//! use to carry a LOD chain as sibling objects.
+//! use to carry a LOD chain as sibling objects, and the names that mark a
+//! collision mesh.
+//!
+//! Both are read here and nowhere else, so the viewer, the checks, the optimizer
+//! and the render engine agree on which parts of a file are its model.
 
 use std::collections::HashMap;
 
 use crate::ModelData;
+use crate::glob::GlobSet;
+
+/// What marks a collision mesh unless the reader says otherwise: a `_box`,
+/// `_sphere`, `_capsule`, `_hull` or `_convex` suffix, Unreal's `UBX_` / `USP_`
+/// / `UCP_` / `UCX_` prefixes, and Godot's `-col` / `-convcol` suffixes (and
+/// their `only` forms).
+pub const COLLIDER_NAMES: [&str; 13] = [
+    "*_box",
+    "*_sphere",
+    "*_capsule",
+    "*_hull",
+    "*_convex",
+    "UBX_*",
+    "USP_*",
+    "UCP_*",
+    "UCX_*",
+    "*-col",
+    "*-colonly",
+    "*-convcol",
+    "*-convcolonly",
+];
+
+/// The nodes `names` mark as collision meshes, in index order.
+pub fn collider_nodes(model: &ModelData, names: &GlobSet) -> Vec<u32> {
+    model
+        .nodes
+        .iter()
+        .enumerate()
+        .filter(|(_, node)| names.matches(&node.name))
+        .map(|(index, _)| index as u32)
+        .collect()
+}
 
 /// Where a name's trailing LOD digits start, when it carries a suffix at all.
 fn suffix_digits(name: &str) -> Option<usize> {
@@ -264,6 +300,19 @@ mod tests {
                 LodRole::Replaced,
             ]
         );
+    }
+
+    #[test]
+    fn collision_meshes_are_known_by_name() {
+        let names = GlobSet::new(COLLIDER_NAMES).expect("every pattern parses");
+        let model = model(vec![
+            node("SM_Crate", None, true),
+            node("UCX_SM_Crate_01", Some(0), true),
+            node("SM_Crate_box", Some(0), true),
+            node("SM_Boxes", None, true),
+            node("Wall-col", None, true),
+        ]);
+        assert_eq!(collider_nodes(&model, &names), [1, 2, 4]);
     }
 
     #[test]

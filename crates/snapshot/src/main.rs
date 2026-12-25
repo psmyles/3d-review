@@ -29,6 +29,8 @@ use std::process::ExitCode;
 
 use anyhow::{Result, bail};
 use review_model::Bounds;
+use review_model::glob::GlobSet;
+use review_model::naming::collider_nodes;
 
 use crate::capture::Capture;
 use crate::cli::Look;
@@ -81,14 +83,12 @@ fn run() -> Result<()> {
         subjects.extend(inputs::load(spec)?);
     }
     if !args.colliders.is_empty() {
-        let names = review_audit::glob::GlobSet::new(&args.colliders)
+        let names = GlobSet::new(&args.colliders)
             .map_err(|_| anyhow::anyhow!("--colliders: a pattern does not parse"))?;
         for subject in &mut subjects {
-            subject.wire = (0..subject.model.nodes.len() as u32)
-                .filter(|node| {
-                    names.matches(&subject.model.nodes[*node as usize].name)
-                        && subject.hidden.binary_search(node).is_err()
-                })
+            subject.wire = collider_nodes(&subject.model, &names)
+                .into_iter()
+                .filter(|node| subject.hidden.binary_search(node).is_err())
                 .collect();
         }
     }

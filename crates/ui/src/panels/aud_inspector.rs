@@ -612,7 +612,7 @@ fn param_widget(ui: &mut egui::Ui, salt: (RuleId, &str), kind: ParamKind, value:
             let (response, finished) = committed_text_edit(ui, id, &patterns.join(", "), |text| {
                 // Judged by what the field holds now rather than by the list
                 // last committed, so a bad pattern shows as it is typed.
-                valid = review_audit::glob::GlobSet::new(&parse_patterns(text)).is_ok();
+                valid = review_model::glob::GlobSet::new(parse_patterns(text)).is_ok();
                 egui::TextEdit::singleline(text)
                     .hint_text(k::PATTERN_HINT)
                     .desired_width(width)

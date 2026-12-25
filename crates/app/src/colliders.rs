@@ -6,7 +6,8 @@
 //! frame: a scene of thousands of parts would otherwise test every name against
 //! every pattern on every frame.
 
-use review_audit::glob::GlobSet;
+use review_model::glob::GlobSet;
+use review_model::naming::collider_nodes;
 use review_ui::ColliderDisplay;
 
 use crate::App;
@@ -29,17 +30,9 @@ impl App {
             .as_ref()
             .is_some_and(|(revision, baked)| *revision == self.scene_revision && baked == names);
         if !fresh {
-            self.colliders.nodes = match GlobSet::new(names) {
-                Ok(set) if !names.is_empty() => self
-                    .scene_model
-                    .nodes
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, node)| set.matches(&node.name))
-                    .map(|(index, _)| index as u32)
-                    .collect(),
-                _ => Vec::new(),
-            };
+            self.colliders.nodes = GlobSet::new(names)
+                .map(|names| collider_nodes(&self.scene_model, &names))
+                .unwrap_or_default();
             self.colliders.key = Some((self.scene_revision, names.clone()));
         }
         &self.colliders.nodes
