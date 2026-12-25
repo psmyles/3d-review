@@ -31,8 +31,11 @@ under.
 clippy (the workspace, and `review-render` with its `bake` feature, which nothing
 else compiles), the tests with `REVIEW_REQUIRE_FIXTURES=1` — so a suite that
 cannot find its fixture or vendored tree *fails* rather than printing "skipping"
-— and the shader bytecode check. **A real GPU is required for render checks**,
-which stay manual.
+— and the shader bytecode check. **A real GPU is required for render checks.**
+How a picture looks stays a manual check; what only a device can answer — how many
+textures fit, what is freed, what a refused upload costs — is `render/tests/gpu.rs`,
+which draws on a windowless GPU and, without one, skips or fails as a fixture suite
+does.
 
 **`crates/optimize` carries two integration suites over the real fixtures** in
 `assets/test_models`, both of which have already caught bugs the synthetic demo
@@ -1834,13 +1837,14 @@ on demand.
 ### A second renderer on one windowless GPU ran out of shaders
 
 sokol's resource pools are fixed at `sg_setup`, and its defaults (32 shaders, 64
-pipelines) fit the viewer's one `Renderer`. Every pipeline here owns its shader and
+pipelines) have room for one `Renderer`. Every pipeline here owns its shader and
 one renderer creates about twenty, so the preview session's renderer — opened beside
 the thumbnail viewport's in the same host — failed every pipeline with
 `SHADER_POOL_EXHAUSTED` (sokol log item 156; a release build logs only the number).
-`Gpu::headless` therefore sizes every pool for `HEADLESS_RENDERERS` (8) renderers.
-The Explorer preview host can hold two panes and would have hit it too. A message
-that reads only `sg: [id N]` is an index into sokol_gfx.h's `_SG_LOG_ITEMS` list.
+The viewer then hit the same wall from the other side: 128 images are gone after a
+few dozen textures. So every `Gpu` takes all six pools at eight times the default
+(`POOL_SCALE`). A message that reads only `sg: [id N]` is an index into
+sokol_gfx.h's `_SG_LOG_ITEMS` list.
 
 ### sokol's Metal swapchain pass takes nothing but a real drawable
 

@@ -452,10 +452,15 @@ device and sokol setup as the viewer's, with the swapchain swapped for an
 offscreen backbuffer that `Gpu::read_back` copies to the CPU. Everything above it
 — `Frame`, the one swapchain pass, the `Renderer` — runs unchanged, which is the
 point: the [`snapshot`](#snapshot--review-snapshot) tool's images and the shell
-extensions' thumbnails are the viewer's own frames. Its sokol pools are sized for
-eight renderers (`HEADLESS_RENDERERS`) rather than sokol's defaults, which fit the
-viewer's one: every pipeline owns its shader, and a second renderer — a preview
-beside a thumbnail, two preview panes in one host — exhausted the 32-shader pool.
+extensions' thumbnails are the viewer's own frames.
+
+Every `Gpu`, windowed or not, takes sokol's resource pools at eight times their
+default size (`POOL_SCALE`). They are fixed at setup and a resource past the end of
+one is refused, and the defaults run out: the 128 images on a model with a few
+dozen textures, the 32 shaders on a second renderer (a preview beside a thumbnail,
+two preview panes in one host), since every pipeline owns its shader. A slot costs
+bookkeeping, not GPU memory. `render/tests/gpu.rs` draws a model with 200 textures
+to hold the images to it.
 
 `Frame` carries a `Drop` guard that closes an abandoned pass, so one bad frame
 cannot wedge the next. `SwapchainJob` is a draw *recorded* before the swapchain
