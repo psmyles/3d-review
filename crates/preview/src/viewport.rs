@@ -288,7 +288,7 @@ impl Viewport {
         let look = preview_look();
         let frame = scene_frame(scene, &look);
         let mut gpu_frame = gpu
-            .begin_frame()
+            .begin_frame()?
             .ok_or_else(|| GpuError::Backend("the offscreen target refused a frame".into()))?;
         self.renderer.render_scene(&mut gpu_frame, &frame)?;
         gpu_frame.begin_swapchain_pass();

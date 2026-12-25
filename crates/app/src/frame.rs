@@ -95,9 +95,7 @@ impl GpuFault {
             GpuFault::Textures(paths) => {
                 keys::app_notifications::gpu_textures_refused(paths.len() as f64)
             }
-            GpuFault::DeviceLost { reason } => {
-                keys::app_notifications::gpu_device_lost(format!("{reason:#x}"))
-            }
+            GpuFault::DeviceLost { reason } => GpuError::DeviceLost { reason: *reason }.to_string(),
         }
     }
 }
@@ -399,14 +397,22 @@ impl App {
         // so the reporter — which needs all of `self` — runs once it closes. An
         // empty `Vec` allocates nothing, so a clean frame pays for none of this.
         let mut faults: Vec<GpuFault> = Vec::new();
-        let before_present: Option<Instant>;
-        {
+        let painted = 'frame: {
             let _z = prof::zone!("Paint + Present");
             // Acquire this frame's backbuffer. `None` means there is nothing to draw
-            // into — a minimized window, or a drawable the device refused after a
-            // reset — so the frame is skipped rather than drawn into nothing. Its
-            // texture changes stay banked for the next frame that does draw.
-            let mut frame = gpu.begin_frame()?;
+            // into — a minimized window, or a drawable that was not ready — so the
+            // frame is skipped rather than drawn into nothing. Its texture changes
+            // stay banked for the next frame that does draw.
+            let mut frame = match gpu.begin_frame() {
+                Ok(frame) => frame?,
+                Err(error) => {
+                    faults.push(match error {
+                        GpuError::DeviceLost { reason } => GpuFault::DeviceLost { reason },
+                        other => GpuFault::Scene(other),
+                    });
+                    break 'frame None;
+                }
+            };
 
             if let Err(err) =
                 draw_viewport(renderer, &mut frame, &scene, contents, self.opt.as_ref())
@@ -450,17 +456,18 @@ impl App {
             egui_renderer.paint(&frame, ppp);
             // The CPU half of the gate's frame figure ends here: everything after
             // this is the present itself.
-            before_present = gate_active.then(Instant::now);
+            let before_present = gate_active.then(Instant::now);
             if let PresentStatus::DeviceLost { reason } = frame.finish(vsync) {
                 faults.push(GpuFault::DeviceLost { reason });
             }
             // After the frame: a texture egui freed may still have been drawn from it.
             egui_renderer.free_textures();
-        }
+            Some(before_present)
+        };
         for fault in faults {
             self.report_gpu_fault(&fault);
         }
-        Some(before_present)
+        painted
     }
 
     /// Everything the scene is drawn from that has to be worked out, or copied,
@@ -570,6 +577,10 @@ impl App {
     /// fault that says something else is news of its own, though: an icon the
     /// device refused must not hide that the scene stopped drawing an hour later.
     /// The card logs itself, which is how the report reaches the log.
+    ///
+    /// A lost device is the end of the session: nothing can be drawn any more, a card
+    /// included. The viewer closes the way Exit does, saving what it keeps, and `main`
+    /// says why in a native box once the event loop is done (D9).
     fn report_gpu_fault(&mut self, fault: &GpuFault) {
         let message = fault.message();
         // The notice slot this kind of fault is told in, so a device that fails in a
@@ -577,7 +588,14 @@ impl App {
         let slot = match fault {
             GpuFault::Scene(_) => "gpu-scene",
             GpuFault::Ui(_) => "gpu-ui",
-            GpuFault::DeviceLost { .. } => "gpu-device",
+            GpuFault::DeviceLost { .. } => {
+                if self.device_lost.is_none() {
+                    log::error!("{message}");
+                    self.device_lost = Some(message);
+                    self.exit_requested = true;
+                }
+                return;
+            }
             // A card of its own every time: the renderer names each texture once, so
             // this one is about files no other card has.
             GpuFault::Textures(paths) => {
@@ -991,6 +1009,24 @@ mod tests {
         // A fault told already is not told again, whatever came between.
         app.notifications = Default::default();
         app.report_gpu_fault(&scene("no room for the targets"));
+        assert_eq!(notices(&mut app), Vec::<String>::new());
+    }
+
+    /// A lost device closes the viewer and leaves its reason for `main` to show. No
+    /// card says it, since there is nothing left to draw one with.
+    #[test]
+    fn a_lost_device_closes_the_viewer_with_a_reason() {
+        let mut app = App::default();
+        app.report_gpu_fault(&GpuFault::Scene(GpuError::Backend("no room".into())));
+        assert!(!app.exit_requested, "any other fault leaves it open");
+
+        app.notifications = Default::default();
+        app.report_gpu_fault(&GpuFault::DeviceLost { reason: 0x51 });
+        // Every later frame fails too, for reasons that say less than the first did.
+        app.report_gpu_fault(&GpuFault::DeviceLost { reason: 0x52 });
+        assert!(app.exit_requested);
+        let reason = app.device_lost.clone().unwrap_or_default();
+        assert!(reason.contains("0x51"), "{reason}");
         assert_eq!(notices(&mut app), Vec::<String>::new());
     }
 

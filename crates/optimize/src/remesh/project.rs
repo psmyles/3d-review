@@ -6,10 +6,11 @@
 //!
 //! ## Why a face's material and a corner's attributes are found differently
 //!
-//! A **face** takes the material of the source triangle nearest its centroid.
-//! The centroid is the one point of a face that is unambiguously inside it, so a
-//! face straddling a material boundary picks the material it mostly covers
-//! rather than whichever corner happened to be sampled first.
+//! A **face** takes the material of the source triangle nearest its centroid, of
+//! those on its own side (below). The centroid is the one point of a face that is
+//! unambiguously inside it, so a face straddling a material boundary picks the
+//! material it mostly covers rather than whichever corner happened to be sampled
+//! first.
 //!
 //! A **corner** takes the nearest source triangle to itself — but restricted to
 //! its face's own *attribute region* when the two disagree. That restriction is
@@ -32,6 +33,20 @@
 //! triangles away from its own face's centroid, and a ring small enough to stay
 //! inside one region is too small to reach it. The walk expands by adjacency in
 //! order of distance and stops improving where the surface does.
+//!
+//! ## Which side of a thin wall
+//!
+//! A new face is flat where the source curves, so its middle stands off the side
+//! it was made from, and in a thin wall that puts it nearer to the other side, or
+//! right through it. The nearest triangle alone read much of the outside of a pipe
+//! from its inside. So where the nearest triangle faces away from the new surface,
+//! the nearest one that does not is taken instead, if there is one as near as a
+//! new edge is long ([`Stance`]). Past that it is some other part of the object, and
+//! the new surface is the back of a sheet that has only one side.
+//!
+//! A new surface that faces out however the source does needs the source turned to
+//! match first ([`crate::outward`]). A Remesh does not: it keeps the source's
+//! winding.
 //!
 //! ## Extrapolation
 //!
@@ -220,24 +235,44 @@ impl ProjectionSource {
         (b - a).cross(c - a).try_normalize()
     }
 
+    /// The source triangle nearest `query`, on the side `stance` looks out from.
+    ///
+    /// The nearest of all, unless it faces away: then the nearest that does not,
+    /// if there is one within the stance's reach. Where there is none the nearest
+    /// stands.
+    fn nearest(&self, query: Vec3, stance: Stance) -> Option<u32> {
+        let faces_along = |triangle: u32| {
+            self.face_normal(triangle)
+                .is_some_and(|normal| normal.dot(stance.facing) > 0.0)
+        };
+        let nearest = self.bvh.closest_point(&self.model, query, UNBOUNDED)?;
+        if faces_along(nearest.triangle) {
+            return Some(nearest.triangle);
+        }
+        let own = self
+            .bvh
+            .closest_point_where(&self.model, query, stance.reach, faces_along);
+        Some(own.unwrap_or(nearest).triangle)
+    }
+
     /// The source triangle to read `query`'s attributes from, for a face whose
     /// centroid resolved to `anchor`.
     ///
-    /// The globally nearest triangle when it shares `anchor`'s attribute region
-    /// — which is the common case and, being a pure function of the position,
-    /// is what lets two faces of one region weld their shared corner. Otherwise
-    /// the nearest triangle the walk below reaches without leaving the region,
-    /// so a corner beside a seam reads its own side of it.
-    fn sample_triangle(&self, anchor: u32, query: Vec3) -> u32 {
+    /// The [nearest](Self::nearest) triangle when it shares `anchor`'s attribute
+    /// region — which is the common case and, being a function of the vertex
+    /// alone, is what lets two faces of one region weld their shared corner.
+    /// Otherwise the nearest triangle the walk below reaches without leaving the
+    /// region, so a corner beside a seam reads its own side of it.
+    fn sample_triangle(&self, anchor: u32, query: Vec3, stance: Stance) -> u32 {
         let region = self
             .region
             .get(anchor as usize)
             .copied()
             .unwrap_or(u32::MAX);
-        if let Some(hit) = self.bvh.closest_point(&self.model, query, UNBOUNDED)
-            && self.region.get(hit.triangle as usize).copied() == Some(region)
+        if let Some(nearest) = self.nearest(query, stance)
+            && self.region.get(nearest as usize).copied() == Some(region)
         {
-            return hit.triangle;
+            return nearest;
         }
         self.nearest_in_region(anchor, query)
     }
@@ -372,6 +407,74 @@ impl ProjectionSource {
     }
 }
 
+/// Which way the new surface looks at a point of it, and how far from the side it
+/// was made from it can be there. See the module docs.
+#[derive(Debug, Clone, Copy, Default)]
+struct Stance {
+    /// The outward normal, as long as the area it speaks for. Zero where the
+    /// surface looks every way at once, and nothing faces along that, so the
+    /// nearest triangle is taken as it comes.
+    facing: Vec3,
+    /// The longest edge there. New edges are chords of the surface they were made
+    /// from, and a chord strays from its arc by less than its own length.
+    reach: f32,
+}
+
+impl Stance {
+    /// Per vertex of `output`, the faces around it taken together.
+    fn of_vertices(output: &RemeshOutput) -> Vec<Self> {
+        let mut stances = vec![Self::default(); output.positions.len()];
+        for face in 0..output.face_count() {
+            let facing = area_vector(output, face);
+            let corners = output.face(face);
+            for (at, &corner) in corners.iter().enumerate() {
+                let next = corners[(at + 1) % corners.len()];
+                let [from, to] = [corner, next].map(|end| output.positions[end as usize]);
+                stances[corner as usize].facing += facing;
+                for end in [corner, next] {
+                    let reach = &mut stances[end as usize].reach;
+                    *reach = reach.max(from.distance(to));
+                }
+            }
+        }
+        stances
+    }
+
+    /// A face of `output`: its own facing, and the reach of the surface around
+    /// it, since a sliver strays as far as the faces beside it do.
+    fn of_face(output: &RemeshOutput, face: usize, vertices: &[Self]) -> Self {
+        let reach = output
+            .face(face)
+            .iter()
+            .map(|&corner| vertices[corner as usize].reach)
+            .fold(0.0, f32::max);
+        Self {
+            facing: area_vector(output, face),
+            reach,
+        }
+    }
+}
+
+/// A face's normal, twice as long as its area. Taken about its middle, so a bent
+/// quad has the one between its two halves'.
+fn area_vector(output: &RemeshOutput, face: usize) -> Vec3 {
+    let corners = output.face(face);
+    let middle = centroid(output, face);
+    let arm = |at: usize| output.positions[corners[at % corners.len()] as usize] - middle;
+    (0..corners.len())
+        .map(|at| arm(at).cross(arm(at + 1)))
+        .sum()
+}
+
+fn centroid(output: &RemeshOutput, face: usize) -> Vec3 {
+    let corners = output.face(face);
+    let sum: Vec3 = corners
+        .iter()
+        .map(|&corner| output.positions[corner as usize])
+        .sum();
+    sum / corners.len() as f32
+}
+
 /// One corner of a rebuilt face, with everything it needs to become a [`Vertex`].
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct CornerSample {
@@ -437,6 +540,7 @@ pub(crate) fn project_faces(
         buckets[slot % workers].push(job);
     }
 
+    let stances = &Stance::of_vertices(output);
     std::thread::scope(|scope| {
         for bucket in buckets {
             scope.spawn(move || {
@@ -451,6 +555,7 @@ pub(crate) fn project_faces(
                     for (offset, destination) in chunk.iter_mut().enumerate() {
                         *destination = project_face(
                             output,
+                            stances,
                             source,
                             first + offset,
                             uv_channel_count,
@@ -471,31 +576,25 @@ pub(crate) fn project_faces(
 /// Project one face, keeping its corners in the order the soup wound them.
 fn project_face(
     output: &RemeshOutput,
+    stances: &[Stance],
     source: &ProjectionSource,
     face: usize,
     uv_channel_count: usize,
     color_channel_count: usize,
 ) -> Option<FaceSample> {
-    let positions: Vec<Vec3> = output
+    let anchor = source.nearest(
+        centroid(output, face),
+        Stance::of_face(output, face, stances),
+    )?;
+    let material = source.material_of(anchor);
+    let custom = source.triangle_custom.row(anchor as usize).to_vec();
+
+    let sampled = output
         .face(face)
         .iter()
-        .map(|&corner| output.positions[corner as usize])
-        .collect();
-    let centroid = positions.iter().copied().sum::<Vec3>() / positions.len() as f32;
-
-    let anchor = source
-        .bvh
-        .closest_point(&source.model, centroid, UNBOUNDED)?;
-    let material = source.material_of(anchor.triangle);
-    let custom = source
-        .triangle_custom
-        .row(anchor.triangle as usize)
-        .to_vec();
-
-    let sampled = positions
-        .into_iter()
-        .map(|position| {
-            let triangle = source.sample_triangle(anchor.triangle, position);
+        .map(|&corner| {
+            let position = output.positions[corner as usize];
+            let triangle = source.sample_triangle(anchor, position, stances[corner as usize]);
             source.sample(triangle, position, uv_channel_count, color_channel_count)
         })
         .collect();
@@ -711,8 +810,8 @@ mod tests {
 
         // Both triangles of the +Z face, standing in for two output faces whose
         // centroids landed in different source triangles of the same region.
-        let from_first = source.sample_triangle(0, query);
-        let from_second = source.sample_triangle(1, query);
+        let from_first = source.sample_triangle(0, query, Stance::default());
+        let from_second = source.sample_triangle(1, query, Stance::default());
 
         assert_eq!(
             source.sample(from_first, query, 0, 0),
@@ -736,8 +835,8 @@ mod tests {
             })
             .expect("the cube has a +X face");
 
-        let from_z = source.sample_triangle(0, on_edge);
-        let from_x = source.sample_triangle(plus_x, on_edge);
+        let from_z = source.sample_triangle(0, on_edge, Stance::default());
+        let from_x = source.sample_triangle(plus_x, on_edge, Stance::default());
 
         assert_eq!(source.region[from_z as usize], source.region[0]);
         assert_eq!(

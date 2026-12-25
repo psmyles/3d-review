@@ -63,7 +63,10 @@ use anyhow::Context;
 use glam::Vec2;
 use review_import::StartupShow;
 use review_model::{ModelData, PosedScene, SceneBvh};
-use review_render::{CameraProjection, EguiRenderer, Gpu, GpuBringUp, Renderer, RendererConfig};
+use review_render::{
+    CameraProjection, EguiRenderer, Gpu, GpuBringUp, GpuError, PresentStatus, Renderer,
+    RendererConfig,
+};
 use review_ui::{MsaaSamples, Notifications, UiState, ViewportTool, init_style};
 use winit::application::ApplicationHandler;
 use winit::event::{StartCause, WindowEvent};
@@ -81,8 +84,8 @@ use texture_manager::TextureSubsystem;
 use undo::{FileMaterials, UndoStack};
 use window_state::PlacementTracker;
 use window_state::{
-    FirstShow, WindowBounds, default_windowed_placement, monitor_refresh_interval,
-    placement_fills_monitor, placement_is_visible, reveal_startup_window,
+    FirstShow, WindowBounds, monitor_refresh_interval, placement_fills_monitor,
+    placement_is_visible, reveal_startup_window, with_first_bounds,
 };
 
 fn main() -> anyhow::Result<()> {
@@ -238,6 +241,9 @@ fn main() -> anyhow::Result<()> {
     // here the event loop has returned, so there is no loop to re-enter.
     if let Some(error) = app.startup_error.take() {
         report_startup_failure(&error);
+    }
+    if let Some(reason) = app.device_lost.take() {
+        show_fatal(&keys::app_window::device_lost(APP_NAME), &reason);
     }
     outcome
 }
@@ -445,6 +451,9 @@ struct App {
     /// from inside a winit callback (D9 again: on macOS a modal run loop entered
     /// from a callback aborts the process).
     startup_error: Option<anyhow::Error>,
+    /// Why the graphics device went away, once it has. The viewer closes over it and
+    /// `main` says so after the loop, for the same reason as `startup_error`.
+    device_lost: Option<String>,
     /// The notification system. `app` owns it because it owns the egui frame and
     /// triggers the notices (texture decode start/finish); the UI crate only
     /// provides the themed type and draws it. Shown once per frame in `render`.
@@ -493,10 +502,6 @@ const FALLBACK_REFRESH_HZ: f64 = 60.0;
 /// From `product.json` via `build.rs`, not a literal, so the binary, the installer
 /// and the `.app` bundle cannot disagree about what this program is called.
 pub(crate) const APP_NAME: &str = env!("REVIEW_PRODUCT");
-
-/// Minimum window inner size (logical points), so the chrome never collapses.
-const MIN_WINDOW_WIDTH: f64 = 960.0;
-const MIN_WINDOW_HEIGHT: f64 = 640.0;
 
 impl Default for App {
     fn default() -> Self {
@@ -571,6 +576,7 @@ impl Default for App {
             menu_bar: None,
             menu_proxy: None,
             startup_error: None,
+            device_lost: None,
             notifications: Notifications::new(),
             tracy_enabled: false,
             gpu_faults: HashSet::new(),
@@ -699,14 +705,11 @@ impl App {
         // (pre-maximize) bounds, used as the un-maximize target. Pre-fix builds could
         // instead record the maximized geometry itself; applying that as the restore
         // target leaves un-maximize landing on a full-screen rect. When the saved
-        // bounds fill a monitor, substitute a sane centered window so un-maximize and
-        // the re-saved placement describe a real window (not the full screen).
-        let restore_bounds = saved.map(|placement| {
-            if placement.maximized && placement_fills_monitor(event_loop, &placement) {
-                default_windowed_placement(event_loop, &placement)
-            } else {
-                placement
-            }
+        // bounds fill a monitor, the window gets a first launch's instead, so
+        // un-maximize and the re-saved placement describe a real window (not the full
+        // screen).
+        let restore_bounds = saved.filter(|placement| {
+            !(placement.maximized && placement_fills_monitor(event_loop, placement))
         });
 
         // Visible and maximized from creation only where that shows the window once,
@@ -714,10 +717,7 @@ impl App {
         let mut attributes = WindowAttributes::default()
             .with_title(APP_NAME)
             .with_window_icon(load_window_icon())
-            .with_min_inner_size(winit::dpi::LogicalSize::new(
-                MIN_WINDOW_WIDTH,
-                MIN_WINDOW_HEIGHT,
-            ))
+            .with_min_inner_size(window_state::MIN_SIZE)
             .with_visible(FirstShow::CREATE_VISIBLE)
             .with_maximized(first.create_maximized());
         // A Linux desktop finds a window's icon, and groups its windows, by this name
@@ -750,6 +750,8 @@ impl App {
                 width: placement.width,
                 height: placement.height,
             });
+        } else if self.gate.is_none() {
+            attributes = with_first_bounds(attributes, event_loop);
         }
 
         let window = Arc::new(
@@ -789,8 +791,9 @@ impl App {
     /// before any scene exists — the ordinary swapchain pass with nothing drawn into
     /// it, not a special case (§3.2).
     ///
-    /// Both failures are fatal and reported as such: a blocked or broken graphics
-    /// driver leaves the viewer with nothing to draw through.
+    /// Every failure is fatal and reported as such: a blocked or broken graphics
+    /// driver leaves the viewer with nothing to draw through, and so does a device
+    /// lost at the very first present, whose window would never paint.
     fn create_startup_gpu(&mut self, window: &Window) -> anyhow::Result<(Gpu, EguiRenderer)> {
         let size = window.inner_size();
         let bring_up = self
@@ -800,17 +803,10 @@ impl App {
         let mut gpu = bring_up
             .attach(window, size.width, size.height)
             .context("failed to create the graphics device + swapchain")?;
-        // A device lost at the very first present leaves a window that will never
-        // paint; say so, since the frame loop's own fault toast only fires if a later
-        // present fails too.
-        if let Some(mut frame) = gpu.begin_frame() {
+        if let Some(mut frame) = gpu.begin_frame().context("the first frame failed")? {
             frame.begin_swapchain_pass();
-            if let review_render::PresentStatus::DeviceLost { reason } = frame.finish(false) {
-                log::error!("startup present failed: device lost ({reason:#x})");
-                self.notifications
-                    .error(keys::app_notifications::device_lost_startup(format!(
-                        "{reason:#x}"
-                    )));
+            if let PresentStatus::DeviceLost { reason } = frame.finish(false) {
+                return Err(GpuError::DeviceLost { reason }).context("the first frame failed");
             }
         }
         let egui_renderer = EguiRenderer::new().context("failed to create the egui renderer")?;
@@ -959,7 +955,9 @@ impl ApplicationHandler<UserEvent> for App {
                 self.handle_imported_textures_loaded(*message);
             }
             UserEvent::DialogDone(answer) => self.handle_dialog_done(answer),
-            UserEvent::OpenPath(path) => self.open_model_from_path(&path),
+            UserEvent::OpenPath(path) => {
+                self.loads.gather(path, loading::OpenIntent::NewSession);
+            }
             UserEvent::MenuCommand(command) => self.handle_menu_command(command),
             UserEvent::UpdateChecked(result) => self.handle_update_checked(result),
             UserEvent::CliInstalled(result) => self.handle_cli_installed(result),
@@ -1089,8 +1087,9 @@ impl ApplicationHandler<UserEvent> for App {
             event_loop.exit();
             return;
         }
-        // Every file of a drop has been delivered by now, one event each.
-        self.flush_dropped_files();
+        // Every file of a drop, or of an open from Finder, has been delivered by now,
+        // one event each.
+        self.open_gathered_files();
         self.sync_menu_bar();
         self.pace_next_frame(event_loop);
     }
@@ -1135,12 +1134,16 @@ impl ApplicationHandler<UserEvent> for App {
 fn report_startup_failure(error: &anyhow::Error) {
     let detail = format!("{error:#}");
     log::error!("startup failed: {detail}");
+    show_fatal(&keys::app_window::startup_failed(APP_NAME), &detail);
+}
+
+/// Say in a native box why there is no viewer any more: `words` for whoever was using
+/// it, then the `detail` a bug report quotes. Blocks until it is closed, so it is for
+/// `main` alone, after the event loop has returned.
+fn show_fatal(words: &str, detail: &str) {
     rfd::MessageDialog::new()
         .set_level(rfd::MessageLevel::Error)
-        .set_title(keys::app_window::startup_failed_title(APP_NAME))
-        .set_description(format!(
-            "{}\n\n{detail}",
-            keys::app_window::startup_failed(APP_NAME)
-        ))
+        .set_title(keys::app_window::fatal_title(APP_NAME))
+        .set_description(format!("{words}\n\n{detail}"))
         .show();
 }

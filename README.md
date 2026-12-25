@@ -225,7 +225,8 @@ between them matter.
 | `ui`                 | The egui interface, built on egui's own windows and stock widgets. Owns no graphics state and sends requests instead of changing the renderer itself. |
 | `optimize`           | The Opt operations, the operation list, presets, and the FBX and glb export. |
 | `audit`              | The checks behind the Aud workspace and `review3d-cli check`, and the engine profiles they run against. |
-| `cli`                | `review3d-cli`, the command line tool. |
+| `cli`                | `review3d-cli`, the command line tool: its commands and their options. |
+| `batch`              | What the command line tools share: finding the models, working on several at once, and the output, the report and the exit status. |
 | `snapshot`           | `review3d-render`, the engine `review3d-cli render` draws with: the real renderer with no window. |
 | `preview`            | What a file browser shows of a model - a thumbnail and an interactive preview - drawn by the real renderer on a windowless GPU. Safe and platform-neutral, shared by the shell extensions. |
 | `shell-windows`      | The File Explorer extension: a COM DLL providing `.fbx` thumbnails and the preview pane over `preview`. |

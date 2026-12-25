@@ -14,7 +14,9 @@
 //! trait spread across four crates.
 
 use review_localization::{Key, tr};
-use review_optimize::{ExportNote, Lost, OpKind, OptError, OptWarning, RebindReport, StackRepairs};
+use review_optimize::{
+    ExportNote, Lost, OpKind, OptError, OptWarning, RebindReport, StackRepairs, UnknownSetting,
+};
 
 use crate::keys::labels_opt as k;
 
@@ -344,8 +346,8 @@ pub fn rebind_notes(report: RebindReport) -> Vec<String> {
     notes
 }
 
-/// What loading a preset had to repair, one line per kind of repair, shown the
-/// way [`rebind_notes`] is. Empty for any preset the viewer saved itself.
+/// What loading a preset left out, one line per kind of thing, shown the way
+/// [`rebind_notes`] is. Empty for any preset this version saved itself.
 pub fn repair_notes(repairs: StackRepairs) -> Vec<String> {
     let mut notes = Vec::new();
     if repairs.lods_removed > 0 {
@@ -356,7 +358,33 @@ pub fn repair_notes(repairs: StackRepairs) -> Vec<String> {
             repairs.overrides_dropped as f64,
         ));
     }
+    if !repairs.unknown_settings.is_empty() {
+        let settings: Vec<String> = repairs
+            .unknown_settings
+            .iter()
+            .map(unknown_setting)
+            .collect();
+        notes.push(
+            k::PresetUnknownSettings {
+                count: settings.len() as f64,
+                settings: settings.join(", "),
+            }
+            .text(),
+        );
+    }
     notes
+}
+
+/// A setting as the preset spells it, and whose it is.
+fn unknown_setting(setting: &UnknownSetting) -> String {
+    match &setting.op {
+        Some(op) => k::PresetUnknownSetting {
+            setting: setting.name.clone(),
+            operation: tr(op_kind(op)).into_owned(),
+        }
+        .text(),
+        None => setting.name.clone(),
+    }
 }
 
 #[cfg(test)]
@@ -371,8 +399,20 @@ mod tests {
         let notes = repair_notes(StackRepairs {
             lods_removed: 1,
             overrides_dropped: 3,
+            unknown_settings: vec![
+                UnknownSetting {
+                    op: Some(OpKind::VertexCache),
+                    name: "ratoi".to_owned(),
+                },
+                UnknownSetting {
+                    op: None,
+                    name: "author".to_owned(),
+                },
+            ],
         });
-        assert_eq!(notes.len(), 2);
+        assert_eq!(notes.len(), 3);
+        let settings = format!("ratoi ({}), author", tr(op_kind(&OpKind::VertexCache)));
+        assert!(notes[2].contains(&settings), "each by name: {}", notes[2]);
         assert!(notes.iter().all(|note| !note.is_empty()));
         assert!(
             notes[1].contains('3'),

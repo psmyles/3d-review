@@ -804,12 +804,11 @@ fn generate_face_normals(
 /// the mesh. That is not a slightly-off normal, it is a black patch: a lit
 /// surface facing away from its own geometry.
 ///
-/// It happens where the source folds within one new face. The nearest source
-/// point to a vertex on the top sheet of a leaf is very often on the bottom
-/// sheet, a fraction of a millimetre below, and its normal points the other way.
-/// Measured before this: between 3 % and 6 % of a rebuilt object's vertices, and
-/// up to 179 degrees out, against 0.5 % to 1.2 % for a simplify of the same mesh
-/// (a simplify keeps original vertices, so it can hardly have the problem).
+/// It happens where the source folds within one new face. The projection reads a
+/// thin part from the side the new surface is on ([`project`]), but a vertex on
+/// the fold itself, a leaf's rim or the tip of a horn, looks both ways, and either
+/// side may be what is read there. Measured: under 3 % of the vertices of a
+/// rebuilt head, and up to 7 % of a plant of leaves, which is mostly rim.
 ///
 /// Only the indefensible ones are touched. A normal that merely differs from the
 /// face it is on is doing its job - that difference is the smooth shading - so
