@@ -18,6 +18,14 @@ batch-preset-unreadable = Couldn't read the preset { $file }: { $reason }
 
 batch-warning = Warning: { $text }
 batch-note = Note: { $text }
+# One warning for all the objects it is the same for. `$text` is the warning about the
+# first of them and `$names` lists the rest, or a few of them.
+batch-same-for-more = { $count ->
+        [one] { $text } The same goes for { $names }.
+       *[other] { $text } The same goes for { $count } more: { $names }.
+    }
+# `Arm, Leg, Hand and 2 others`
+batch-and-others = { $names } and { $count } others
 # A model whose work stopped on a mistake in the program. `$fault` is what the program
 # says about it, in English, for whoever fixes it.
 batch-fault = This model runs into a bug in 3D Review ({ $fault }). Please report it.

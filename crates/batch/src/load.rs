@@ -9,8 +9,10 @@
 use std::path::Path;
 
 use review_import::{Import, ImportProgress, ImportStage, ImportWarning};
-use review_labels::import::{explain_import_error, explain_import_warning};
+use review_labels::import::explain_import_error;
 use review_model::{ModelData, SourceExtras};
+
+use crate::notices::import_warnings;
 
 pub struct Loaded {
     pub model: ModelData,
@@ -32,18 +34,15 @@ pub fn load(path: &Path, progress: &dyn Fn(f32)) -> Result<Loaded, String> {
     let Import {
         model,
         extras,
-        warnings,
+        mut warnings,
     } = review_import::load_model_staged(path, &report)
         .map_err(|error| explain_import_error(&error))?
         .finish();
+    // Nothing here draws a texture, and an optimized glTF keeps them.
+    warnings.retain(|warning| !matches!(warning, ImportWarning::GltfTextures { .. }));
     Ok(Loaded {
         model,
         extras,
-        warnings: warnings
-            .iter()
-            // Nothing here draws a texture, and an optimized glTF keeps them.
-            .filter(|warning| !matches!(warning, ImportWarning::GltfTextures { .. }))
-            .map(explain_import_warning)
-            .collect(),
+        warnings: import_warnings(&warnings),
     })
 }

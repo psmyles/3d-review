@@ -15,6 +15,7 @@ use std::sync::{Mutex, PoisonError};
 
 use review_audit::report::figure;
 use review_batch::inputs::{self, Model, is_gltf};
+use review_batch::notices::{export_notes, opt_warnings};
 use review_batch::outputs::{Claims, IfExists};
 use review_batch::report::Status;
 use review_batch::run::{Job, Run, Stopped, Turn, model_size};
@@ -22,9 +23,7 @@ use review_batch::stack::{
     Lods, Target, for_model, level_count, load_preset, process, set_lods, set_reduce,
 };
 use review_batch::{Common, console, load};
-use review_labels::opt::{
-    explain_export_note, explain_opt_error, explain_opt_warning, rebind_notes,
-};
+use review_labels::opt::{explain_opt_error, rebind_notes};
 use review_localization::{Key, tr};
 use review_optimize::{
     Aim, ExportFileType, FbxFormat, GlbTangents, HierarchyMode, LodLevel, LodPackaging, OpKind,
@@ -429,8 +428,8 @@ fn optimize(
     let result = process(&loaded, &stack, &|fraction| {
         turn.progress(LOADED + (PROCESSED - LOADED) * fraction);
     })?;
-    for warning in &result.warnings {
-        turn.warn(explain_opt_warning(warning));
+    for warning in opt_warnings(&result.warnings) {
+        turn.warn(warning);
     }
     record_levels(turn, &result);
 
@@ -466,8 +465,8 @@ fn optimize(
     for file in &written {
         turn.say(k::optimize_wrote(file.clone()));
     }
-    for note in &exported.notes {
-        turn.note(explain_export_note(note));
+    for note in export_notes(&exported.notes) {
+        turn.note(note);
     }
     turn.set("outputs", json!(written));
     Ok(written)

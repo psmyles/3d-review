@@ -11,6 +11,8 @@
 //!   without in words;
 //! * [`stack`] - a preset, its per-object settings matched to each model, and
 //!   the targets a command line lays over it;
+//! * [`notices`] - what an import, a stack or an export has to say, once however
+//!   many objects it goes for;
 //! * [`outputs`] - which model writes which file, and `--if-exists`;
 //! * [`run`] - the run itself: several models at once, their lines in order, and
 //!   the exit status;
@@ -26,6 +28,7 @@ use std::path::PathBuf;
 pub mod console;
 pub mod inputs;
 pub mod load;
+pub mod notices;
 pub mod outputs;
 pub mod report;
 pub mod run;

@@ -1229,6 +1229,8 @@ GPU, for the reason in D31.
   the model opened without, in words.
 - `stack.rs` — a preset read from its file, its per-object settings matched to
   each model by name, and the targets `--lods` and `--reduce` lay over it.
+- `notices.rs` — an import's, a stack's or an export's warnings in words. The same
+  one about many objects is one line, with a count and a few of their names.
 - `outputs.rs` — which model writes which file. Settled before any model loads,
   so `--if-exists` costs nothing and no model can write over another, or over a
   model being read (`--replace-models` lets a model replace itself).

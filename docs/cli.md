@@ -556,7 +556,7 @@ adds fields; a change to what one means is a new version.
 | `problem` | Why the run stopped before working on any model (an unreadable preset or profile, no models found), or `null`. |
 | `models` | How many models the run set out to work on, counting arguments that turned out not to be there. Always `done + skipped + failed`. |
 | `done`, `skipped`, `failed` | How many models came to each. |
-| `results` | One entry per model, in the order they were worked on: `file` (the path as reached), `status` (`done`, `skipped` or `failed`), `problem` (why, when it was not `done`), `notices` (warnings and notes that did not stop it, as printed). |
+| `results` | One entry per model, in the order they were worked on: `file` (the path as reached), `status` (`done`, `skipped` or `failed`), `problem` (why, when it was not `done`), `notices` (warnings and notes that did not stop it, as printed: the same one about many objects is one notice, with how many and the names of a few). |
 
 ### optimize
 
