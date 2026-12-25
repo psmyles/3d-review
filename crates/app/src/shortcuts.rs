@@ -8,7 +8,7 @@
 
 use review_model::Bounds;
 use review_render::{ShadingMode, selection_bounds};
-use review_ui::{KeyboardUse, Selection, TexViewRequest, ViewControl, WorkspaceMode};
+use review_ui::{KeyboardUse, Selection, TexViewRequest, ViewControl, WorkspaceMode, shortcut};
 use winit::event::{ElementState, KeyEvent};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 
@@ -26,7 +26,7 @@ use crate::flycam::FlyDirection;
 /// (`Option` on a Mac), which is the DCC convention rather than an OS one.
 ///
 /// The user-facing name for this key in the chrome is `review_ui`'s
-/// `primary_key!`.
+/// `primary_modifier`.
 pub(crate) fn primary_held(modifiers: ModifiersState) -> bool {
     if cfg!(target_os = "macos") {
         modifiers.super_key()
@@ -51,8 +51,14 @@ fn repeats(key: &str, primary: bool) -> bool {
     if primary {
         matches!(key, "z" | "y")
     } else {
-        matches!(key, "," | ".")
+        matches!(key, shortcut::PREVIOUS_FRAME | shortcut::NEXT_FRAME)
     }
+}
+
+/// Whether `key` puts a flat view back to showing all of its picture, as both of
+/// the camera's own keys do in the UV and Tex workspaces.
+fn refits(key: &str) -> bool {
+    matches!(key, shortcut::FRAME | shortcut::RESET_VIEW)
 }
 
 /// The workspace `key` switches to while the primary modifier is held.
@@ -199,7 +205,7 @@ impl App {
         // In the UV workspace the 3D display shortcuts (shading / grid) don't
         // apply; only F / R, which reframe the 2D UV view.
         if self.ui.mode == WorkspaceMode::Uv {
-            if event.state == ElementState::Pressed && matches!(key.as_str(), "f" | "r") {
+            if event.state == ElementState::Pressed && refits(&key) {
                 if let Some(renderer) = self.renderer.as_mut() {
                     renderer.reset_uv_camera();
                 }
@@ -212,7 +218,7 @@ impl App {
         // the image. The request makes the texture view ease to the fitted view on
         // its next paint (the animated counterpart of the zoom-readout toggle).
         if self.ui.mode == WorkspaceMode::Texture {
-            if event.state == ElementState::Pressed && matches!(key.as_str(), "f" | "r") {
+            if event.state == ElementState::Pressed && refits(&key) {
                 self.ui.texture_view.request = Some(TexViewRequest::Fit);
                 self.redraw.requested = true;
             }
@@ -227,29 +233,31 @@ impl App {
         // view on screen overrides the tile — the tile is greyed out then, and
         // flipping the setting would change nothing the user could see.
         let control = match key.as_str() {
-            "`" => Some(ViewControl::WireframeOverlay),
-            "1" => Some(ViewControl::WireframeShading),
-            "2" => Some(ViewControl::UnlitShading),
-            "3" => Some(ViewControl::ShadedShading),
-            "g" => Some(ViewControl::Grid),
+            shortcut::WIREFRAME_OVERLAY => Some(ViewControl::WireframeOverlay),
+            shortcut::WIREFRAME_ONLY => Some(ViewControl::WireframeShading),
+            shortcut::UNLIT => Some(ViewControl::UnlitShading),
+            shortcut::SHADED => Some(ViewControl::ShadedShading),
+            shortcut::GRID => Some(ViewControl::Grid),
             _ => None,
         };
         if control.is_some_and(|control| self.ui.overridden(control).is_some()) {
             return;
         }
         match key.as_str() {
-            "`" => self.ui.debug.wireframe_overlay = !self.ui.debug.wireframe_overlay,
-            "1" => self.ui.shading_mode = ShadingMode::Wireframe,
-            "2" => self.ui.shading_mode = ShadingMode::Unlit,
-            "3" => self.ui.shading_mode = ShadingMode::Shaded,
-            "i" => self.ui.show_stats = !self.ui.show_stats,
-            "g" => self.ui.show_grid = !self.ui.show_grid,
+            shortcut::WIREFRAME_OVERLAY => {
+                self.ui.debug.wireframe_overlay = !self.ui.debug.wireframe_overlay;
+            }
+            shortcut::WIREFRAME_ONLY => self.ui.shading_mode = ShadingMode::Wireframe,
+            shortcut::UNLIT => self.ui.shading_mode = ShadingMode::Unlit,
+            shortcut::SHADED => self.ui.shading_mode = ShadingMode::Shaded,
+            shortcut::MODEL_STATS => self.ui.show_stats = !self.ui.show_stats,
+            shortcut::GRID => self.ui.show_grid = !self.ui.show_grid,
             // Opt's A/B swap. Flipping which mesh is solid in place is the most
             // reliable way to spot where a simplification moved the silhouette.
             // Only the overlay has a solid mesh to flip: the split draws both,
             // and its stats cards name which side is which, so swapping the
             // halves there would leave them describing the wrong view.
-            "x" => {
+            shortcut::SWAP_SIDES => {
                 if self.ui.mode != WorkspaceMode::Opt
                     || !self.ui.opt.has_result()
                     || self.ui.opt.layout != review_ui::OptLayout::Overlay
@@ -261,7 +269,7 @@ impl App {
             // Switches the left button between turning the camera and picking.
             // `Q` is also the flycam's "down", but only while the right button
             // is held, which is what `fly_key_applies` above separates.
-            "q" => {
+            shortcut::SELECT_TOOL => {
                 if !self.ui.mode.is_scene() {
                     return;
                 }
@@ -272,7 +280,7 @@ impl App {
                     self.set_hover(None);
                 }
             }
-            "f" => {
+            shortcut::FRAME => {
                 // In Aud with a finding focused, F frames its offenders.
                 let framed = self.ui.mode == WorkspaceMode::Aud
                     && !self.audit.highlight.is_empty()
@@ -282,13 +290,14 @@ impl App {
                 }
             }
             // Single-frame stepping through the selected clip (pauses playback).
-            "," | "." => {
+            shortcut::PREVIOUS_FRAME | shortcut::NEXT_FRAME => {
                 if !self.ui.mode.shows_pose() || self.ui.animation.selected_clip.is_none() {
                     return;
                 }
-                self.step_frame(if key == "," { -1 } else { 1 });
+                let back = key == shortcut::PREVIOUS_FRAME;
+                self.step_frame(if back { -1 } else { 1 });
             }
-            "r" => {
+            shortcut::RESET_VIEW => {
                 if let Some(renderer) = self.renderer.as_mut() {
                     renderer.animate_camera_to_home();
                 }
