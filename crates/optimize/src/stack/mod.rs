@@ -47,15 +47,28 @@ pub struct RebindReport {
     pub dropped: usize,
 }
 
-/// What [`OptStack::enforce_rules`] had to remove from a stack that broke the
-/// rules the chrome keeps. All zero for any stack the chrome built.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// What loading a preset left out: what [`OptStack::enforce_rules`] had to
+/// remove from a stack that broke the rules the chrome keeps, and the settings
+/// the file has that this version does not. Empty for any stack the chrome built.
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct StackRepairs {
     /// Generate LODs operations beyond the one a stack may carry.
     pub lods_removed: usize,
     /// Per-object settings that held another kind of operation than the one
     /// they named, or repeated an object or an operation already overridden.
     pub overrides_dropped: usize,
+    /// Settings nothing read, each once.
+    pub unknown_settings: Vec<UnknownSetting>,
+}
+
+/// A setting a preset gives that this version does not know: misspelt, or from a
+/// newer version.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UnknownSetting {
+    /// The operation it was given for, or `None` for one of the preset's own.
+    pub op: Option<OpKind>,
+    /// As the file writes it, with the group it is in: `limits.max_volume`.
+    pub name: String,
 }
 
 impl StackRepairs {

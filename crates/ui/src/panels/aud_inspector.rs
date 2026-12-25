@@ -290,6 +290,9 @@ fn rule_body(
         audit_labels::rule_why(rule, state.aud.profile.base),
     );
     section(ui, k::FIX, audit_labels::rule_fix(rule));
+    if result.failed() {
+        super::opt_fix::button(ui, state, rule);
+    }
 
     if let Some(view) = rule.see_also() {
         ui.add_space(size::PANEL_ROW_GAP);

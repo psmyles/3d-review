@@ -78,7 +78,7 @@ pub(crate) enum UserEvent {
     CliInstalled(Result<PathBuf, CliInstallError>),
     /// The OS asked for a file to be opened (`docs/ARCHITECTURE.md`, Platform
     /// decisions D14): a Finder double-click, an `open(1)`, or a drop on the Dock
-    /// icon. macOS only — Windows delivers the same intent as `argv[1]`, which
+    /// icon. One event per file, however many are opened at once. macOS only — Windows delivers the same intent as `argv[1]`, which
     /// `main` reads directly.
     OpenPath(PathBuf),
     /// A macOS menu item the viewer performs itself was chosen (D15). Routed

@@ -16,7 +16,7 @@ use review_audit::{
 };
 use review_model::ModelData;
 use review_render::OrbitCamera;
-use review_ui::UiState;
+use review_ui::{UiOutput, UiState};
 
 pub struct Harness {
     pub ctx: egui::Context,
@@ -34,6 +34,8 @@ pub struct Harness {
     pub fills: Vec<(egui::Color32, egui::Rect)>,
     /// Everything the last pass painted, in paint order.
     pub shapes: Vec<ClippedShape>,
+    /// What every pass so far asked the application for.
+    pub outputs: Vec<UiOutput>,
 }
 
 /// A report in which the first object fails each of `rules`.
@@ -71,6 +73,7 @@ impl Harness {
             texts: Vec::new(),
             fills: Vec::new(),
             shapes: Vec::new(),
+            outputs: Vec::new(),
         }
     }
 
@@ -90,8 +93,16 @@ impl Harness {
         };
         let state = &mut self.state;
         let model = &self.model;
+        let outputs = &mut self.outputs;
         let mut output = self.ctx.run_ui(input, |ui| {
-            review_ui::draw_overlay(ui, state, OrbitCamera::default(), model, None, None);
+            outputs.push(review_ui::draw_overlay(
+                ui,
+                state,
+                OrbitCamera::default(),
+                model,
+                None,
+                None,
+            ));
         });
         // No renderer here, so the texture deltas are deliberately dropped.
         output.textures_delta.clear();

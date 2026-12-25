@@ -9,7 +9,7 @@
 //! `docs/FORMAT.md`), with the built-in set it started from:
 //!
 //! ```json
-//! {"version": 2, "generator": "3D Review audit v0.11.0", "name": "Studio props",
+//! {"version": 2, "generator": "3D Review audit v0.12.0", "name": "Studio props",
 //!  "set": "unity",
 //!  "defaults": {"skin.influences": {"severity": "error", "params": {"max": 4}}, ...}}
 //! ```

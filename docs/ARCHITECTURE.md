@@ -83,7 +83,7 @@ One `impl App` block per concern, one file each:
 | `texture_manager.rs` | Scene texture pool, off-thread decode, disk auto-reload |
 | `imported_textures.rs` | The model's own textures, once its source capture lands: planned and decoded on a worker (`render`'s `imported_textures`), pooled and bound in one message, one card listing the ones not found. They are the file's, not an edit, so they are written into every undo step (`undo/carry.rs`) rather than recorded as one |
 | `animation.rs` | The animation clock and pose evaluation, and the selected clip's motion paths while the transport's animation-curve toggle is on (sampled after the egui pass, so a click draws in its own frame; freed when the toggle goes off) |
-| `window_state.rs` | Window position/size restore (saved on exit, never in a gate run), the startup window's first show, monitor validation, refresh-rate query |
+| `window_state.rs` | Window position/size restore (saved on exit, never in a gate run), the bounds of a first launch (1440x900 points, or what the monitor has room for), the startup window's first show, monitor validation, refresh-rate query |
 | `settings.rs` | The per-user `settings.cfg`: the locale, **Remember settings** and the option values it keeps, the recent-files list. A read error other than "not found" skips the next save rather than overwriting lines the viewer does not own |
 | `recent.rs` | File > Open Recent |
 | `update.rs` | Help > Check for Updates, over the OS `curl` on a worker (not on Windows, which updates itself: `review-update`) |
@@ -766,7 +766,10 @@ stack pane and the Outliner: `select_audit_focus` clears the selection and
 (invariant 12) is `review-labels`' `audit` module, shared with `review3d-cli`, and
 the chrome reaches it as `audit_labels`; `panels/outliner/issues.rs` is the Issues
 tab and `panels/aud_inspector.rs` the finding, object, summary and profile
-views. The Aud view group follows the 3D tools in the left cluster, and the Aud
+views. `panels/opt_fix.rs` says which Opt operation puts a finding right and draws
+the button that goes there with it added; the rule's `how` text in
+`rules-catalog.toml` names the same operation, for the tools that print it without
+a button, and `tests/opt_fix.rs` holds the two together. The Aud view group follows the 3D tools in the left cluster, and the Aud
 segment widens only while it has a count to show, into room the toolbar always
 keeps for it. Opt shows the same group less its Issues tile over the one
 `AudUiState::view`, and `app` hands the renderer the density and overdraw views in
@@ -1135,7 +1138,8 @@ caller (its FD7), which is why the release profile unwinds (D24).
 
 ### `shell-macos` — `review-shell-macos`
 
-The macOS shell pieces: the Launch Services open hook, the menu bar, and linking
+The macOS shell pieces: the Launch Services open hook, the menu bar (the toolbar's
+menu again, greyed the same way: `MenuState` is what `app` hands it), and linking
 the bundled `review3d-cli` onto the PATH (`cli_install.rs` - the .dmg has no
 installer to do what Setup's PATH task does on Windows, so the application menu's
 Install Command Line Tool symlinks `/usr/local/bin/review3d-cli` into the bundle,
@@ -1269,6 +1273,16 @@ It is checked without Finder: `scripts/quicklook-check.sh` drives the dylib exac
 as the extensions do — a thumbnail, then a preview loaded, orbited, zoomed and
 reframed — and writes every step as a PNG. `scripts/dev-app.sh` bundles, signs
 (ad hoc) and registers the extensions so `qlmanage -t` / `qlmanage -p` reach them.
+
+### `log` — `review-log`
+
+The viewer's log: one `log::Log` that `app` installs on the first line of `main`,
+and that hands every record to the Log window's buffer, today's file, stderr in a
+debug build and Tracy while it is connected. Our crates are heard from Debug up,
+everyone else's from Warning up. `install_aborting` is what a release viewer
+installs: a panic goes in the log and ends the process, except one inside a texture
+decode or a model reader, which is an error there (D24). The file browser extensions
+install it too, and write to the same file. `#![forbid(unsafe_code)]`.
 
 ### `prof` — `review-prof`
 
@@ -1428,7 +1442,8 @@ line and a terminal's, not the viewer's chrome.
 | `third_party/ufbx` | `ufbx.c` / `ufbx.h` — FBX reading |
 | `third_party/meshoptimizer` | The Opt operations |
 | `third_party/ufbx-write` | `ufbx_write.c` / `.h` — the Opt FBX export. **Patched** (`review.patch`, listed in `NOTICE.txt`): property flags + explicit values, the `Null` attribute, topology layers, LOD groups + layered textures, curve nodes with only the curves asked for |
-| `vendor/sokol-rust` | The graphics API bindings |
+| `third_party/xatlas` | Unwrap's chart packer (D30). **Patched** (`review.patch`, listed in `NOTICE.txt`) |
+| `vendor/sokol-rust` | The graphics API bindings, with a Vulkan backend added (D28) |
 
 The first three are compiled only if present, and the workspace still builds
 without them; the dependent features report themselves unavailable.
@@ -1703,8 +1718,8 @@ instead: a single newline is the source's wrapping and becomes a space, a blank
 line is a deliberate paragraph break and survives. Text reaches a widget as one
 run and the widget breaks it where it actually runs out of room.
 
-**Errors are the one deliberate exception.** `ImportError`, `OptError`,
-`GpuError` and `PsdError` keep their English `Display`: they are diagnostics, they
+**Errors are the one deliberate exception.** `ImportError`, `OptError`
+and `GpuError` keep their English `Display`: they are diagnostics, they
 are what a bug report quotes, and their crates must not learn about catalogs to
 say them. `app` localizes the *lead* line and passes the diagnostic through as
 `{ $detail }`; the optimizer and audit errors a user can act on get their own
@@ -1878,5 +1893,5 @@ The structural rules the decisions add up to:
 | --- | --- |
 | **`rhi` owns the backend** | Nothing outside `render/src/rhi/` names an `sg::` type, a backend pixel format or a window handle. Every resource goes through a wrapper, every format is `Format`, every failure is a `GpuError`, and invalid input (a zero dimension, a refused drawable) is an error there rather than a sokol validation abort. |
 | **One swapchain pass** | Exactly one swapchain pass per frame — Metal presents inside `sg_end_pass`, so a second one would double-present. Everything a `Renderer::render_*` draws onscreen is therefore recorded as a deferred `SwapchainJob` and replayed when that pass opens; offscreen passes are issued directly. |
-| **Platform leaves** | The complete inventory of per-OS code: `rhi/backend/{d3d11,metal,vulkan}.rs` (device, swapchain, GPU timer, bake readback), `crates/shell-macos` (open-file events, menu bar, CLI-on-PATH link), `crates/shell-windows` (Explorer's thumbnail provider and preview handler), `crates/shell-quicklook` (the Quick Look extensions' dylib and their Swift sources), the startup window's show state (`import/src/startup.rs` reads the Windows launch hint and shows the window in one step; `app/window_state.rs`'s `FirstShow` / `reveal_startup_window` create it hidden on Windows and hand it over), and the packaging scripts. Elsewhere an OS is named only for a convention, never a capability: the primary modifier (`app/shortcuts.rs`, `ui/lib.rs`), where per-user files live and how paths compare (`app/logging.rs`, `window_state.rs`, `paths.rs`), and the file dialog's owner window on Windows (`app/dialog.rs`). |
+| **Platform leaves** | The complete inventory of per-OS code: `rhi/backend/{d3d11,metal,vulkan}.rs` (device, swapchain, GPU timer, bake readback), `crates/shell-macos` (open-file events, menu bar, CLI-on-PATH link), `crates/shell-windows` (Explorer's thumbnail provider and preview handler), `crates/shell-quicklook` (the Quick Look extensions' dylib and their Swift sources), the startup window's show state (`import/src/startup.rs` reads the Windows launch hint and shows the window in one step; `app/window_state.rs`'s `FirstShow` / `reveal_startup_window` create it hidden on Windows and hand it over), and the packaging scripts. Elsewhere an OS is named only for a convention, never a capability: the primary modifier (`app/shortcuts.rs`, `ui/lib.rs`), where per-user files live and how paths compare (`app/logging.rs`, `window_state.rs`, `paths.rs`), who centres the first window (AppKit does it on macOS; `window_state.rs`), and the file dialog's owner window on Windows (`app/dialog.rs`). |
 | **Toolchain** | `rust-toolchain.toml` tracks stable rather than pinning a version, and shader edits are the only thing that needs a platform shader compiler (D5): a checkout that does not touch `review.glsl` builds from the committed bytecode. |
