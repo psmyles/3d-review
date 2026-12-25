@@ -442,10 +442,7 @@ impl App {
             ..Scene::default()
         };
         if reload {
-            // The stack is the one it was, so the row picked in it still is too.
-            let stack_row = self.ui.opt.selected;
             self.restore_newest_state();
-            self.ui.opt.selected = stack_row;
         }
         // Any Opt result describes the previous model, so drop it before the new
         // one is drawn.
