@@ -326,19 +326,24 @@ typedef struct rvo_export_selection_set {
     size_t node_count;
 } rvo_export_selection_set;
 
-/* One vertex-color set beyond the first. */
-typedef struct rvo_export_color_set {
+/* One UV or color set of a mesh: its values, and which one each corner of the
+ * polygon-vertex stream takes. Two vertices never share a value, so that a set
+ * is cut exactly where a vertex has several. */
+typedef struct rvo_export_corner_set {
+    /* NUL-terminated; NULL or empty for the writer's default. */
     const char *name;
-    /* 4 * vertex_count. */
+    /* 2 * value_count for a UV set, 4 * value_count for a color set. */
     const double *values;
-} rvo_export_color_set;
+    size_t value_count;
+    /* `index_count` of the mesh, each below `value_count`. */
+    const int32_t *indices;
+} rvo_export_corner_set;
 
 /*
  * One mesh, attached to `node`.
  *
- * Vertex attributes are all *per vertex* (not per polygon-vertex): the
- * optimizer's output already splits a vertex wherever any attribute differs, so
- * a vertex-mapped attribute is exactly as expressive and half the data.
+ * A vertex is a point of the surface, one however many normals, UVs and colors
+ * meet there; those belong to the corners of the faces.
  *
  * Geometry is polygons: `indices` is the polygon-vertex stream and
  * `face_offsets` (`face_count + 1` entries, first 0, last `index_count`) cuts it
@@ -362,19 +367,20 @@ typedef struct rvo_export_mesh {
     const int32_t *face_offsets;
     size_t face_count;
 
-    /* 3 * vertex_count, or NULL. */
+    /* 1 when `normals` and `tangents` have an entry per corner of `indices`
+     * (`index_count`), 0 when they have one per vertex (`vertex_count`), which is
+     * enough where no vertex has several. */
+    int32_t basis_per_corner;
+    /* 3 per entry, or NULL. */
     const double *normals;
-    /* 4 * vertex_count, or NULL. */
-    const double *colors;
-    /* 4 * vertex_count (xyz + handedness), or NULL when the source authored no
+    /* 4 per entry (xyz + handedness), or NULL when the source authored no
      * tangent layer — synthesized tangents are never written. */
     const double *tangents;
 
-    /* `uv_set_count` pointers, each 2 * vertex_count; NULL when there are none.
-     * `uv_set_names[i]` is NUL-terminated and never NULL when present. */
-    const double *const *uv_sets;
-    const char *const *uv_set_names;
+    const rvo_export_corner_set *uv_sets;
     size_t uv_set_count;
+    const rvo_export_corner_set *color_sets;
+    size_t color_set_count;
 
     /* Global material indices this mesh uses, in the order its faces reference
      * them; NULL when the mesh has no material. */
@@ -383,12 +389,6 @@ typedef struct rvo_export_mesh {
     /* One entry per face, indexing `material_slots` (not the global table).
      * NULL when `material_slot_count <= 1`. */
     const int32_t *face_materials;
-
-    /* The name of vertex-color set 0, or NULL for the default. */
-    const char *color_set_name;
-    /* Further vertex-color sets; NULL when there are none. */
-    const rvo_export_color_set *color_sets;
-    size_t color_set_count;
 
     /* Per-face layers, `face_count` each, or NULL when the source had none. */
     const uint8_t *face_smoothing;

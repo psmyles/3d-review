@@ -43,7 +43,8 @@ written: export it as FBX, or write each level to its own file.
 For an FBX, from an FBX model, everything the operations did not change:
 
 - **Shape** - four-sided and many-sided faces survive wherever no operation
-  rebuilt the surface. A simplified level is written as triangles.
+  rebuilt the surface. A simplified level is written as triangles. The surface
+  stays in one piece across hard edges and UV seams, ready to be worked on.
 - **Materials** - just as they were, with their texture paths, embedded images
   and layered textures.
 - **Structure** - pivots, rotation orders, custom properties, lights, cameras,
@@ -55,6 +56,8 @@ For an FBX, from an FBX model, everything the operations did not change:
 
 For an FBX, from a glTF model:
 
+- **Shape** - triangles, as glTF has them. A glTF cuts the surface at every hard
+  edge and UV seam; the FBX joins it again, and the edges stay hard.
 - **Structure** - every node with its name and its own transform: groups,
   sockets and bones as well as meshes. A light or a camera becomes an empty in
   the same place.

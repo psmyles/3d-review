@@ -975,8 +975,10 @@ lights / cameras / nulls / LOD groups, materials as authored (Lambert / Phong /
 custom shading model, every prop, textures with their paths as authored, embedded
 content, layered textures — a source without a capture gets Phong with
 `ShininessExponent = (10·smoothness)²` and `ReflectionFactor = metallic`), quads
-and n-gons wherever no operation rebuilt the buffer, every color set and topology
-layer, authored tangents (synthesized ones are not written), skins with their
+and n-gons wherever no operation rebuilt the buffer, one control point per point of
+the surface with the normals and UVs on the corners (`points.rs`,
+[GOTCHAS](GOTCHAS.md#an-fbx-has-one-control-point-per-point-of-the-surface)), every
+color set and topology layer, authored tangents (synthesized ones are not written), skins with their
 authored cluster matrices, extra layers, DQ weights and bind poses, blend shapes,
 the authored animation curves of every animated property, display layers,
 selection sets, and the scene settings and metadata. The FBX version is always
