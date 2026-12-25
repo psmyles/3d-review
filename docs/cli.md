@@ -5,7 +5,8 @@ optimizing models into LODs, checking them against an engine's rules, reading
 their stats and drawing pictures of them. It is a console program shipped beside
 the viewer, built for scripts, build pipelines and Launcher tools. Everything it
 does is a library call the viewer also makes, so a run measures and writes exactly
-what the viewer would.
+what the viewer would. **Copy review3d-cli command**, in the viewer's Opt list and
+audit profile, gives the command for the model and the settings on screen.
 
 Up to 0.8.0 it was called `review-cli`, and 0.9.0's pre-release builds called it
 `3d-review-cli` - a name PowerShell cannot run as typed, since it reads `3d` as a

@@ -21,6 +21,7 @@ use review_render::{ActiveMaterial, VertexColorMode};
 use crate::docs::Page;
 use crate::keys;
 use crate::opt_state::{OptIntent, OptLayout, StackItem};
+use crate::panels::copy_command::{self, CopyCommand};
 use crate::state::UiState;
 use crate::theme;
 use crate::theme::{color, size};
@@ -52,6 +53,16 @@ pub(crate) fn body(ui: &mut egui::Ui, state: &mut UiState) -> Option<OptIntent> 
             intent = Some(OptIntent::LoadPreset);
         }
     });
+    let copy = if state.bounds.is_none() || state.opt.stack.ops.is_empty() {
+        CopyCommand::NotYet(keys::ui_opt::COMMAND_NOT_YET)
+    } else if state.opt.preset_file().is_some() {
+        CopyCommand::Now(keys::ui_opt::COMMAND_READY)
+    } else {
+        CopyCommand::AfterSaving(keys::ui_opt::COMMAND_UNSAVED)
+    };
+    if copy_command::button(ui, copy) {
+        intent = Some(OptIntent::CopyCommand);
+    }
 
     ui.add_space(size::PANEL_ROW_GAP);
     ui.separator();

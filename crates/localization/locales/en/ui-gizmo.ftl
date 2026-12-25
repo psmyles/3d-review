@@ -2,8 +2,7 @@
 ### camera to look down it.
 
 ui-gizmo-reset-view = Reset view
-    .description = Puts the camera back where it was when the model first opened. The R
-        key does the same thing.
+    .description = Puts the camera back where it was when the model first opened.
 ui-gizmo-view-axis = View { $axis }
     .description = Turns the camera to look straight down this axis.
 

@@ -9,6 +9,7 @@ use crate::assets::{self, ICON_RESET};
 use review_localization::Key;
 
 use crate::docs::Page;
+use crate::keyboard::shortcut;
 use crate::keys;
 use crate::state::{AxisGizmoAction, ViewAxis};
 use crate::theme::{color, font, size};
@@ -173,6 +174,7 @@ pub(crate) fn draw_axis_gizmo(
             ),
             Tip::new(keys::ui_gizmo::RESET_VIEW)
                 .describe(keys::ui_gizmo::RESET_VIEW_DESCRIPTION)
+                .shortcut(shortcut::RESET_VIEW)
                 .page(Page::Viewport),
         );
         if response.hovered() {

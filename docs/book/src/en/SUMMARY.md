@@ -69,6 +69,7 @@
 # Reference
 
 - [Keyboard and mouse](keyboard.md)
+- [The command line tool](command-line.md)
 - [Thumbnails and previews in File Explorer and Finder](explorer.md)
 - [Windows and macOS](platforms.md)
 - [About](about.md)

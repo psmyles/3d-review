@@ -101,7 +101,9 @@ only mentions things your model really had.
 
 A list of operations, with its per-object overrides and export settings, can
 be saved as a small preset file and loaded again later. That is what lets a
-team share one setup and reuse it across many models of the same kind.
+team share one setup and reuse it across many models of the same kind. To run a
+preset on a whole folder without opening each model, see
+[The command line tool](../command-line.md).
 
 A preset can name a setting your version doesn't have, because a newer version
 saved it or someone misspelt it in a text editor. The rest of the preset loads as

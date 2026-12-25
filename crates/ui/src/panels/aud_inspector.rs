@@ -19,6 +19,7 @@ use crate::audit_labels;
 use crate::docs::Page;
 use crate::keys;
 use crate::keys::ui_audit as k;
+use crate::panels::copy_command::{self, CopyCommand};
 use crate::state::UiState;
 use crate::theme::{color, size};
 use crate::widgets::{
@@ -405,6 +406,16 @@ fn profile_editor(ui: &mut egui::Ui, state: &mut UiState) -> Option<AuditIntent>
             intent = Some(AuditIntent::LoadProfile);
         }
     });
+    let copy = if state.bounds.is_none() {
+        CopyCommand::NotYet(k::COMMAND_NOT_YET)
+    } else if original.is_builtin() || state.aud.profile_file().is_some() {
+        CopyCommand::Now(k::COMMAND_READY)
+    } else {
+        CopyCommand::AfterSaving(k::COMMAND_UNSAVED)
+    };
+    if copy_command::button(ui, copy) {
+        intent = Some(AuditIntent::CopyCommand);
+    }
     ui.add_space(size::PANEL_ROW_GAP);
 
     let mut engine = original.base;

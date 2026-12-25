@@ -186,6 +186,8 @@ app-notifications-export-replaced = These files were replaced by this export:
 ## The rest of the notices
 
 app-notifications-dialog-failed = Couldn't open the file dialog
+# After Copy review3d-cli command in Opt or Aud.
+app-notifications-command-copied = Command copied. Paste it into a terminal to run it.
 # Asked for a second file dialog while one is still open, which may be behind
 # another window.
 app-notifications-dialog-already-open = A file dialog is already open. Finish or cancel it first.
