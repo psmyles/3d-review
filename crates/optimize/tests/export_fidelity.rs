@@ -10,8 +10,6 @@
 //! vendored ufbx reader — and, where a re-import would normalize the question
 //! away, reads the written ASCII itself.
 
-#![cfg(all(has_meshopt, has_ufbxw))]
-
 use std::path::{Path, PathBuf};
 
 use glam::{Mat4, Vec2, Vec3, Vec4};

@@ -5,8 +5,6 @@
 //! through every operation that keeps triangles whole, and the topology layers
 //! and extra color sets beside them.
 
-#![cfg(all(has_meshopt, has_ufbxw))]
-
 use review_model::extras::{AttributeKind, ElementRef};
 use review_model::{ModelData, NodeKind};
 use review_optimize::{

@@ -500,9 +500,6 @@ typedef struct rvo_export_scene {
 int review_export_fbx(const rvo_export_scene *scene, const char *path, int ascii, char *error,
                       size_t error_length);
 
-/* Non-zero when this build has the vendored ufbx_write compiled in. */
-int review_export_available(void);
-
 #ifdef __cplusplus
 }
 #endif

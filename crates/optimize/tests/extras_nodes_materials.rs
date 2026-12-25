@@ -6,8 +6,6 @@
 //! back out of a written file, read through the vendored ufbx reader and its own
 //! capture.
 
-#![cfg(all(has_meshopt, has_ufbxw))]
-
 use review_model::extras::Synthetic;
 use review_optimize::{ExportOptions, FbxFormat, export_fbx};
 

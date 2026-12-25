@@ -777,11 +777,6 @@ static int rvo_validate(const rvo_export_scene *scene, char *error, size_t error
     return 0;
 }
 
-int review_export_available(void)
-{
-    return 1;
-}
-
 /* --------------------------------------------------------------------------
  * Element creation
  * -------------------------------------------------------------------------- */

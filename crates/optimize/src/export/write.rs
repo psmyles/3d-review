@@ -19,7 +19,6 @@ use super::*;
 // ---------------------------------------------------------------------------
 
 /// Hand one assembled scene to the bridge.
-#[cfg(has_ufbxw)]
 #[allow(
     unsafe_code,
     reason = "invariant 9: the single call into the export bridge"
@@ -670,15 +669,6 @@ pub(crate) fn write_scene(
     Ok(())
 }
 
-#[cfg(not(has_ufbxw))]
-pub(crate) fn write_scene(
-    _scene: &SceneData,
-    _path: &Path,
-    _format: FbxFormat,
-) -> Result<(), OptError> {
-    Err(OptError::Unavailable)
-}
-
 /// Check every stream the bridge reads by a count it is *given* rather than
 /// the stream's own length, before any of them crosses into C.
 ///
@@ -787,7 +777,6 @@ fn check_mesh_lengths(mesh: &MeshData) -> Result<(), String> {
 }
 
 /// A null pointer for an empty buffer — the bridge reads "attribute absent".
-#[cfg(has_ufbxw)]
 pub(crate) fn optional(values: &[f64]) -> *const f64 {
     if values.is_empty() {
         std::ptr::null()
@@ -797,7 +786,6 @@ pub(crate) fn optional(values: &[f64]) -> *const f64 {
 }
 
 /// Read the bridge's NUL-terminated message out of its fixed buffer.
-#[cfg(has_ufbxw)]
 pub(crate) fn error_message(buffer: &[c_char]) -> String {
     let bytes: Vec<u8> = buffer
         .iter()

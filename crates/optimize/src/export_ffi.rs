@@ -2,9 +2,9 @@
 //!
 //! Kept beside [`crate::ffi`] as the crate's second `unsafe` surface; its one
 //! caller is `export::write`'s `write_scene`, plus the test-only `probe`.
-//! The structs mirror `export_bridge.h` field for field; changing one without
-//! the other is the single thing the compiler cannot catch here, so they are
-//! written in the same order with the same names.
+//! The structs mirror `export_bridge.h` field for field, in the same order with
+//! the same names (`type` is `kind` here). The compiler cannot see a change made
+//! to only one of the two; `xtask/tests/c_bindings` compares them.
 //!
 //! Unlike the meshoptimizer bindings, this one goes through a hand-written C
 //! bridge rather than calling the library directly: ufbx_write's API is handle-
@@ -16,7 +16,6 @@
     unsafe_code,
     reason = "invariant 9: the raw export bridge declarations"
 )]
-#![cfg(has_ufbxw)]
 
 use std::ffi::{c_char, c_int};
 

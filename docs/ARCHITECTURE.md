@@ -1448,7 +1448,7 @@ line and a terminal's, not the viewer's chrome.
 | `third_party/xatlas` | Unwrap's chart packer (D30). **Patched** (`review.patch`, listed in `NOTICE.txt`) |
 | `vendor/sokol-rust` | The graphics API bindings, with a Vulkan backend added (D28) |
 
-The first three are compiled only if present, and the workspace still builds
+The first two are compiled only if present, and the workspace still builds
 without them; the dependent features report themselves unavailable.
 
 ---

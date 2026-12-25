@@ -3,8 +3,6 @@
 //! The scene is written here as `.gltf` text so that it can hold one of each
 //! thing a glTF node can be; no fixture has them all.
 
-#![cfg(all(has_meshopt, has_ufbxw))]
-
 use std::path::Path;
 
 use glam::{Mat4, Vec3, Vec4};
