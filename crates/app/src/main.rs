@@ -19,6 +19,7 @@ mod gate;
 mod imported_textures;
 mod input;
 mod last_used;
+mod latest_run;
 mod loading;
 mod logging;
 mod opt;
@@ -37,6 +38,7 @@ mod texture_manager;
 mod ui_intents;
 mod undo;
 mod update;
+mod watch;
 mod window_state;
 
 /// The typed message keys, generated from `crates/localization/locales/en/*.ftl` by this
@@ -181,9 +183,6 @@ fn main() -> anyhow::Result<()> {
     // already running. Needs the event loop, whose proxy wakes an open Log window.
     let log_file = logging::open(event_loop.create_proxy());
 
-    // The texture file-watcher posts reload events back through this proxy.
-    let texture_proxy = event_loop.create_proxy();
-
     // The macOS open hook, installed here because it needs the event loop to exist
     // (the delegate to extend) and must be in place before it runs: a
     // launch-by-open delivers its file during launch. A no-op stub on Windows, as is
@@ -199,18 +198,13 @@ fn main() -> anyhow::Result<()> {
         let _ = open_proxy.send_event(UserEvent::OpenPath(path));
     });
 
-    // The menu bar's route back into the loop. The bar itself is installed once
-    // the loop is running (`new_events`), which is the one time it can be.
-    let menu_proxy = event_loop.create_proxy();
-
     let mut app = App {
         gpu_bring_up: Some(gpu_bring_up),
         initial_files,
         gate: gate_out.map(Gate::new),
-        textures: TextureSubsystem::with_proxy(texture_proxy),
+        proxy: Some(event_loop.create_proxy()),
         tracy_enabled,
         _tracy: tracy,
-        menu_proxy: Some(menu_proxy),
         ..App::default()
     };
     app.ui.log.file = log_file;
@@ -249,6 +243,9 @@ fn main() -> anyhow::Result<()> {
 }
 
 struct App {
+    /// The way back into the event loop, for every worker thread and the macOS
+    /// menu bar. `None` only in a test, which has no loop.
+    proxy: Option<EventLoopProxy<UserEvent>>,
     window: Option<Arc<Window>>,
     renderer: Option<Renderer>,
     egui_ctx: Option<egui::Context>,
@@ -422,9 +419,11 @@ struct App {
     /// selected. Reset whenever the selection changes (the next `F` frames the
     /// part first).
     frame_showing_selection: bool,
-    /// The scene texture pool + decode cache + disk-auto-reload subsystem; its
-    /// logic lives in `texture_manager.rs`.
+    /// The scene texture pool + decode cache; its logic lives in
+    /// `texture_manager.rs`.
     textures: TextureSubsystem,
+    /// The files on screen, watched for changes made elsewhere.
+    watch: watch::FileWatch,
     /// Whether a native file dialog is currently up on its worker thread
     /// (`dialog.rs`; `docs/ARCHITECTURE.md`, Platform decisions D9). The dialogs no
     /// longer block the event loop, which is what makes it possible to ask for a
@@ -443,9 +442,6 @@ struct App {
     /// The macOS menu bar (D15), brought in line with [`UiState`] after every
     /// batch of events. Always `None` on Windows, which has none.
     menu_bar: Option<review_shell_macos::MenuBar>,
-    /// What the menu bar posts its commands through, held until the loop starts
-    /// and the bar is installed.
-    menu_proxy: Option<EventLoopProxy<UserEvent>>,
     /// The failure that stopped `start` from bringing the viewer up, held until
     /// `run_app` has returned so the error dialog is opened from `main` rather than
     /// from inside a winit callback (D9 again: on macOS a modal run loop entered
@@ -525,6 +521,7 @@ impl Default for App {
         };
 
         Self {
+            proxy: None,
             window: None,
             renderer: None,
             egui_ctx: None,
@@ -569,12 +566,12 @@ impl Default for App {
             drag_in_progress: false,
             frame_showing_selection: false,
             textures: TextureSubsystem::default(),
+            watch: watch::FileWatch::default(),
             dialog_open: false,
             exit_requested: false,
             update_check_in_flight: false,
             cli_install_in_flight: false,
             menu_bar: None,
-            menu_proxy: None,
             startup_error: None,
             device_lost: None,
             notifications: Notifications::new(),
@@ -919,7 +916,7 @@ impl ApplicationHandler<UserEvent> for App {
         if cause != StartCause::Init {
             return;
         }
-        if let Some(proxy) = self.menu_proxy.take() {
+        if let Some(proxy) = self.proxy.clone() {
             let workspaces = review_ui::WorkspaceMode::ALL.map(review_ui::workspace_name);
             self.menu_bar =
                 review_shell_macos::install_menu_bar(APP_NAME, workspaces, move |command| {
@@ -1054,20 +1051,10 @@ impl ApplicationHandler<UserEvent> for App {
                 self.handle_mouse_input(state, button, egui_consumed);
             }
             WindowEvent::CursorMoved { position, .. } => {
-                self.handle_cursor_moved(position, &window)
+                self.handle_cursor_moved(position, window.inner_size());
             }
-            WindowEvent::CursorLeft { .. } => {
-                self.drag_mode = None;
-                self.pending_drag = None;
-                self.flycam.release_all();
-                self.last_pointer_position = None;
-                // A press the pointer carried out of the window is not a click,
-                // and nothing is hovered once there is no pointer over the
-                // viewport to hover with.
-                self.click_press = None;
-                self.hover_pending = None;
-                self.set_hover(None);
-            }
+            WindowEvent::CursorLeft { .. } => self.handle_pointer_left(),
+            WindowEvent::Focused(false) => self.end_drag(),
             WindowEvent::MouseWheel { delta, .. } => self.handle_mouse_wheel(delta, egui_consumed),
             WindowEvent::PinchGesture { delta, .. } => {
                 self.handle_pinch_gesture(delta, egui_consumed);

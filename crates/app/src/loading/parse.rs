@@ -314,7 +314,7 @@ impl App {
             .map(|path| file_label(path))
             .unwrap_or_default();
 
-        let Some(proxy) = self.textures.proxy.clone() else {
+        let Some(proxy) = self.proxy.clone() else {
             // No proxy to post back through (never the case once `main` has built
             // the event loop) — parse in place, so the files still open.
             let files = parse_files(&paths, &cancel, &|_| {});

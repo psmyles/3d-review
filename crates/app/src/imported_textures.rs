@@ -74,7 +74,7 @@ impl App {
         let stop = Arc::new(AtomicU64::new(0));
         let cancel = CancelToken::new(Arc::clone(&stop), 0);
         self.textures.imported_job = Some((activity, stop));
-        let Some(proxy) = self.textures.proxy.clone() else {
+        let Some(proxy) = self.proxy.clone() else {
             // No event loop to post back through (a headless run): load in place.
             let loaded = load(&model, &extras, model_path, activity, &cancel);
             self.handle_imported_textures_loaded(loaded);

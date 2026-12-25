@@ -1710,7 +1710,7 @@ gone.
   So an import is a step and its pixels are not, and there is one decode of a
   file in the whole history. A texture taken out of the scene is still in the
   steps before that, so the watcher answers for those too
-  (`UndoStack::texture_paths`), or Undo would bring it back as it was.
+  (`UndoStack::holds_texture`), or Undo would bring it back as it was.
 - **Bound the history by what it keeps alive, not by steps.** Thirty 4K textures
   tried on and taken off again are 2.5 GB in thirty steps. `UNDO_BYTES` counts
   every image and material table once, leaving out what is on screen anyway.

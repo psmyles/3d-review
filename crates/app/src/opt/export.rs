@@ -225,7 +225,7 @@ impl App {
             });
         }
 
-        let Some(proxy) = self.textures.proxy.clone() else {
+        let Some(proxy) = self.proxy.clone() else {
             let exported = export.write(&path, &cancel, activity);
             self.handle_opt_exported(exported);
             return;

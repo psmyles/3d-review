@@ -174,13 +174,8 @@ impl App {
     /// Changed Files** on, is opened again once it has settled ([`RELOAD_SETTLE`]
     /// after its last change), so a save is read once, whole.
     pub(crate) fn model_file_changed(&mut self, changed: &Path) {
-        if !self.ui.reload_changed_files {
-            return;
-        }
-        let Some(model) = self.scene_files.first() else {
-            return;
-        };
-        if same_file(model, changed) {
+        let model = self.scene_files.first();
+        if self.ui.reload_changed_files && model.is_some_and(|model| model == changed) {
             self.reload_due = Some(Instant::now() + RELOAD_SETTLE);
         }
     }

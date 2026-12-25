@@ -74,11 +74,7 @@ impl App {
                 .then(|| self.click_press.take())
                 .flatten();
 
-            self.drag_mode = None;
-            self.pending_drag = None;
-            // A flight lives only as long as the drag that armed it: a movement
-            // key still down when the button comes up must not arm the next one.
-            self.flycam.release_all();
+            self.end_drag();
 
             if let Some(position) = click
                 && unclaimed
@@ -163,6 +159,36 @@ impl App {
         }
     }
 
+    /// Let go of the camera, because the button came up or its release may never be
+    /// heard of: a window that is no longer the active one loses the pointer to
+    /// whatever took its place (Alt+Tab during a drag), and a drag left live would
+    /// turn the camera with no button down.
+    ///
+    /// A flight lives only as long as the drag that armed it: a movement key still
+    /// down now must not arm the next one.
+    pub(crate) fn end_drag(&mut self) {
+        self.drag_mode = None;
+        self.pending_drag = None;
+        self.flycam.release_all();
+    }
+
+    /// The pointer left the window. Nothing is hovered any more, and a press it took
+    /// along is not a click.
+    ///
+    /// A drag goes on, though: the system gives the pointer to the window it was
+    /// pressed in until the button comes up, so the moves out there and the release
+    /// still arrive. winit reports it as having left all the same, on Windows the
+    /// moment it crosses the edge (`WM_MOUSEMOVE` in winit 0.30's Windows event loop,
+    /// whose `SetCapture` is what keeps them coming).
+    pub(crate) fn handle_pointer_left(&mut self) {
+        self.click_press = None;
+        self.hover_pending = None;
+        self.set_hover(None);
+        if self.drag_mode.is_none() && self.pending_drag.is_none() {
+            self.last_pointer_position = None;
+        }
+    }
+
     /// Turn the press a frame ago into a live camera drag, unless egui took it.
     ///
     /// A press cannot be judged as it arrives. `egui_winit` answers "did egui
@@ -193,8 +219,12 @@ impl App {
     }
 
     /// Pointer motion: drive the active drag (orbit/look/pan/zoom, 2D in UV mode) and
-    /// record the new pointer position for the next delta.
-    pub(crate) fn handle_cursor_moved(&mut self, position: PhysicalPosition<f64>, window: &Window) {
+    /// record the new pointer position for the next delta. `size` is the window's.
+    pub(crate) fn handle_cursor_moved(
+        &mut self,
+        position: PhysicalPosition<f64>,
+        size: PhysicalSize<u32>,
+    ) {
         let current = Vec2::new(position.x as f32, position.y as f32);
 
         // Past a few pixels the press is a drag, not a click: the camera keeps
@@ -231,7 +261,6 @@ impl App {
             let uv_mode = self.ui.mode == WorkspaceMode::Uv;
             let split_uv = self.drag_in_split_uv;
             let opt_uv = self.ui.mode == WorkspaceMode::Opt;
-            let size = window.inner_size();
             let viewport = Vec2::new(size.width as f32, size.height as f32);
             // In the Opt split view with sync off, the drag belongs to whichever
             // half it started in — decided at press time, so a drag that wanders
@@ -591,9 +620,62 @@ pub(crate) fn startup_framing_area(size: PhysicalSize<u32>, scale_factor: f32) -
 mod tests {
     use glam::Vec2;
     use review_ui::theme::size;
-    use winit::dpi::PhysicalSize;
+    use winit::dpi::{PhysicalPosition, PhysicalSize};
+    use winit::event::{ElementState, MouseButton};
 
     use super::{framing_area, halves_in_pixels, startup_framing_area};
+    use crate::App;
+    use crate::test_scene::viewer;
+
+    /// Move the pointer to `x`, in a window 1600 wide, and say how far that turned
+    /// the camera.
+    fn turned_by_moving_to(app: &mut App, x: f64) -> f32 {
+        let yaw = |app: &App| app.renderer.as_ref().expect("a renderer").camera.yaw;
+        let before = yaw(app);
+        app.handle_cursor_moved(
+            PhysicalPosition::new(x, 450.0),
+            PhysicalSize::new(1600, 900),
+        );
+        yaw(app) - before
+    }
+
+    /// A viewer with the left button pressed on the viewport and held.
+    fn dragging() -> App {
+        let mut app = viewer();
+        turned_by_moving_to(&mut app, 1500.0);
+        app.handle_mouse_input(ElementState::Pressed, MouseButton::Left, false);
+        app.settle_pending_drag(&egui::Context::default());
+        app
+    }
+
+    /// The pointer of a drag may cross the window's edge, on its way back in or to be
+    /// let go of out there.
+    #[test]
+    fn a_drag_goes_on_outside_the_window() {
+        let mut app = dragging();
+        app.handle_pointer_left();
+        assert_ne!(turned_by_moving_to(&mut app, 1700.0), 0.0);
+        app.handle_mouse_input(ElementState::Released, MouseButton::Left, false);
+        assert_eq!(turned_by_moving_to(&mut app, 1800.0), 0.0);
+    }
+
+    /// Alt+Tab, say: another window hears the button come up.
+    #[test]
+    fn a_drag_ends_when_another_window_takes_over() {
+        let mut app = dragging();
+        app.handle_pointer_left();
+        app.end_drag();
+        assert_eq!(turned_by_moving_to(&mut app, 1400.0), 0.0);
+    }
+
+    /// With no button down there is no pointer until it comes back.
+    #[test]
+    fn a_pointer_that_left_is_nowhere() {
+        let mut app = viewer();
+        turned_by_moving_to(&mut app, 1500.0);
+        app.handle_pointer_left();
+        assert_eq!(app.last_pointer_position, None);
+    }
 
     fn rect(left: f32, top: f32, right: f32, bottom: f32) -> egui::Rect {
         egui::Rect::from_min_max(egui::pos2(left, top), egui::pos2(right, bottom))
