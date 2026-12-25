@@ -1,15 +1,17 @@
 //! The operation stack a run gives its models: a preset, matched to each model's
-//! objects, and the triangle targets a command line lays over it.
+//! objects, the triangle targets a command line lays over it, and the run itself.
 
 use std::path::Path;
 
 use review_labels::opt::{explain_opt_error, repair_notes};
-use review_model::ModelData;
+use review_model::{ENGINE_VERTEX_BYTES, ModelData};
 use review_optimize::{
-    LodLevel, LodParams, OpKind, OptStack, RebindReport, ReduceParams, TargetMode, preset,
+    LodLevel, LodParams, OpKind, OptProgress, OptStack, OptStage, ProcessInput, ProcessedResult,
+    RebindReport, ReduceParams, TargetMode, preset, process_with_progress,
 };
 
 use crate::keys::batch as k;
+use crate::load::Loaded;
 
 /// The preset saved at `path`, and what reading it had to leave out, in words:
 /// only a preset edited by hand breaks the stack's rules, and a run says so
@@ -168,6 +170,56 @@ pub fn level_count(stack: &OptStack) -> usize {
     stack
         .lod_params()
         .map_or(1, |params| 1 + params.levels.len())
+}
+
+/// Run `stack` over a model as the Opt workspace does, reporting how far through it
+/// is (`0.0..=1.0`), or say why it could not. The stack is the model's own already
+/// ([`for_model`]).
+pub fn process(
+    loaded: &Loaded,
+    stack: &OptStack,
+    progress: &dyn Fn(f32),
+) -> Result<ProcessedResult, String> {
+    let enabled: Vec<&OpKind> = stack
+        .ops
+        .iter()
+        .filter(|op| op.enabled)
+        .map(|op| &op.kind)
+        .collect();
+    process_with_progress(
+        ProcessInput {
+            model: &loaded.model,
+            stack,
+            render_vertex_size: ENGINE_VERTEX_BYTES,
+            // Nothing is hidden: there is no Outliner. A bake that should leave an
+            // object out is a preset with that object excluded.
+            hidden_nodes: &[],
+            extras: loaded.extras.as_ref(),
+        },
+        &|update| progress(run_fraction(&enabled, update)),
+    )
+    .map_err(|error| explain_opt_error(&error))
+}
+
+/// How far through the stack a run is, `0.0..=1.0`, pieced together from the
+/// stage it reports and which of the enabled operations it is in.
+fn run_fraction(enabled: &[&OpKind], update: OptProgress<'_>) -> f32 {
+    let within = update.fraction().unwrap_or(0.0);
+    match update.stage {
+        OptStage::Preparing => 0.0,
+        OptStage::Measuring => 0.05,
+        OptStage::Operation => {
+            let index = update.op.and_then(|op| {
+                enabled
+                    .iter()
+                    .position(|kind| std::ptr::eq(*kind, op))
+                    .or_else(|| enabled.iter().position(|kind| *kind == op))
+            });
+            let share = 0.85 / enabled.len().max(1) as f32;
+            0.1 + share * (index.unwrap_or(0) as f32 + within)
+        }
+        OptStage::Assembling => 0.95 + 0.05 * within,
+    }
 }
 
 #[cfg(test)]

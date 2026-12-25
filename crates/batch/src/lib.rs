@@ -12,6 +12,8 @@
 //! * [`stack`] - a preset, its per-object settings matched to each model, and
 //!   the targets a command line lays over it;
 //! * [`outputs`] - which model writes which file, and `--if-exists`;
+//! * [`run`] - the run itself: several models at once, their lines in order, and
+//!   the exit status;
 //! * [`report`] - the account of the run (`--report`);
 //! * [`console`] - lines, colour and the progress bar.
 //!
@@ -26,6 +28,7 @@ pub mod inputs;
 pub mod load;
 pub mod outputs;
 pub mod report;
+pub mod run;
 pub mod stack;
 
 /// The typed message keys, generated from `batch.ftl` by this crate's build

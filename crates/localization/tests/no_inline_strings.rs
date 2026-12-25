@@ -92,6 +92,13 @@ const METHOD_SINKS: &[&str] = &[
     "set_title",
     "set_description",
     "set_file_name",
+    // a model's lines in a run of the console tool, and what stops one
+    // (`review_batch::run`)
+    "say",
+    "warn",
+    "note",
+    "stop",
+    "refuse",
 ];
 
 /// Methods where only some arguments are text — the rest being ids, values or
@@ -948,6 +955,26 @@ mod gate {
                 "Checked {count} models",
                 "[{count}] done",
                 "Couldn't read it"
+            ]
+        );
+    }
+
+    #[test]
+    fn what_a_models_turn_says_is_a_sink() {
+        let source = r#"fn f(turn: &Turn<'_>, run: &mut Run) {
+            turn.say("Read".to_owned());
+            turn.warn(format!("{count} faces left out"));
+            turn.note(String::from("Flattened"));
+            turn.set("counts", json!(counts));
+            run.stop("No such preset".into());
+        }"#;
+        assert_eq!(
+            findings(source),
+            [
+                "Read",
+                "{count} faces left out",
+                "Flattened",
+                "No such preset"
             ]
         );
     }

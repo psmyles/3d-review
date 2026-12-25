@@ -142,8 +142,13 @@ impl Report {
         self.problem.is_some()
     }
 
-    pub fn failed(&self) -> usize {
-        self.failed
+    /// How many models came to `status`, so far.
+    pub fn count(&self, status: Status) -> usize {
+        match status {
+            Status::Done => self.done,
+            Status::Skipped => self.skipped,
+            Status::Failed => self.failed,
+        }
     }
 
     /// A command's own run-wide figure: `written`, `errors`, `triangles`...

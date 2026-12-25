@@ -11,7 +11,7 @@ use std::path::PathBuf;
 
 use crate::inputs::{Model, identity};
 use crate::keys::batch as k;
-use crate::report::Status;
+use crate::run::Stopped;
 
 /// `--if-exists`: what to do about a file a run would write that is already
 /// there.
@@ -70,29 +70,26 @@ impl Claims {
     /// different from an earlier one's. Both are asked before the third, so a
     /// file another model of this run has just written is reported as that,
     /// never as one `--if-exists replace` would let it overwrite.
-    pub fn claim(&mut self, model: &Model, files: &[PathBuf]) -> Result<(), (Status, String)> {
+    pub fn claim(&mut self, model: &Model, files: &[PathBuf]) -> Result<(), Stopped> {
         let resolved: Vec<PathBuf> = files.iter().map(|file| identity(file)).collect();
         let itself = identity(&model.path);
         let replaces_itself = |resolved: &PathBuf| self.replace_models && *resolved == itself;
         for (file, resolved) in files.iter().zip(&resolved) {
             let shown = file.display().to_string();
             if *resolved == itself && !replaces_itself(resolved) {
-                return Err((Status::Failed, k::is_this_model(shown)));
+                return Err(k::is_this_model(shown).into());
             }
             if *resolved != itself && self.sources.contains(resolved) {
-                return Err((Status::Failed, k::is_a_model(shown)));
+                return Err(k::is_a_model(shown).into());
             }
             if let Some(other) = self.claimed.get(resolved)
                 && *other != model.label()
             {
-                return Err((
-                    Status::Failed,
-                    k::WrittenTwice {
-                        file: shown,
-                        other: other.clone(),
-                    }
-                    .text(),
-                ));
+                let twice = k::WrittenTwice {
+                    file: shown,
+                    other: other.clone(),
+                };
+                return Err(twice.text().into());
             }
         }
         let existing = files
@@ -108,8 +105,8 @@ impl Claims {
         let shown = existing.display().to_string();
         match self.if_exists {
             IfExists::Replace => Ok(()),
-            IfExists::Skip => Err((Status::Skipped, k::skipped(shown))),
-            IfExists::Fail => Err((Status::Failed, k::exists(shown))),
+            IfExists::Skip => Err(Stopped::Skipped(k::skipped(shown))),
+            IfExists::Fail => Err(k::exists(shown).into()),
         }
     }
 }

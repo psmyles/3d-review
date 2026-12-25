@@ -14,6 +14,14 @@ batch-folder-unreadable = Couldn't look in { $folder }: { $reason }
 batch-files-from-unreadable = Couldn't read the list { $file }: { $reason }
 batch-preset-unreadable = Couldn't read the preset { $file }: { $reason }
 
+## What a model comes to
+
+batch-warning = Warning: { $text }
+batch-note = Note: { $text }
+# A model whose work stopped on a mistake in the program. `$fault` is what the program
+# says about it, in English, for whoever fixes it.
+batch-fault = This model runs into a bug in 3D Review ({ $fault }). Please report it.
+
 ## The files a run writes
 
 batch-skipped = Skipped: { $file } is already there.

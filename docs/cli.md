@@ -56,7 +56,12 @@ These rules hold for every command, and they are what a tool calling it can rely
   preset or profile that could not be read, no models found, an audit finding at
   `--fail-on` or worse, or a report or results that could not be written.
 - **A batch never stops early.** Every model is tried, each failure is printed and
-  recorded, and the exit status gives the verdict at the end.
+  recorded, and the exit status gives the verdict at the end. A model that runs
+  into a bug in 3D Review itself is one more failure, and the rest still go on.
+- **Several models are worked on at once**, up to six on a machine with the cores
+  for it, and fewer when their files are big, so a folder of scans doesn't fill
+  the memory. Each model's lines come out together and in the models' order, so
+  the output, the report and the files are the same however the work fell.
 - **`--report <file.json>`** writes an account of the run (below). It is written
   whenever the command line was accepted, even when the run stopped before the
   first model, and a report left at that path by an earlier run is deleted first,
@@ -267,11 +272,6 @@ Each model's lines are the Aud workspace's **Copy summary**: the counts, then
 one line per failing check, worst first. With `--rules`, the lines before them
 say the type the rules gave the model and why, or that it gets the Models
 defaults, its mode when it's Enforce, and the later types it also meets.
-
-Several models are checked at once, up to four on a machine with the cores for
-it: loading a model is one thread's work, so a batch finishes in a fraction of
-the time. Each model's lines are said in the models' order once it is done, so
-the output, the report and the results are the same however the work fell.
 
 ### A profile file
 

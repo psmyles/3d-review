@@ -98,8 +98,6 @@ cli-usage-rules-explain-no-files = Give at least one file for rules explain to e
 
 ## What a run says
 
-cli-warning = Warning: { $text }
-cli-note = Note: { $text }
 cli-results-failed = Couldn't write the results { $file }: { $reason }
 cli-jobs-unreadable = Couldn't read the job list { $file }: { $reason }
 cli-jobs-bad-line = { $file }, line { $line }: { $problem }

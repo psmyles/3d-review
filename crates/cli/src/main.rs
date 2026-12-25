@@ -53,6 +53,7 @@ use std::ffi::OsString;
 use std::process::ExitCode;
 
 use args::{Command, PROGRAM, Parsed};
+use review_batch::run::Exit;
 use review_batch::{console, report};
 
 /// The typed message keys, generated from `cli.ftl` by this crate's build
@@ -89,25 +90,25 @@ fn main() -> ExitCode {
             }
             console::warn(&error.message);
             console::warn(&error.hint());
-            return ExitCode::from(2);
+            return Exit::Refused.into();
         }
     };
-    let failed = |worked: bool| u8::from(!worked);
-    let code = match parsed {
+    let exit = match parsed {
         Parsed::Version => {
             console::say(&format!("{PROGRAM} {VERSION}"));
-            0
+            Exit::Worked
         }
         Parsed::Help(topic) => {
             console::say(&args::help(topic));
-            0
+            Exit::Worked
         }
         Parsed::Run(run) => match &run.command {
-            Command::Optimize(args) => failed(optimize::run(&run.common, args)),
+            Command::Optimize(args) => optimize::run(&run.common, args),
             Command::Audit(args) => audit::run(&run.common, args),
-            Command::Info => failed(info::run(&run.common)),
+            Command::Info => info::run(&run.common),
         },
-        Parsed::Rules(args) => rules::run(&args),
+        // `asset-rules` says how its own commands end.
+        Parsed::Rules(args) => return ExitCode::from(rules::run(&args)),
     };
-    ExitCode::from(code)
+    exit.into()
 }

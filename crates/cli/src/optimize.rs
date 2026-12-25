@@ -5,29 +5,28 @@
 //! the export options laid over it - or, with no preset, only those. Each model
 //! then goes through exactly what the viewer's Export does: the preset's
 //! per-object settings rebound to this model's objects by name, the run, and
-//! `export`. What it writes, and where, is settled before the model is even
-//! loaded, so a model whose files are already there costs nothing to skip and a
-//! batch can never write one model over another - or over a model it is
+//! `export`. What each writes, and where, is settled for every model before the
+//! first is loaded, so one whose files are already there costs nothing to skip and
+//! a batch can never write one model over another - or over a model it is
 //! reading, but for a model replacing itself under `--replace-models`.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 use review_audit::report::figure;
-use review_batch::console::{self, Bar};
 use review_batch::inputs::{self, Model};
 use review_batch::outputs::Claims;
-use review_batch::report::{Entry, Report, Status};
-use review_batch::stack::{for_model, level_count, load_preset, set_lods, set_reduce};
-use review_batch::{Common, load};
+use review_batch::report::Status;
+use review_batch::run::{self, Exit, Job, Run, Stopped, Turn, file_size};
+use review_batch::stack::{for_model, level_count, load_preset, process, set_lods, set_reduce};
+use review_batch::{Common, console, load};
 use review_labels::opt::{
     explain_export_note, explain_opt_error, explain_opt_warning, rebind_notes,
 };
 use review_localization::tr;
-use review_model::ENGINE_VERTEX_BYTES;
 use review_optimize::{
-    Aim, ExportFileType, LodLevel, OpKind, OptProgress, OptStack, OptStage, ProcessInput,
-    ProcessedResult, Shortfall, SimplifySettings, export, export::planned_files,
-    process_with_progress,
+    Aim, ExportFileType, LodLevel, OpKind, OptStack, ProcessedResult, Shortfall, SimplifySettings,
+    export, export::planned_files,
 };
 use serde_json::{Value, json};
 
@@ -39,142 +38,112 @@ use crate::keys::cli as k;
 const LOADED: f32 = 0.2;
 const PROCESSED: f32 = 0.9;
 
-pub(crate) fn run(common: &Common, args: &OptimizeArgs) -> bool {
-    let bar = Bar::new(common.progress_bar);
-    let mut report = Report::start(
-        common.report.clone(),
-        generator(),
-        CommandName::Optimize.word(),
-    );
-    work(common, args, &bar, &mut report);
-    bar.clear();
-    let ok = !report.has_problem() && report.failed() == 0;
-    report.finish(ok) && ok
+pub(crate) fn run(common: &Common, args: &OptimizeArgs) -> Exit {
+    let command = run::Command {
+        word: CommandName::Optimize.word(),
+        failed: |file, problem| k::OptimizeFailed { file, problem }.text(),
+    };
+    let mut run = Run::start(common, generator(), command);
+    if let Err(problem) = work(common, args, &mut run) {
+        run.stop(problem);
+    }
+    run.finish(true)
 }
 
-/// One model's work: the model, and the stack and options it runs under — the
-/// command line's, or its `--jobs` line's on top of them.
-struct Job {
+/// One model's work, settled before any model is read.
+struct Asked {
     model: Model,
+    /// What it runs, the export settings included: the command line's, or its
+    /// `--jobs` line's on top of them.
     stack: OptStack,
-    args: Option<OptimizeArgs>,
+    /// The file it is exported as, whose name each level's comes from.
+    destination: PathBuf,
+    /// The files it will write, or why it may not write them.
+    planned: Result<Vec<PathBuf>, Stopped>,
 }
 
-fn work(common: &Common, args: &OptimizeArgs, bar: &Bar, report: &mut Report) {
+/// Work on every model, or say why none can be.
+fn work(common: &Common, args: &OptimizeArgs, run: &mut Run) -> Result<(), String> {
     // A job list is read whole first: a line that cannot be followed stops the
     // run before any model is read, as a preset that cannot be read does.
     let listed = match &args.jobs {
-        Some(path) => match read_jobs(path, args) {
-            Ok(listed) => listed,
-            Err(problem) => {
-                console::warn(&problem);
-                report.problem(problem);
-                return;
-            }
-        },
+        Some(path) => read_jobs(path, args)?,
         None => Vec::new(),
     };
     let named = !common.inputs.is_empty() || common.files_from.is_some();
-    let mut jobs: Vec<Job> = Vec::new();
+    let mut models: Vec<(Model, OptStack, PathBuf)> = Vec::new();
     if named || listed.is_empty() {
-        let stack = match build_stack(args) {
-            Ok(stack) => stack,
-            Err(problem) => {
-                console::warn(&problem);
-                report.problem(problem);
-                return;
-            }
-        };
-        jobs.extend(inputs::gather(common, report).into_iter().map(|model| Job {
-            model,
-            stack: stack.clone(),
-            args: None,
-        }));
-    }
-    let expected = jobs.len() + report.failed() + listed.len();
-    for (path, job_args) in listed {
-        let made = inputs::single(&path)
-            .and_then(|model| model.ok_or_else(|| tr(k::JOBS_ONE_MODEL).into_owned()))
-            .and_then(|model| build_stack(&job_args).map(|stack| (model, stack)));
-        match made {
-            Ok((model, stack)) => jobs.push(Job {
-                model,
-                stack,
-                args: Some(job_args),
-            }),
-            Err(problem) => {
-                let label = path.display().to_string();
-                console::warn(
-                    &k::OptimizeFailed {
-                        file: label.clone(),
-                        problem: problem.clone(),
-                    }
-                    .text(),
-                );
-                report.add(Status::Failed, Entry::new(&label), Some(problem));
-            }
+        let stack = build_stack(args)?;
+        for model in run.models(common) {
+            let destination = destination(&model, args, stack.export.file_type);
+            models.push((model, stack.clone(), destination));
         }
     }
-    report.expect(expected);
-    if jobs.is_empty() {
-        return;
+    run.expect(models.len() + run.count(Status::Failed) + listed.len());
+    for (path, own) in listed {
+        let made = inputs::single(&path)
+            .and_then(|model| model.ok_or_else(|| tr(k::JOBS_ONE_MODEL).into_owned()))
+            .and_then(|model| build_stack(&own).map(|stack| (model, stack)));
+        match made {
+            Ok((model, stack)) => {
+                let destination = destination(&model, &own, stack.export.file_type);
+                models.push((model, stack, destination));
+            }
+            Err(problem) => run.unusable(&path.display().to_string(), problem),
+        }
+    }
+    if models.is_empty() {
+        return Ok(());
     }
 
-    let count = jobs.len();
+    let mut claims = Claims::new(
+        models.iter().map(|(model, ..)| model),
+        args.if_exists,
+        args.replace_models,
+    );
+    let jobs: Vec<Job<Asked>> = models
+        .into_iter()
+        .map(|(model, stack, destination)| {
+            let files = planned_files(0..level_count(&stack), &destination, &stack.export);
+            let planned = claims.claim(&model, &files).map(|()| files);
+            Job {
+                label: model.label(),
+                size: planned.as_ref().map_or(0, |_| file_size(&model.path)),
+                with: Asked {
+                    model,
+                    stack,
+                    destination,
+                    planned,
+                },
+            }
+        })
+        .collect();
+
     console::say(
         &k::OptimizeStart {
-            count: count as f64,
+            count: jobs.len() as f64,
             out: args.out.display().to_string(),
         }
         .text(),
     );
-    let mut batch = Batch {
-        args,
-        claims: Claims::new(
-            jobs.iter().map(|job| &job.model),
-            args.if_exists,
-            args.replace_models,
-        ),
-    };
-    let (mut done, mut skipped) = (0usize, 0usize);
+    let claims = Mutex::new(claims);
     let mut outputs: Vec<String> = Vec::new();
-    for (index, job) in jobs.iter().enumerate() {
-        let model = &job.model;
-        console::heading(&format!("[{}/{count}] {}", index + 1, model.label()));
-        let progress = |fraction: f32| bar.set((index as f32 + fraction) / count as f32);
-        let (status, entry, problem, written) = batch.optimize(job, &progress);
-        match status {
-            Status::Done => done += 1,
-            Status::Skipped => skipped += 1,
-            Status::Failed => {}
-        }
-        if let Some(problem) = &problem {
-            match status {
-                Status::Skipped => console::say(&format!("  {problem}")),
-                _ => console::warn(&format!(
-                    "  {}",
-                    k::OptimizeFailed {
-                        file: model.label(),
-                        problem: problem.clone()
-                    }
-                    .text()
-                )),
-            }
-        }
-        outputs.extend(written);
-        report.add(status, entry, problem);
-    }
-    let failed = report.failed() as f64;
+    run.each(
+        &jobs,
+        |asked, turn| optimize(asked, &claims, turn),
+        |_, written| outputs.extend(written.unwrap_or_default()),
+    );
     console::say(
         &k::OptimizeDone {
-            done: done as f64,
-            skipped: skipped as f64,
-            failed,
+            done: run.count(Status::Done) as f64,
+            skipped: run.count(Status::Skipped) as f64,
+            failed: run.count(Status::Failed) as f64,
         }
         .text(),
     );
-    report.total("written", json!(outputs.len()));
-    report.total("outputs", json!(outputs));
+    run.total("written", json!(outputs.len()));
+    run.total("outputs", json!(outputs));
+    Ok(())
 }
 
 /// Where `model`'s file goes under `args`' `--out` and `--suffix`, keeping its
@@ -298,175 +267,86 @@ fn build_stack(args: &OptimizeArgs) -> Result<OptStack, String> {
     Ok(stack)
 }
 
-/// What a whole run shares between its models.
-struct Batch<'a> {
-    args: &'a OptimizeArgs,
-    claims: Claims,
-}
-
-impl Batch<'_> {
-    /// Optimize one model: its status, its entry, what went wrong, and the
-    /// files it wrote.
-    fn optimize(
-        &mut self,
-        job: &Job,
-        progress: &dyn Fn(f32),
-    ) -> (Status, Entry, Option<String>, Vec<String>) {
-        let model = &job.model;
-        let job_args = job.args.as_ref().unwrap_or(self.args);
-        let mut entry = Entry::new(&model.label());
-        let destination = destination(model, job_args, job.stack.export.file_type);
-        let planned = planned_files(0..level_count(&job.stack), &destination, &job.stack.export);
-        if let Err((status, problem)) = self.claims.claim(model, &planned) {
-            return (status, entry, Some(problem), Vec::new());
-        }
-
-        let loaded = match load::load(&model.path, &|fraction| progress(fraction * LOADED)) {
-            Ok(loaded) => loaded,
-            Err(problem) => return (Status::Failed, entry, Some(problem), Vec::new()),
-        };
-        for warning in &loaded.warnings {
-            warn(&mut entry, warning.clone());
-        }
-
-        let (stack, rebind) = for_model(&job.stack, &loaded.model);
-        if let Some(rebind) = rebind {
-            entry.set(
-                "overrides",
-                json!({
-                    "rebound": rebind.rebound,
-                    "by_position": rebind.by_position,
-                    "dropped": rebind.dropped,
-                }),
-            );
-            for note in rebind_notes(rebind) {
-                warn(&mut entry, note);
-            }
-        }
-
-        let enabled: Vec<&OpKind> = stack
-            .ops
-            .iter()
-            .filter(|op| op.enabled)
-            .map(|op| &op.kind)
-            .collect();
-        let on_progress = |update: OptProgress<'_>| {
-            progress(LOADED + (PROCESSED - LOADED) * run_fraction(&enabled, update));
-        };
-        let result = process_with_progress(
-            ProcessInput {
-                model: &loaded.model,
-                stack: &stack,
-                render_vertex_size: ENGINE_VERTEX_BYTES,
-                // Nothing is hidden: there is no Outliner. A bake that should
-                // leave an object out is a preset with that object excluded.
-                hidden_nodes: &[],
-                extras: loaded.extras.as_ref(),
-            },
-            &on_progress,
-        );
-        let result = match result {
-            Ok(result) => result,
-            Err(error) => {
-                return (
-                    Status::Failed,
-                    entry,
-                    Some(explain_opt_error(&error)),
-                    Vec::new(),
-                );
-            }
-        };
-        for warning in &result.warnings {
-            warn(&mut entry, explain_opt_warning(warning));
-        }
-        record_levels(&mut entry, &result);
-
-        // The chain the run made is the one the plan was for; were it ever
-        // not, its files are claimed and checked like the planned ones.
-        let files = planned_files(
-            result.lods.iter().map(|lod| lod.level),
-            &destination,
-            &stack.export,
-        );
-        if files != planned
-            && let Err((status, problem)) = self.claims.claim(model, &files)
-        {
-            return (status, entry, Some(problem), Vec::new());
-        }
-
-        if let Some(folder) = destination.parent()
-            && let Err(error) = std::fs::create_dir_all(folder)
-        {
-            return (Status::Failed, entry, Some(error.to_string()), Vec::new());
-        }
-        let exported = export(
-            &result.lods,
-            &loaded.model,
-            loaded.extras.as_ref(),
-            &destination,
-            &stack.export,
-        );
-        let exported = match exported {
-            Ok(exported) => exported,
-            Err(error) => {
-                return (
-                    Status::Failed,
-                    entry,
-                    Some(explain_opt_error(&error)),
-                    Vec::new(),
-                );
-            }
-        };
-        let written: Vec<String> = exported
-            .files
-            .iter()
-            .map(|file| file.display().to_string())
-            .collect();
-        for file in &written {
-            console::say(&format!("  {}", k::optimize_wrote(file.clone())));
-        }
-        for note in &exported.notes {
-            let text = explain_export_note(note);
-            console::say(&format!("  {}", k::note(text.clone())));
-            entry.notice(text);
-        }
-        entry.set("outputs", json!(written));
-        progress(1.0);
-        (Status::Done, entry, None, written)
+/// Optimize one model: the files it wrote.
+fn optimize(
+    asked: &Asked,
+    claims: &Mutex<Claims>,
+    turn: &Turn<'_>,
+) -> Result<Vec<String>, Stopped> {
+    let planned = asked.planned.as_ref().map_err(Clone::clone)?;
+    let loaded = load::load(&asked.model.path, &|fraction| {
+        turn.progress(fraction * LOADED);
+    })?;
+    for warning in &loaded.warnings {
+        turn.warn(warning.clone());
     }
-}
 
-/// Say a warning under the model's name, and keep it in its entry.
-fn warn(entry: &mut Entry, text: String) {
-    console::warn(&format!("  {}", k::warning(text.clone())));
-    entry.notice(text);
-}
-
-/// How far through the stack a run is, `0.0..=1.0`, pieced together from the
-/// stage it reports and which of the enabled operations it is in.
-fn run_fraction(enabled: &[&OpKind], update: OptProgress<'_>) -> f32 {
-    let within = update.fraction().unwrap_or(0.0);
-    match update.stage {
-        OptStage::Preparing => 0.0,
-        OptStage::Measuring => 0.05,
-        OptStage::Operation => {
-            let index = update.op.and_then(|op| {
-                enabled
-                    .iter()
-                    .position(|kind| std::ptr::eq(*kind, op))
-                    .or_else(|| enabled.iter().position(|kind| *kind == op))
-            });
-            let share = 0.85 / enabled.len().max(1) as f32;
-            0.1 + share * (index.unwrap_or(0) as f32 + within)
+    let (stack, rebind) = for_model(&asked.stack, &loaded.model);
+    if let Some(rebind) = rebind {
+        turn.set(
+            "overrides",
+            json!({
+                "rebound": rebind.rebound,
+                "by_position": rebind.by_position,
+                "dropped": rebind.dropped,
+            }),
+        );
+        for note in rebind_notes(rebind) {
+            turn.warn(note);
         }
-        OptStage::Assembling => 0.95 + 0.05 * within,
     }
+
+    let result = process(&loaded, &stack, &|fraction| {
+        turn.progress(LOADED + (PROCESSED - LOADED) * fraction);
+    })?;
+    for warning in &result.warnings {
+        turn.warn(explain_opt_warning(warning));
+    }
+    record_levels(turn, &result);
+
+    // The chain the run made is the one the plan was for; were it ever not, its
+    // files are claimed and checked like the planned ones.
+    let destination = &asked.destination;
+    let files = planned_files(
+        result.lods.iter().map(|lod| lod.level),
+        destination,
+        &stack.export,
+    );
+    if files != *planned {
+        let mut claims = claims.lock().unwrap_or_else(PoisonError::into_inner);
+        claims.claim(&asked.model, &files)?;
+    }
+
+    if let Some(folder) = destination.parent() {
+        std::fs::create_dir_all(folder).map_err(|error| error.to_string())?;
+    }
+    let exported = export(
+        &result.lods,
+        &loaded.model,
+        loaded.extras.as_ref(),
+        destination,
+        &stack.export,
+    )
+    .map_err(|error| explain_opt_error(&error))?;
+    let written: Vec<String> = exported
+        .files
+        .iter()
+        .map(|file| file.display().to_string())
+        .collect();
+    for file in &written {
+        turn.say(k::optimize_wrote(file.clone()));
+    }
+    for note in &exported.notes {
+        turn.note(explain_export_note(note));
+    }
+    turn.set("outputs", json!(written));
+    Ok(written)
 }
 
 /// Each level's counts and measured figures, against the source's: what the
 /// processed stats card shows, and the lines under the model's name.
-fn record_levels(entry: &mut Entry, result: &ProcessedResult) {
-    entry.set(
+fn record_levels(turn: &Turn<'_>, result: &ProcessedResult) {
+    turn.set(
         "source",
         json!({
             "triangles": result.source.triangles,
@@ -523,7 +403,7 @@ fn record_levels(entry: &mut Entry, result: &ProcessedResult) {
             },
             _ => line,
         };
-        console::say(&format!("  {line}"));
+        turn.say(line);
         levels.push(json!({
             "level": lod.level,
             "polygons": stats.polygon_count,
@@ -548,7 +428,7 @@ fn record_levels(entry: &mut Entry, result: &ProcessedResult) {
             "normal_deviation_p95": lod.metrics.quality.map(|quality| figure(quality.normal_deviation_p95)),
         }));
     }
-    entry.set("levels", json!(levels));
+    turn.set("levels", json!(levels));
 }
 
 #[cfg(test)]

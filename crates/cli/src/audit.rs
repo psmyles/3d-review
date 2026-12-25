@@ -20,12 +20,8 @@
 //!
 //! A run is two passes. The first, on this thread and in order, works out what
 //! each model is checked against - matching it, working out its type's
-//! settings, asking the cache - which is cheap. The second loads and audits what is left, a few
-//! models at a time: loading a model is one thread's work, so a commit of
-//! twenty models is checked in a fraction of the time it takes one after
-//! another. Each model's lines are held until it is done and said in the
-//! models' order, so the output, the report and the results are the same
-//! whichever model finishes first.
+//! settings, asking the cache - which is cheap. The second loads and audits what
+//! is left, a few models at a time (`review_batch::run`).
 //!
 //! The audit itself gives no verdict (the viewer's findings are information);
 //! `--fail-on` is where a run gets one. A model with findings at that severity
@@ -35,8 +31,6 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc;
 
 use asset_rules::Context;
 use asset_rules::cache::{Cache, CacheKey};
@@ -46,10 +40,9 @@ use asset_rules::rules::{FileMatch, Matcher, Mode, NoProperties, RulesRepo, Skip
 use review_audit::profile::{Engine, envelope};
 use review_audit::report::{ReportSource, to_value};
 use review_audit::{AuditInput, AuditProfile, RuleId, RunOptions, Severity};
-use review_batch::Common;
-use review_batch::console::{self, Bar};
-use review_batch::report::{Entry, Report, Status, now_unix};
-use review_batch::{inputs, load};
+use review_batch::report::{Status, now_unix};
+use review_batch::run::{self, Exit, Job, Run, Stopped, Turn, file_size};
+use review_batch::{Common, console, load};
 use review_labels::audit::{
     explain_audit_error, finding_line, profile_name, severity, summary_lines,
 };
@@ -63,37 +56,23 @@ use crate::keys::cli as k;
 use crate::results::{self, ResultsOut, audit_severity, profile_entry, tool, unreadable};
 use crate::staged;
 
-/// The most models loaded and audited at once. Each holds a whole model in
-/// memory, and past four the audits' own threads have the cores anyway.
-const MAX_MODELS_AT_ONCE: usize = 4;
+/// How much of a model's progress its load is; the audit is the rest.
+const LOADED: f32 = 0.7;
 
-/// The run's exit code: 0 when everything worked and nothing reached
-/// `--fail-on`, 2 when Asset Check's rules can't be used, 1 otherwise.
-pub(crate) fn run(common: &Common, args: &AuditArgs) -> u8 {
-    let bar = Bar::new(common.progress_bar);
-    let mut report = Report::start(
-        common.report.clone(),
-        generator(),
-        CommandName::Audit.word(),
-    );
+/// Check every model: the run worked when nothing reached `--fail-on` either, and
+/// is refused when Asset Check's rules can't be used.
+pub(crate) fn run(common: &Common, args: &AuditArgs) -> Exit {
+    let command = run::Command {
+        word: CommandName::Audit.word(),
+        failed: |file, problem| k::AuditFailed { file, problem }.text(),
+    };
+    let mut run = Run::start(common, generator(), command);
     let mut results = ResultsOut::start(args.results.clone());
-    let worked = work(common, args, &bar, &mut report, &mut results);
-    bar.clear();
-    let reached = worked.unwrap_or(false);
-    let ok = worked.is_ok() && !report.has_problem() && report.failed() == 0 && !reached;
+    let reached = work(common, args, &mut run, &mut results);
     // Both are written, whatever the other did.
-    let results_written = results.finish();
-    let report_written = report.finish(ok && results_written);
-    match worked {
-        Err(RulesRefused) => 2,
-        Ok(_) => u8::from(!(report_written && results_written && ok)),
-    }
+    let written = results.finish();
+    run.finish(written && !reached)
 }
-
-/// Asset Check's rules couldn't be used: they couldn't be read, or they have an
-/// error. Nothing was checked.
-#[derive(Clone, Copy)]
-struct RulesRefused;
 
 /// One model to check: where its content is, and how lines and results name
 /// it.
@@ -108,6 +87,18 @@ enum Source {
     /// Staged in the run's repository: read through it, and cached by its
     /// blob.
     Staged(StagedFile),
+}
+
+impl Subject {
+    /// The size it counts as in the run. A staged model's working file stands in
+    /// for what is staged of it, which is the same but for a partly staged one.
+    fn size(&self, staged: Option<&(Repo, Cache)>) -> u64 {
+        match (&self.source, staged) {
+            (Source::Staged(file), Some((repo, _))) => file_size(&repo.root().join(&file.path)),
+            (Source::Staged(file), None) => file_size(Path::new(&file.path)),
+            (Source::File(path), _) => file_size(path),
+        }
+    }
 }
 
 /// What each model is judged against.
@@ -125,7 +116,7 @@ enum Judging<'a> {
 }
 
 /// What working out each model's rules needs.
-struct Run<'a> {
+struct Sorting<'a> {
     judging: Judging<'a>,
     /// The repository the current folder is in, and its branch.
     ctx: Context,
@@ -133,26 +124,10 @@ struct Run<'a> {
     staged: Option<(Repo, Cache)>,
 }
 
-/// What the run has found so far, over every model.
-struct Tally {
-    fail_on: FailOn,
-    /// Failing checks per severity, `[Info, Warning, Error]`.
-    found: [u32; 3],
-    done: usize,
-    /// Models with a finding at `--fail-on` or worse.
-    flagged: usize,
-}
-
 /// Check every model; whether any finding, a model's or the run's, reached
-/// `--fail-on`, or that the rules couldn't be used.
-fn work(
-    common: &Common,
-    args: &AuditArgs,
-    bar: &Bar,
-    report: &mut Report,
-    results: &mut ResultsOut,
-) -> Result<bool, RulesRefused> {
-    report.total(
+/// `--fail-on`.
+fn work(common: &Common, args: &AuditArgs, run: &mut Run, results: &mut ResultsOut) -> bool {
+    run.total(
         "fail_on",
         json!(match args.fail_on {
             FailOn::At(severity) => Some(severity),
@@ -168,11 +143,11 @@ fn work(
     };
     let loaded = match &args.judge {
         Judge::Rules(path) => {
-            report.total("profile", Value::Null);
-            report.total("rules", json!(path.display().to_string()));
-            match load_rules(path, ctx.branch.clone(), report, results) {
+            run.total("profile", Value::Null);
+            run.total("rules", json!(path.display().to_string()));
+            match load_rules(path, ctx.branch.clone(), run, results) {
                 Some(rules) => Some(rules),
-                None => return Err(RulesRefused),
+                None => return false,
             }
         }
         Judge::Profile(_) => None,
@@ -183,13 +158,12 @@ fn work(
                 ProfileChoice::Builtin(engine) => engine.as_str().to_owned(),
                 ProfileChoice::File(path) => path.display().to_string(),
             };
-            report.total("profile", json!(id));
+            run.total("profile", json!(id));
             let (profile, digest) = match resolve_profile(choice) {
                 Ok(resolved) => resolved,
                 Err(problem) => {
-                    console::warn(&problem);
-                    report.problem(problem);
-                    return Ok(false);
+                    run.stop(problem);
+                    return false;
                 }
             };
             results.begin_bare(digest, ctx.branch.clone());
@@ -216,7 +190,7 @@ fn work(
         (Judge::Rules(_), None) => unreachable!("rules that didn't load returned above"),
     };
 
-    let mut run = Run {
+    let mut sorting = Sorting {
         judging,
         ctx,
         staged: None,
@@ -225,12 +199,11 @@ fn work(
         let staged = match staged::gather() {
             Ok(staged) => staged,
             Err(problem) => {
-                console::warn(&problem);
-                report.problem(problem);
-                return Ok(false);
+                run.stop(problem);
+                return false;
             }
         };
-        report.expect(staged.models.len());
+        run.expect(staged.models.len());
         let subjects = staged
             .models
             .into_iter()
@@ -240,14 +213,14 @@ fn work(
             })
             .collect();
         // The rules' context is the staged repository's.
-        run.ctx = staged.repo.context().unwrap_or(run.ctx);
+        sorting.ctx = staged.repo.context().unwrap_or(sorting.ctx);
         let cache = Cache::open(&staged.repo);
         // Entries nobody has used for a month. Nothing depends on this.
         let _ = cache.prune();
-        run.staged = Some((staged.repo, cache));
+        sorting.staged = Some((staged.repo, cache));
         subjects
     } else {
-        inputs::gather(common, report)
+        run.models(common)
             .into_iter()
             .map(|model| Subject {
                 label: model.label(),
@@ -277,109 +250,76 @@ fn work(
     // at --fail-on as any model's finding would, models or none. It is the
     // results' to record; the report counts models.
     let run_reached = too_old.as_ref().is_some_and(|finding| {
-        say_finding("", finding);
+        say_finding(finding);
         reaches(args.fail_on, audit_severity(finding.severity))
     });
 
-    // The first pass: what each model is checked against.
-    let rules_mode = matches!(run.judging, Judging::Rules { .. });
-    let mut outcomes: Vec<Option<Outcome>> = Vec::with_capacity(count);
-    let mut jobs = Vec::new();
-    for (index, subject) in subjects.iter().enumerate() {
-        match verdict(&mut run, subject) {
-            Verdict::Check {
-                profile,
-                entry,
-                key,
-            } => {
-                outcomes.push(None);
-                jobs.push(Job {
-                    index,
-                    profile,
-                    file: entry,
-                    key,
-                });
+    let jobs: Vec<Job<(Subject, Verdict)>> = subjects
+        .into_iter()
+        .map(|subject| {
+            let verdict = verdict(&mut sorting, &subject);
+            Job {
+                label: subject.label.clone(),
+                size: match verdict {
+                    Verdict::Check { .. } => subject.size(sorting.staged.as_ref()),
+                    Verdict::Cached(_) | Verdict::LeftOut(_) => 0,
+                },
+                with: (subject, verdict),
             }
-            decided => outcomes.push(Some(Outcome::decided(decided, subject, rules_mode))),
-        }
-    }
-
-    // The second: load and audit the rest, saying each model in order as soon
-    // as it and every model before it is done.
-    let mut tally = Tally {
+        })
+        .collect();
+    let checking = Checking {
         fail_on: args.fail_on,
-        found: [0; 3],
-        done: 0,
-        flagged: 0,
+        staged: sorting.staged.as_ref(),
+        rules_mode: matches!(sorting.judging, Judging::Rules { .. }),
     };
-    let cores = std::thread::available_parallelism().map_or(1, |cores| cores.get());
-    let workers = jobs.len().min(MAX_MODELS_AT_ONCE).min((cores / 4).max(1));
-    // Two cores left free, as the viewer leaves them, shared by the models
-    // being audited at once.
-    let threads = (cores.saturating_sub(2) / workers.max(1)).max(1);
-    let staged = run.staged.as_ref();
-    let mut said = 0;
-    let mut finished = outcomes.iter().filter(|outcome| outcome.is_some()).count();
-    let mut say_ready = |outcomes: &mut [Option<Outcome>]| {
-        while let Some(outcome) = outcomes.get_mut(said).and_then(Option::take) {
-            let subject = &subjects[said];
-            console::heading(&format!("[{}/{count}] {}", said + 1, subject.label));
-            outcome.record(&mut tally, report, results);
-            said += 1;
-        }
-    };
-    say_ready(&mut outcomes);
-    let next = AtomicUsize::new(0);
-    std::thread::scope(|scope| {
-        let (sender, receiver) = mpsc::channel();
-        for _ in 0..workers {
-            let sender = sender.clone();
-            let (jobs, subjects, next) = (&jobs, &subjects, &next);
-            scope.spawn(move || {
-                while let Some(job) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    let subject = &subjects[job.index];
-                    let outcome = check(job, subject, staged, threads, rules_mode);
-                    if sender.send((job.index, outcome)).is_err() {
-                        break;
-                    }
+    // Failing checks per severity, and the models with one at --fail-on or worse.
+    let mut found = [0u32; 3];
+    let mut flagged = 0usize;
+    run.each(
+        &jobs,
+        |(subject, verdict), turn| checking.model(subject, verdict, turn),
+        |(_, verdict), checked| match (checked, verdict) {
+            (Ok(file), _) => {
+                let counts = counts(&file.findings);
+                for (found, count) in found.iter_mut().zip(counts) {
+                    *found += count;
                 }
-            });
-        }
-        drop(sender);
-        bar.set(finished as f32 / count.max(1) as f32);
-        for (index, outcome) in receiver {
-            outcomes[index] = Some(outcome);
-            finished += 1;
-            bar.set(finished as f32 / count as f32);
-            say_ready(&mut outcomes);
-        }
-    });
+                flagged += usize::from(flags(args.fail_on, counts));
+                results.file(file);
+            }
+            (Err(Stopped::Failed(problem)), Verdict::Check { entry, .. }) => {
+                results.file(unreadable(entry.clone(), problem.clone()));
+            }
+            _ => {}
+        },
+    );
 
     if count > 0 {
         console::say(
             &k::AuditDone {
-                done: tally.done as f64,
-                failed: report.failed() as f64,
+                done: run.count(Status::Done) as f64,
+                failed: run.count(Status::Failed) as f64,
             }
             .text(),
         );
     }
     if let FailOn::At(least) = args.fail_on
-        && tally.flagged > 0
+        && flagged > 0
     {
         console::warn(
             &k::AuditFlagged {
-                count: tally.flagged as f64,
+                count: flagged as f64,
                 severity: tr(severity(least)).into_owned(),
             }
             .text(),
         );
     }
-    report.total("flagged", json!(tally.flagged));
-    report.total("errors", json!(tally.found[Severity::Error.index()]));
-    report.total("warnings", json!(tally.found[Severity::Warning.index()]));
-    report.total("infos", json!(tally.found[Severity::Info.index()]));
-    Ok(tally.flagged > 0 || run_reached)
+    run.total("flagged", json!(flagged));
+    run.total("errors", json!(found[Severity::Error.index()]));
+    run.total("warnings", json!(found[Severity::Warning.index()]));
+    run.total("infos", json!(found[Severity::Info.index()]));
+    flagged > 0 || run_reached
 }
 
 /// Loads Asset Check's rules at `path`, refusing them, saying why, when they
@@ -388,7 +328,7 @@ fn work(
 fn load_rules(
     path: &Path,
     branch: Option<String>,
-    report: &mut Report,
+    run: &mut Run,
     results: &mut ResultsOut,
 ) -> Option<RulesRepo> {
     let rules = match RulesRepo::load(path) {
@@ -399,10 +339,9 @@ fn load_rules(
                 reason: error.error.to_string(),
             }
             .text();
-            console::warn(&problem);
-            report.problem(problem);
+            run.refuse(problem);
             if let Some(finding) = error.too_old(&tool()) {
-                say_finding("", &finding);
+                say_finding(&finding);
                 let digest = std::fs::read(path)
                     .map(|bytes| sha256(&bytes))
                     .unwrap_or_default();
@@ -416,12 +355,10 @@ fn load_rules(
     if errors.is_empty() {
         return Some(rules);
     }
-    let problem = k::rules_refused(path.display().to_string());
-    console::warn(&problem);
+    run.refuse(k::rules_refused(path.display().to_string()));
     for error in &errors {
         console::warn(&format!("  {error}"));
     }
-    report.problem(problem);
     None
 }
 
@@ -439,23 +376,36 @@ fn reaches(fail_on: FailOn, severity: Severity) -> bool {
     }
 }
 
-/// A finding said in a line or two: its severity and what, then how.
-fn say_finding(indent: &str, finding: &Finding) {
-    for line in finding_lines(indent, finding) {
-        line.say();
+/// Failing checks per severity, `[Info, Warning, Error]`.
+fn counts(findings: &[Finding]) -> [u32; 3] {
+    let mut counts = [0; 3];
+    for finding in findings {
+        counts[audit_severity(finding.severity).index()] += 1;
     }
+    counts
 }
 
-fn finding_lines(indent: &str, finding: &Finding) -> [Line; 2] {
-    let line = k::AuditFinding {
-        severity: tr(severity(audit_severity(finding.severity))).into_owned(),
-        text: finding.what.clone(),
-    }
-    .text();
-    [
-        Line::Warn(format!("{indent}{line}")),
-        Line::Warn(format!("{indent}{}", finding.how)),
-    ]
+/// The worst severity `counts` has any of.
+fn worst(counts: [u32; 3]) -> Option<Severity> {
+    let any = |severity: &Severity| counts[severity.index()] > 0;
+    Severity::ALL.into_iter().filter(any).max()
+}
+
+/// Whether a model with these findings fails a run that fails on `fail_on`.
+fn flags(fail_on: FailOn, counts: [u32; 3]) -> bool {
+    worst(counts).is_some_and(|worst| reaches(fail_on, worst))
+}
+
+/// A finding about the run, said in two lines: its severity and what, then how.
+fn say_finding(finding: &Finding) {
+    console::warn(
+        &k::AuditFinding {
+            severity: tr(severity(audit_severity(finding.severity))).into_owned(),
+            text: finding.what.clone(),
+        }
+        .text(),
+    );
+    console::warn(&finding.how);
 }
 
 /// The profile `--profile` names, and the digest results record it by: the
@@ -496,137 +446,84 @@ fn sha256(bytes: &[u8]) -> String {
 
 /// What one model is checked against, once its rules are worked out.
 enum Verdict {
-    /// Check it against this profile; `entry` is its results entry so far.
+    /// Check it against this profile; `entry` is its results entry so far: path,
+    /// type, profile and stage.
     Check {
         profile: Arc<AuditProfile>,
         entry: FileResult,
         /// Where a `--staged` run caches it.
         key: Option<CacheKey>,
     },
-    /// Already decided: the cache has it.
-    Decided { entry: FileResult, cached: bool },
+    /// The cache has its results already.
+    Cached(FileResult),
     /// Not this tool's to check (another checker's, or no category's): why.
     LeftOut(String),
 }
 
-/// A model the second pass loads and audits.
-struct Job {
-    /// Its place among the run's models.
-    index: usize,
-    profile: Arc<AuditProfile>,
-    /// Its results entry so far: path, type, profile and stage.
-    file: FileResult,
-    key: Option<CacheKey>,
+/// What every model is checked with.
+struct Checking<'a> {
+    fail_on: FailOn,
+    /// The repository a `--staged` run reads, and its cache.
+    staged: Option<&'a (Repo, Cache)>,
+    /// Checked against Asset Check's rules, so each model says the type it got.
+    rules_mode: bool,
 }
 
-/// One line held back until its model's turn to be said.
-enum Line {
-    /// A result, on standard output.
-    Say(String),
-    /// A problem, on standard error.
-    Warn(String),
-}
-
-impl Line {
-    fn say(&self) {
-        match self {
-            Line::Say(text) => console::say(text),
-            Line::Warn(text) => console::warn(text),
-        }
-    }
-}
-
-/// What one model came to: what to say about it, and what to record.
-struct Outcome {
-    lines: Vec<Line>,
-    /// Its report entry, everything but the counts the run's tally adds.
-    entry: Entry,
-    end: End,
-}
-
-enum End {
-    /// Checked, or decided without a check; its results entry is complete.
-    Done(FileResult),
-    /// It could not be checked: its results entry so far, and why.
-    Failed(FileResult, String),
-    /// Not this tool's to check: why.
-    LeftOut(String),
-}
-
-impl Outcome {
-    fn new(label: &str) -> Self {
-        Self {
-            lines: Vec::new(),
-            entry: Entry::new(label),
-            end: End::LeftOut(String::new()),
-        }
-    }
-
-    fn say(&mut self, text: String) {
-        self.lines.push(Line::Say(format!("  {text}")));
-    }
-
-    /// The outcome of a model the first pass already decided.
-    fn decided(verdict: Verdict, subject: &Subject, rules_mode: bool) -> Self {
-        let mut outcome = Outcome::new(&subject.label);
-        match verdict {
-            Verdict::LeftOut(reason) => {
-                outcome.say(reason.clone());
-                outcome.end = End::LeftOut(reason);
+impl Checking<'_> {
+    /// Check one model: its results entry, complete.
+    fn model(
+        &self,
+        subject: &Subject,
+        verdict: &Verdict,
+        turn: &Turn<'_>,
+    ) -> Result<FileResult, Stopped> {
+        let file = match verdict {
+            Verdict::LeftOut(reason) => return Err(Stopped::Skipped(reason.clone())),
+            Verdict::Cached(file) => {
+                self.describe(file, turn);
+                turn.say(tr(k::AUDIT_CACHED).into_owned());
+                turn.set("cached", json!(true));
+                // The lines a fresh check prints, from what the cache kept.
+                for finding in &file.findings {
+                    turn.say(cached_line(finding));
+                }
+                file.clone()
             }
-            Verdict::Decided {
-                entry: file,
-                cached,
+            Verdict::Check {
+                profile,
+                entry,
+                key,
             } => {
-                if rules_mode {
-                    outcome.describe(&file);
-                }
-                if cached {
-                    outcome.say(tr(k::AUDIT_CACHED).into_owned());
-                    outcome.entry.set("cached", json!(true));
-                    // The lines a fresh check prints, from what the cache kept.
-                    for finding in &file.findings {
-                        outcome.say(cached_line(finding));
-                    }
-                } else {
-                    for finding in &file.findings {
-                        outcome.lines.extend(finding_lines("  ", finding));
-                    }
-                }
-                outcome.end = End::Done(file);
+                self.describe(entry, turn);
+                self.audit(subject, profile, entry, key.as_ref(), turn)?
             }
-            Verdict::Check { .. } => unreachable!("a model to check is the second pass's"),
-        }
-        outcome
-    }
-
-    /// It could not be checked: say so, and end there.
-    fn fail(&mut self, subject: &Subject, file: FileResult, problem: String) {
-        self.lines.push(Line::Warn(format!(
-            "  {}",
-            k::AuditFailed {
-                file: subject.label.clone(),
-                problem: problem.clone()
-            }
-            .text()
-        )));
-        self.end = End::Failed(file, problem);
+        };
+        let counts = counts(&file.findings);
+        turn.set("flagged", json!(flags(self.fail_on, counts)));
+        turn.set("worst", json!(worst(counts)));
+        turn.set("errors", json!(counts[Severity::Error.index()]));
+        turn.set("warnings", json!(counts[Severity::Warning.index()]));
+        turn.set("infos", json!(counts[Severity::Info.index()]));
+        Ok(file)
     }
 
     /// Say the type the rules gave a model and why, or that it gets its
     /// category's defaults, and the later types it also meets; and record them
     /// in its report entry.
-    fn describe(&mut self, file: &FileResult) {
+    fn describe(&self, file: &FileResult, turn: &Turn<'_>) {
+        if !self.rules_mode {
+            return;
+        }
         let why: Vec<String> = file.matched.iter().map(MatchedEntry::describe).collect();
-        self.entry.set("category", json!(file.category));
-        self.entry.set("type", json!(file.kind));
-        self.entry.set("matched", json!(why));
-        self.entry.set("also_matches", json!(file.also_matches));
-        self.entry.set("mode", json!(file.mode));
+        turn.set("category", json!(file.category));
+        turn.set("type", json!(file.kind));
+        turn.set("matched", json!(why));
+        turn.set("also_matches", json!(file.also_matches));
+        turn.set("mode", json!(file.mode));
         let Some(mode) = file.mode else {
             return;
         };
-        self.say(match &file.kind {
+        turn.say(match &file.kind {
             Some(kind) => k::AuditCheckedAs {
                 kind: kind.clone(),
                 why: why.join("; "),
@@ -641,31 +538,78 @@ impl Outcome {
             }
         });
         if mode == Mode::Enforce {
-            self.say(tr(k::AUDIT_ENFORCED).into_owned());
+            turn.say(tr(k::AUDIT_ENFORCED).into_owned());
         }
         if !file.also_matches.is_empty() {
-            self.say(k::audit_also_meets(file.also_matches.join(", ")));
+            turn.say(k::audit_also_meets(file.also_matches.join(", ")));
         }
     }
 
-    /// Say it, and record it in the tally, the report and the results.
-    fn record(self, tally: &mut Tally, report: &mut Report, results: &mut ResultsOut) {
-        for line in &self.lines {
-            line.say();
-        }
-        let mut entry = self.entry;
-        match self.end {
-            End::Done(file) => {
-                tally.add(&mut entry, &file.findings);
-                report.add(Status::Done, entry, None);
-                results.file(file);
+    /// Load and audit one model: its results entry with what was found.
+    fn audit(
+        &self,
+        subject: &Subject,
+        profile: &AuditProfile,
+        entry: &FileResult,
+        key: Option<&CacheKey>,
+        turn: &Turn<'_>,
+    ) -> Result<FileResult, Stopped> {
+        // The content: the file, or what is staged of it. A temporary copy is
+        // removed when `_copy` goes, after the load.
+        let (path, _copy) = match (&subject.source, self.staged) {
+            (Source::File(path), _) => (path.clone(), None),
+            (Source::Staged(file), Some((repo, _))) => {
+                let checked = repo
+                    .content(file)
+                    .map_err(|error| k::staged_unreadable(error.to_string()))?;
+                (checked.path().to_path_buf(), Some(checked))
             }
-            End::Failed(file, problem) => {
-                results.file(unreadable(file, problem.clone()));
-                report.add(Status::Failed, entry, Some(problem));
+            (Source::Staged(_), None) => {
+                unreachable!("a staged model comes with its repository")
             }
-            End::LeftOut(reason) => report.add(Status::Skipped, entry, Some(reason)),
+        };
+        let loaded = load::load(&path, &|fraction| turn.progress(fraction * LOADED))?;
+        for warning in &loaded.warnings {
+            turn.warn(warning.clone());
         }
+
+        let input = AuditInput {
+            model: &loaded.model,
+            extras: loaded.extras.as_ref(),
+        };
+        let options = RunOptions {
+            cancel: None,
+            threads: turn.threads,
+        };
+        let audit = review_audit::run(input, profile, None, options)
+            .map_err(|error| explain_audit_error(&error))?;
+        let document = to_value(
+            &audit,
+            &loaded.model,
+            loaded.extras.as_ref(),
+            profile,
+            &ReportSource {
+                file: subject.label.clone(),
+                generator: generator(),
+                created_unix: now_unix(),
+            },
+        )
+        .map_err(|error| explain_audit_error(&error))?;
+
+        for line in summary_lines(&audit) {
+            turn.say(line);
+        }
+        let mut file = entry.clone();
+        file.findings = results::findings(&audit, &loaded.model, profile);
+        if let (Some(key), Some((_, cache))) = (key, self.staged) {
+            // A cache that cannot be written costs the next run time, not this
+            // one its answer.
+            let _ = cache.put(key, &file);
+        }
+        turn.set("passed", json!(audit.summary.passed));
+        turn.set("not_evaluated", json!(audit.summary.not_evaluated));
+        turn.set("audit", document);
+        Ok(file)
     }
 }
 
@@ -690,131 +634,11 @@ fn cached_line(finding: &Finding) -> String {
     }
 }
 
-impl Tally {
-    /// Count a checked model's findings into its report entry and the run's
-    /// totals, and flag it if any reaches `--fail-on`.
-    fn add(&mut self, entry: &mut Entry, findings: &[Finding]) {
-        let mut counts = [0u32; 3];
-        let mut worst: Option<Severity> = None;
-        for finding in findings {
-            let level = audit_severity(finding.severity);
-            counts[level.index()] += 1;
-            worst = worst.max(Some(level));
-        }
-        for level in Severity::ALL {
-            self.found[level.index()] += counts[level.index()];
-        }
-        let reached = worst.is_some_and(|worst| reaches(self.fail_on, worst));
-        self.flagged += usize::from(reached);
-        self.done += 1;
-        entry.set("flagged", json!(reached));
-        entry.set("worst", json!(worst));
-        entry.set("errors", json!(counts[Severity::Error.index()]));
-        entry.set("warnings", json!(counts[Severity::Warning.index()]));
-        entry.set("infos", json!(counts[Severity::Info.index()]));
-    }
-}
-
-/// Load and audit one model: the second pass's work, on a worker thread.
-/// `threads` is this audit's share of the cores.
-fn check(
-    job: &Job,
-    subject: &Subject,
-    staged: Option<&(Repo, Cache)>,
-    threads: usize,
-    rules_mode: bool,
-) -> Outcome {
-    let mut outcome = Outcome::new(&subject.label);
-    if rules_mode {
-        outcome.describe(&job.file);
-    }
-    let failed = |mut outcome: Outcome, problem: String| {
-        outcome.fail(subject, job.file.clone(), problem);
-        outcome
-    };
-
-    // The content: the file, or what is staged of it. A temporary copy is
-    // removed when `_copy` goes, after the load.
-    let content = match (&subject.source, staged) {
-        (Source::File(path), _) => Ok((path.clone(), None)),
-        (Source::Staged(file), Some((repo, _))) => repo
-            .content(file)
-            .map(|checked| (checked.path().to_path_buf(), Some(checked)))
-            .map_err(|error| k::staged_unreadable(error.to_string())),
-        (Source::Staged(_), None) => unreachable!("a staged model comes with its repository"),
-    };
-    let (path, _copy) = match content {
-        Ok(content) => content,
-        Err(problem) => return failed(outcome, problem),
-    };
-    let loaded = match load::load(&path, &|_| {}) {
-        Ok(loaded) => loaded,
-        Err(problem) => return failed(outcome, problem),
-    };
-    for warning in &loaded.warnings {
-        outcome
-            .lines
-            .push(Line::Warn(format!("  {}", k::warning(warning.clone()))));
-        outcome.entry.notice(warning.clone());
-    }
-
-    let profile = &job.profile;
-    let audit = review_audit::run(
-        AuditInput {
-            model: &loaded.model,
-            extras: loaded.extras.as_ref(),
-        },
-        profile,
-        None,
-        RunOptions {
-            cancel: None,
-            threads,
-        },
-    );
-    let audit = match audit {
-        Ok(audit) => audit,
-        Err(error) => return failed(outcome, explain_audit_error(&error)),
-    };
-    let document = to_value(
-        &audit,
-        &loaded.model,
-        loaded.extras.as_ref(),
-        profile,
-        &ReportSource {
-            file: subject.label.clone(),
-            generator: generator(),
-            created_unix: now_unix(),
-        },
-    );
-    let document = match document {
-        Ok(document) => document,
-        Err(error) => return failed(outcome, explain_audit_error(&error)),
-    };
-
-    for line in summary_lines(&audit) {
-        outcome.say(line);
-    }
-    let mut file = job.file.clone();
-    file.findings = results::findings(&audit, &loaded.model, profile);
-    if let (Some(key), Some((_, cache))) = (&job.key, staged) {
-        // A cache that cannot be written costs the next run time, not this
-        // one its answer.
-        let _ = cache.put(key, &file);
-    }
-    outcome.entry.set("passed", json!(audit.summary.passed));
-    outcome
-        .entry
-        .set("not_evaluated", json!(audit.summary.not_evaluated));
-    outcome.entry.set("audit", document);
-    outcome.end = End::Done(file);
-    outcome
-}
-
 /// Work out what `subject` is checked against: its profile, or why it is not
 /// checked - and, in a `--staged` run, whether the cache already has it.
-fn verdict(run: &mut Run<'_>, subject: &Subject) -> Verdict {
-    let path = results_path(&run.ctx, subject);
-    let (rules, matcher, profiles) = match &mut run.judging {
+fn verdict(sorting: &mut Sorting<'_>, subject: &Subject) -> Verdict {
+    let path = results_path(&sorting.ctx, subject);
+    let (rules, matcher, profiles) = match &mut sorting.judging {
         Judging::Profile { profile } => {
             return Verdict::Check {
                 profile: profile.clone(),
@@ -831,8 +655,8 @@ fn verdict(run: &mut Run<'_>, subject: &Subject) -> Verdict {
     // A staged model is matched by its repository path; one on the line by
     // where it is, which the context makes repository-relative.
     let asset = match &subject.source {
-        Source::Staged(file) => run.ctx.asset(Path::new(&file.path)),
-        Source::File(file) => run
+        Source::Staged(file) => sorting.ctx.asset(Path::new(&file.path)),
+        Source::File(file) => sorting
             .ctx
             .asset(&std::path::absolute(file).unwrap_or_else(|_| file.clone())),
     };
@@ -868,14 +692,11 @@ fn verdict(run: &mut Run<'_>, subject: &Subject) -> Verdict {
         })
         .clone();
 
-    let key = match (&subject.source, &run.staged) {
+    let key = match (&subject.source, &sorting.staged) {
         (Source::Staged(file), Some((_, cache))) => {
             let key = CacheKey::new(&file.path, &file.blob, rules.digest(), &tool());
             if let Some(cached) = cache.get(&key) {
-                return Verdict::Decided {
-                    entry: cached,
-                    cached: true,
-                };
+                return Verdict::Cached(cached);
             }
             Some(key)
         }

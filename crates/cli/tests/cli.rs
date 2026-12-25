@@ -57,6 +57,57 @@ fn text(path: &Path) -> &str {
     path.to_str().expect("a UTF-8 path")
 }
 
+/// Several models are worked on at once, and what is said, reported and listed
+/// reads as if they had been done one after another. The first one here takes far
+/// longer than all the rest.
+#[test]
+fn models_worked_on_at_once_are_said_and_reported_in_their_order() {
+    let Some(cube) = cube() else { return };
+    let folder = scratch("at-once");
+    let mut models = vec![cube.with_file_name("Triceratops.fbx")];
+    for name in ["d", "c", "b", "a"] {
+        let copy = folder.join(format!("{name}.fbx"));
+        std::fs::copy(&cube, &copy).expect("a copy of the cube");
+        models.push(copy);
+    }
+    let out = folder.join("out");
+    let report_path = folder.join("report.json");
+    let mut line = vec!["optimize", "--lods", "50%", "--out", text(&out)];
+    line.extend(["--report", text(&report_path)]);
+    line.extend(models.iter().map(|model| text(model)));
+    let output = run(&line);
+    assert_eq!(status(&output), 0, "{}", stdout(&output));
+
+    let wrote = |model: &PathBuf| {
+        let name = model.file_name().expect("a name");
+        out.join(name).display().to_string()
+    };
+    let said = stdout(&output);
+    let mut lines = said.lines().skip(1);
+    for (index, model) in models.iter().enumerate() {
+        let heading = format!("[{}/5] {}", index + 1, model.display());
+        assert_eq!(lines.next(), Some(heading.as_str()), "{said}");
+        for start in ["  LOD0: ", "  LOD1: "] {
+            let level = lines.next().unwrap_or_default();
+            assert!(level.starts_with(start), "{level}: {said}");
+        }
+        let written = format!("  Wrote {}", wrote(model));
+        assert_eq!(lines.next(), Some(written.as_str()), "{said}");
+    }
+    assert!(lines.next().is_some_and(|done| done.starts_with("Done: 5")));
+
+    let report = report(&report_path);
+    let files: Vec<&str> = report["results"]
+        .as_array()
+        .expect("results")
+        .iter()
+        .filter_map(|result| result["file"].as_str())
+        .collect();
+    assert_eq!(files, models.iter().map(|m| text(m)).collect::<Vec<_>>());
+    let outputs: Vec<String> = models.iter().map(wrote).collect();
+    assert_eq!(report["outputs"], json!(outputs));
+}
+
 /// A whole set of parts in one call: each line of a `--jobs` list is a model with
 /// its own target and folder, on top of the command line's options; and a line
 /// that cannot be followed stops the run before any model is read, naming it.
