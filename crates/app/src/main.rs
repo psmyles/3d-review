@@ -1049,20 +1049,10 @@ impl ApplicationHandler<UserEvent> for App {
                 self.handle_mouse_input(state, button, egui_consumed);
             }
             WindowEvent::CursorMoved { position, .. } => {
-                self.handle_cursor_moved(position, &window)
+                self.handle_cursor_moved(position, window.inner_size());
             }
-            WindowEvent::CursorLeft { .. } => {
-                self.drag_mode = None;
-                self.pending_drag = None;
-                self.flycam.release_all();
-                self.last_pointer_position = None;
-                // A press the pointer carried out of the window is not a click,
-                // and nothing is hovered once there is no pointer over the
-                // viewport to hover with.
-                self.click_press = None;
-                self.hover_pending = None;
-                self.set_hover(None);
-            }
+            WindowEvent::CursorLeft { .. } => self.handle_pointer_left(),
+            WindowEvent::Focused(false) => self.end_drag(),
             WindowEvent::MouseWheel { delta, .. } => self.handle_mouse_wheel(delta, egui_consumed),
             WindowEvent::PinchGesture { delta, .. } => {
                 self.handle_pinch_gesture(delta, egui_consumed);
