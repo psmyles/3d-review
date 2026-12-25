@@ -66,6 +66,16 @@ ui-audit-profile = Profile
 ui-audit-what = What this checks
 ui-audit-why = Why it matters
 ui-audit-fix = How to fix it
+# The button under "How to fix it", for a finding the Opt workspace has an
+# operation for: { $operation } is that operation's name, as Opt lists it.
+ui-audit-fix-in-opt = Add { $operation } in Opt
+ui-audit-fix-in-opt-description = Goes to the Opt workspace with this operation added and its
+    settings open, so you can try it on the model. The file you opened stays as it is:
+    export from Opt to save the result.
+# The same button when the operation is already in the list.
+ui-audit-fix-in-opt-listed = Show { $operation } in Opt
+ui-audit-fix-in-opt-listed-description = This operation is already in the Opt workspace's
+    list. Goes there and opens its settings.
 ui-audit-objects = Parts
     .description = Click a part to show only its problems.
 ui-audit-scene-wide = The whole file

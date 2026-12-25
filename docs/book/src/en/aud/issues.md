@@ -53,3 +53,16 @@ selects the part as usual.
 
 In the Scene tab, each part with a finding carries a dot in the colour of its
 worst one.
+
+## Fixing it in Opt
+
+The [Opt workspace](../opt/index.md) can put some findings right: degenerate
+triangles, unwelded points, missing or inside-out normals, mostly hard edges, too
+many triangles, a missing LOD, stretched UVs and heavy collision meshes. **How to
+fix it** in the Inspector names the operation, and the button below it, such as
+**Add Filter Triangles in Opt**, goes to Opt with that operation added to the list
+and its settings open. If the operation is already in the list, the button shows it
+instead of adding another.
+
+Opt works on a copy, so neither the file you opened nor the Issues list changes. To
+check the result, export it from Opt and open the exported file.
