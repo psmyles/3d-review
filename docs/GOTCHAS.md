@@ -142,6 +142,12 @@ bake, `recompute_bounds` — therefore sees the bind pose. `model.bounds` is mea
 through `review_model::anim` at import, and the Opt workspace (which shows the bind
 pose on purpose) passes no pose.
 
+Passing no pose draws the buffers, so a program that forgets one shows every skinned
+model as it was bound: a character lying flat, limbs splayed, where the viewer has it
+standing. With no clip on, hand over `anim::rest_deform`, which is `None` only for a
+model that needs none. The viewer evaluates the same pose on buffers it keeps for
+playback, and a test in `frame.rs` holds the two equal.
+
 Every *box* is measured in the pose on screen, never from the buffer: for a model
 that deforms, `ModelData::visible_bounds` (Visible Only) goes through
 `anim::visible_rest_bounds` and `selection_bounds` (Only Selection, and `F` on a
@@ -531,8 +537,10 @@ The decoders accept 30000 px, but D3D11 and Metal stop at 16384. A refused
 upload used to fail every frame's material sync — the 3D view stopped drawing —
 and rebuild the whole CPU mip chain on each redraw. `Texture::rgba8_mipped_or_white`
 drops the levels above `max_image_size_2d` from the image's chain and makes the
-first that fits the base, and a refused upload still caches its fallback against
-the decoded image so it is not retried every frame.
+first that fits the base. An upload that is refused all the same, for want of
+memory, costs that texture alone: the slot draws its fallback, the refusal is
+remembered for as long as the decoded image is, so nothing retries it, and
+`Renderer::take_refused_textures` names the file once for the viewer's notice.
 
 ---
 
@@ -1896,13 +1904,14 @@ on demand.
 ### A second renderer on one windowless GPU ran out of shaders
 
 sokol's resource pools are fixed at `sg_setup`, and its defaults (32 shaders, 64
-pipelines) fit the viewer's one `Renderer`. Every pipeline here owns its shader and
+pipelines) have room for one `Renderer`. Every pipeline here owns its shader and
 one renderer creates about twenty, so the preview session's renderer — opened beside
 the thumbnail viewport's in the same host — failed every pipeline with
 `SHADER_POOL_EXHAUSTED` (sokol log item 156; a release build logs only the number).
-`Gpu::headless` therefore sizes every pool for `HEADLESS_RENDERERS` (8) renderers.
-The Explorer preview host can hold two panes and would have hit it too. A message
-that reads only `sg: [id N]` is an index into sokol_gfx.h's `_SG_LOG_ITEMS` list.
+The viewer then hit the same wall from the other side: 128 images are gone after a
+few dozen textures. So every `Gpu` takes all six pools at eight times the default
+(`POOL_SCALE`). A message that reads only `sg: [id N]` is an index into
+sokol_gfx.h's `_SG_LOG_ITEMS` list.
 
 ### sokol's Metal swapchain pass takes nothing but a real drawable
 

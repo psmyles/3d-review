@@ -56,7 +56,7 @@ impl SceneGpu {
             frame,
             scene,
             camera,
-            self.targets(),
+            self.target_set(TargetSetId::Primary)?,
             BackbufferRect {
                 x: viewport.x,
                 y: viewport.y,
@@ -68,7 +68,7 @@ impl SceneGpu {
             frame,
             uv,
             uv_camera,
-            self.split_targets(),
+            self.target_set(TargetSetId::Split)?,
             BackbufferRect {
                 x: viewport.x + half,
                 y: viewport.y,

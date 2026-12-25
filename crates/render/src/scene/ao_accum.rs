@@ -98,11 +98,13 @@ impl AoKey {
         size: (u32, u32),
     ) -> Self {
         Self {
-            view: camera.view_matrix_for(scene.projection).to_cols_array_2d(),
-            proj: camera
-                .projection_matrix(scene.projection)
+            view: camera
+                .view_matrix_for(scene.look.projection)
                 .to_cols_array_2d(),
-            gtao: scene.gtao,
+            proj: camera
+                .projection_matrix(scene.look.projection)
+                .to_cols_array_2d(),
+            gtao: scene.look.gtao,
             model_revision: scene.model_revision,
             pose_revision: scene.pose_revision,
             visibility_generation,

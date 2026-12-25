@@ -1,7 +1,17 @@
 //! Semantic color tokens. Names describe the *role* a color plays, not its hue,
 //! so a re-theme only touches this block.
+//!
+//! The colours of the 3D scene's own overlays and ramps are the renderer's
+//! ([`scene_colors`]), because the render engine and the file-browser previews draw
+//! in them too and have no theme. Their tokens here refer to those.
 
 use egui::Color32;
+use review_render::scene_colors;
+
+/// The token of a colour the renderer defines.
+const fn scene([r, g, b]: [u8; 3]) -> Color32 {
+    Color32::from_rgb(r, g, b)
+}
 
 // ── Surfaces ────────────────────────────────────────────────────────────
 /// Toolbar and status-bar background.
@@ -26,10 +36,9 @@ pub const DIMENSION_LABEL_Z: Color32 = Color32::from_rgb(96, 178, 244);
 pub const ACCENT: Color32 = Color32::from_rgb(66, 103, 163);
 /// Outline on a selected swatch / selection stroke.
 pub const SELECTION_STROKE: Color32 = Color32::from_rgb(88, 135, 217);
-/// Viewport selection highlight: the outline drawn around the Outliner-selected
-/// node / material in the 3D scene. A punchy orange so it reads against an
-/// arbitrary model surface and the grey wireframe.
-pub const SELECTION_OUTLINE: Color32 = Color32::from_rgb(255, 140, 35);
+/// Viewport selection highlight: the fill over the Outliner-selected node /
+/// material in the 3D scene, and the tint of a selected bone.
+pub const SELECTION_OUTLINE: Color32 = scene(scene_colors::SELECTION);
 /// How opaque the viewport's selection fill is. The highlight persists for as
 /// long as something is selected, so this is the level it holds throughout.
 ///
@@ -42,26 +51,10 @@ pub const SELECTION_OUTLINE: Color32 = Color32::from_rgb(255, 140, 35);
 pub const SELECTION_FILL_OPACITY: f32 = 0.45;
 /// Viewport hover highlight: the tint over whatever a click would select while
 /// the Select tool is active.
-///
-/// A pale red, deliberately across the colour wheel from
-/// [`SELECTION_OUTLINE`]'s orange rather than a lighter shade of it: the two
-/// fills sit side by side the moment the pointer rests next to something already
-/// selected, and at these opacities a difference in *lightness* alone is not
-/// enough to tell "would be selected" from "is selected". Equal green and blue
-/// keep it a clean red with no orange cast to drift back toward the selection.
-///
-/// Its alpha is the fill opacity, stated the same way [`SELECTION_FILL_OPACITY`]
-/// is — the renderer reads straight RGBA, so this is written premultiplied-free
-/// as an RGB constant plus its own opacity below.
-pub const HOVER_HIGHLIGHT: Color32 = Color32::from_rgb(255, 135, 135);
-/// How opaque the hover tint is: firm enough to notice without looking for it,
-/// and clearly under [`SELECTION_FILL_OPACITY`].
-///
-/// The gap is deliberate and does its own work. Hue already separates the two
-/// (pale red against orange), but a preview that is also visibly *lighter* than
-/// a selection says which is which even where the two fills meet, or where a
-/// model's own colour pulls one of the hues toward the other.
-pub const HOVER_FILL_OPACITY: f32 = 0.28;
+pub const HOVER_HIGHLIGHT: Color32 = scene(scene_colors::HOVER);
+/// How opaque the hover tint is: clearly under [`SELECTION_FILL_OPACITY`], so a
+/// preview is also visibly lighter than a selection.
+pub const HOVER_FILL_OPACITY: f32 = scene_colors::HOVER_FILL_OPACITY;
 /// Hover fill for custom-painted tiles (icon tiles, mode segments).
 pub const HOVER_BG: Color32 = Color32::from_rgb(54, 56, 61);
 /// Gradient line drawn along the top of a hovered toolbar/status-bar icon tile
@@ -121,18 +114,16 @@ pub const AUDIT_SKIPPED: Color32 = Color32::from_gray(128);
 pub const AUDIT_FILL_OPACITY: f32 = 0.65;
 /// How strongly an offending edge or dot shows where the surface hides it.
 pub const AUDIT_HIDDEN_OPACITY: f32 = 0.3;
-/// The density heat maps' three ramp stops: below the target, on it, above it.
-/// Gamma rgb, like every overlay colour.
-pub const HEAT_LOW: Color32 = Color32::from_rgb(70, 130, 255);
-pub const HEAT_TARGET: Color32 = Color32::from_rgb(80, 215, 100);
-pub const HEAT_HIGH: Color32 = Color32::from_rgb(255, 80, 64);
-/// The overdraw views' four ramp stops, low to high (one layer / one shaded
-/// pixel, up to the ramp's top), and the colour where no surface is drawn.
-pub const OVERDRAW_1: Color32 = Color32::from_rgb(30, 70, 150);
-pub const OVERDRAW_2: Color32 = Color32::from_rgb(60, 190, 110);
-pub const OVERDRAW_3: Color32 = Color32::from_rgb(245, 205, 60);
-pub const OVERDRAW_4: Color32 = Color32::from_rgb(255, 70, 55);
-pub const OVERDRAW_EMPTY: Color32 = Color32::from_rgb(14, 14, 16);
+/// The heat maps' three ramp stops, for the legend: below the target, on it,
+/// above it.
+pub const HEAT_LOW: Color32 = scene(scene_colors::HEAT_LOW);
+pub const HEAT_TARGET: Color32 = scene(scene_colors::HEAT_TARGET);
+pub const HEAT_HIGH: Color32 = scene(scene_colors::HEAT_HIGH);
+/// The overdraw views' four ramp stops, for the legend, low to high.
+pub const OVERDRAW_1: Color32 = scene(scene_colors::OVERDRAW_1);
+pub const OVERDRAW_2: Color32 = scene(scene_colors::OVERDRAW_2);
+pub const OVERDRAW_3: Color32 = scene(scene_colors::OVERDRAW_3);
+pub const OVERDRAW_4: Color32 = scene(scene_colors::OVERDRAW_4);
 /// The digits on the toolbar's findings-count pill, dark on the bright pill.
 pub const AUDIT_BUBBLE_TEXT: Color32 = Color32::from_rgb(20, 20, 22);
 /// A scene-tree row the type filter is hiding, kept visible only because a
@@ -204,22 +195,18 @@ pub const GIZMO_RESET_HOVERED: Color32 = Color32::from_gray(225);
 // reset lands on a swatch that stays highlighted (the swatch row marks the
 // entry exactly equal to the selected color).
 /// Default face-normal line color.
-pub const FACE_NORMAL_DEFAULT: Color32 = Color32::from_rgb(255, 27, 27);
+pub const FACE_NORMAL_DEFAULT: Color32 = scene(scene_colors::FACE_NORMAL);
 /// Default vertex-normal line color.
-pub const VERTEX_NORMAL_DEFAULT: Color32 = Color32::from_rgb(32, 224, 232);
-/// Default wireframe line color (60% grey).
-pub const WIREFRAME_DEFAULT: Color32 = Color32::from_gray(100);
-/// Default bounding-box edge color (a distinct amber that reads against the
-/// shaded model and the grid).
-pub const BOUNDING_BOX_DEFAULT: Color32 = Color32::from_rgb(255, 205, 64);
-/// Default UV-seam edge color: the bright green a DCC tool marks texture
-/// borders in. The seam lines are the same 1px the wireframe is, so the color
-/// is all that separates them — hence one that no other overlay default uses.
-pub const UV_SEAM_DEFAULT: Color32 = Color32::from_rgb(29, 255, 27);
+pub const VERTEX_NORMAL_DEFAULT: Color32 = scene(scene_colors::VERTEX_NORMAL);
+/// Default wireframe line color.
+pub const WIREFRAME_DEFAULT: Color32 = scene(scene_colors::WIREFRAME);
+/// Default bounding-box edge color.
+pub const BOUNDING_BOX_DEFAULT: Color32 = scene(scene_colors::BOUNDING_BOX);
+/// Default UV-seam edge color.
+pub const UV_SEAM_DEFAULT: Color32 = scene(scene_colors::UV_SEAM);
 
-/// Default skeleton-overlay bone color: a bright cyan-blue that separates
-/// from both skin tones and the orange selection highlight.
-pub const SKELETON_DEFAULT: Color32 = Color32::from_rgb(89, 184, 255);
+/// Default skeleton-overlay bone color.
+pub const SKELETON_DEFAULT: Color32 = scene(scene_colors::SKELETON);
 
 /// Swatch palette offered for the skeleton bone color row: the default,
 /// white, black, amber, magenta, green.
@@ -254,8 +241,8 @@ pub const UV_SEAM_SWATCHES: [Color32; 6] = [
     Color32::from_rgb(32, 224, 232),
 ];
 
-/// Collision meshes' edges: a physics-debug green, apart from every other line.
-pub const COLLIDER_DEFAULT: Color32 = Color32::from_rgb(64, 230, 120);
+/// Default color of collision meshes' edges.
+pub const COLLIDER_DEFAULT: Color32 = scene(scene_colors::COLLIDER);
 
 /// Swatch palette offered for the collider color row: green (default), cyan,
 /// amber, magenta, white.
@@ -267,8 +254,8 @@ pub const COLLIDER_SWATCHES: [Color32; 5] = [
     Color32::WHITE,
 ];
 
-/// Swatch palette offered for the wireframe color row: 60% grey (default),
-/// black, red, cyan, green, white.
+/// Swatch palette offered for the wireframe color row: grey (default), black,
+/// red, cyan, green, white.
 pub const WIREFRAME_SWATCHES: [Color32; 6] = [
     WIREFRAME_DEFAULT,
     Color32::BLACK,

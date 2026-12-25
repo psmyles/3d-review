@@ -21,7 +21,7 @@ use std::ffi::CStr;
 
 use sokol::gfx as sg;
 
-use super::error::{GpuResult, ResourceKind, require_valid};
+use super::error::{GpuResult, ResourceKind};
 use super::format::{Format, SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT};
 use super::make;
 
@@ -87,57 +87,52 @@ impl ColorTarget {
         sample_count: u32,
         label: &CStr,
     ) -> GpuResult<Self> {
-        let name = label.to_str().unwrap_or("target");
-        let (width, height) = (width.max(1), height.max(1));
         let sample_count = sample_count.max(1);
-
-        let image = make_image(
-            width,
-            height,
-            format,
+        // Each image is checked before a view is made of it, and everything made so
+        // far is in `target`, whose `Drop` frees it if a later step fails.
+        let mut target = Self {
+            image: make_image(
+                width.max(1),
+                height.max(1),
+                format,
+                sample_count,
+                Attachment::Color,
+                label,
+            )?,
+            attachment: sg::View::new(),
+            resolve: None,
+            texture: sg::View::new(),
+            width: width.max(1),
+            height: height.max(1),
             sample_count,
-            Attachment::Color,
-            label,
-        );
-        let mut attachment_desc = sg::ViewDesc::new();
-        attachment_desc.color_attachment.image = image;
-        attachment_desc.label = label.as_ptr();
-        let attachment = sg::make_view(&attachment_desc);
+        };
+        target.attachment = make_view(label, |view| view.color_attachment.image = target.image)?;
 
         // At 2×+ the attached image is multisampled, which cannot back a texture
         // view; the single-sample twin does, and takes the pass's resolve.
-        let resolve = (sample_count > 1).then(|| {
-            let resolve_image = make_image(width, height, format, 1, Attachment::Resolve, label);
-            let mut desc = sg::ViewDesc::new();
-            desc.resolve_attachment.image = resolve_image;
-            desc.label = label.as_ptr();
-            let mut attachment_desc = sg::ViewDesc::new();
-            attachment_desc.color_attachment.image = resolve_image;
-            attachment_desc.label = label.as_ptr();
-            Resolve {
-                image: resolve_image,
-                view: sg::make_view(&desc),
-                attachment: sg::make_view(&attachment_desc),
-            }
-        });
+        if sample_count > 1 {
+            let image = make_image(
+                target.width,
+                target.height,
+                format,
+                1,
+                Attachment::Resolve,
+                label,
+            )?;
+            let twin = target.resolve.insert(Resolve {
+                image,
+                view: sg::View::new(),
+                attachment: sg::View::new(),
+            });
+            twin.view = make_view(label, |view| view.resolve_attachment.image = image)?;
+            twin.attachment = make_view(label, |view| view.color_attachment.image = image)?;
+        }
 
-        let mut texture_desc = sg::ViewDesc::new();
-        texture_desc.texture.image = resolve.as_ref().map_or(image, |twin| twin.image);
-        texture_desc.label = label.as_ptr();
-        let texture = sg::make_view(&texture_desc);
-
-        let target = Self {
-            image,
-            attachment,
-            resolve,
-            texture,
-            width,
-            height,
-            sample_count,
-        };
-        // Built into `self` first, so a failure below still frees everything through
-        // one `Drop` rather than a hand-written unwind per resource.
-        target.validate(name)?;
+        let sampled = target
+            .resolve
+            .as_ref()
+            .map_or(target.image, |twin| twin.image);
+        target.texture = make_view(label, |view| view.texture.image = sampled)?;
         target.clear_once(label);
         Ok(target)
     }
@@ -167,41 +162,6 @@ impl ColorTarget {
         pass.label = label.as_ptr();
         sg::begin_pass(&pass);
         sg::end_pass();
-    }
-
-    fn validate(&self, name: &str) -> GpuResult<()> {
-        require_valid(
-            sg::query_image_state(self.image),
-            ResourceKind::Target,
-            name,
-        )?;
-        require_valid(
-            sg::query_view_state(self.attachment),
-            ResourceKind::Target,
-            name,
-        )?;
-        if let Some(resolve) = &self.resolve {
-            require_valid(
-                sg::query_image_state(resolve.image),
-                ResourceKind::Target,
-                name,
-            )?;
-            require_valid(
-                sg::query_view_state(resolve.view),
-                ResourceKind::Target,
-                name,
-            )?;
-            require_valid(
-                sg::query_view_state(resolve.attachment),
-                ResourceKind::Target,
-                name,
-            )?;
-        }
-        require_valid(
-            sg::query_view_state(self.texture),
-            ResourceKind::Target,
-            name,
-        )
     }
 
     /// The size it was built at, so a resize can be detected without tracking it
@@ -266,7 +226,6 @@ impl DepthTarget {
     /// A depth target at `sample_count` MSAA — it has to match the colour
     /// attachments it is attached beside.
     pub(crate) fn new(width: u32, height: u32, sample_count: u32, label: &CStr) -> GpuResult<Self> {
-        let name = label.to_str().unwrap_or("depth");
         let mut desc = sg::ImageDesc::new();
         desc._type = sg::ImageType::Dim2;
         desc.usage.depth_stencil_attachment = true;
@@ -276,21 +235,13 @@ impl DepthTarget {
         desc.sample_count = sample_count.max(1) as i32;
         desc.pixel_format = SCENE_DEPTH_FORMAT.sg();
         desc.label = label.as_ptr();
-        let image = make::image(&desc, name)?;
-
-        let mut attachment_desc = sg::ViewDesc::new();
-        attachment_desc.depth_stencil_attachment.image = image;
-        attachment_desc.label = label.as_ptr();
-        // The image is this constructor's own, so a failed view has to take it
-        // with it.
-        let attachment = match make::view(&attachment_desc, ResourceKind::Target, name) {
-            Ok(attachment) => attachment,
-            Err(error) => {
-                sg::destroy_image(image);
-                return Err(error);
-            }
+        let image = make::image(&desc, ResourceKind::Target, name(label))?;
+        let mut target = Self {
+            image,
+            attachment: sg::View::new(),
         };
-        Ok(Self { image, attachment })
+        target.attachment = make_view(label, |view| view.depth_stencil_attachment.image = image)?;
+        Ok(target)
     }
 
     pub(in crate::rhi) fn attachment(&self) -> sg::View {
@@ -317,7 +268,7 @@ fn make_image(
     sample_count: u32,
     attachment: Attachment,
     label: &CStr,
-) -> sg::Image {
+) -> GpuResult<sg::Image> {
     let mut desc = sg::ImageDesc::new();
     desc._type = sg::ImageType::Dim2;
     desc.usage.color_attachment = true;
@@ -328,7 +279,20 @@ fn make_image(
     desc.sample_count = sample_count as i32;
     desc.pixel_format = format.sg();
     desc.label = label.as_ptr();
-    sg::make_image(&desc)
+    make::image(&desc, ResourceKind::Target, name(label))
+}
+
+/// A view of a target's image, of the kind `describe` sets up.
+fn make_view(label: &CStr, describe: impl FnOnce(&mut sg::ViewDesc)) -> GpuResult<sg::View> {
+    let mut desc = sg::ViewDesc::new();
+    describe(&mut desc);
+    desc.label = label.as_ptr();
+    make::view(&desc, ResourceKind::Target, name(label))
+}
+
+/// A target's label, as an error message shows it.
+fn name(label: &CStr) -> &str {
+    label.to_str().unwrap_or("target")
 }
 
 impl Drop for DepthTarget {

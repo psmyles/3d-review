@@ -135,8 +135,8 @@ impl UiState {
 
     /// The diagnostic view actually on screen: [`Self::diagnostic_view`], less an
     /// overdraw view the adapter cannot draw (invariant 4) and a density map while
-    /// Wireframe Only shading leaves it no surface to colour. What `app` hands the
-    /// renderer and what the legend describes.
+    /// Wireframe Only shading leaves it no surface to colour. What
+    /// [`Self::scene_look`] draws and what the legend describes.
     pub fn shown_diagnostic(&self) -> Option<DiagnosticView> {
         let view = self.diagnostic_view()?;
         if !self.aud.view_supported(view, &self.capabilities) {

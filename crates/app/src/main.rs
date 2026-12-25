@@ -48,6 +48,7 @@ mod keys {
 static GLOBAL: review_import::TracyAllocator<std::alloc::System> =
     review_import::TracyAllocator::new(std::alloc::System);
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
@@ -439,11 +440,10 @@ struct App {
     /// `review_render::enable_tracy_gpu`) in `resumed`, and turns on sokol's per-frame
     /// resource counters.
     tracy_enabled: bool,
-    /// A GPU fault (scene/egui render failure, device lost) has already been
-    /// surfaced this session. Faults repeat every frame once the device is
-    /// wedged, so only the first — the one that says what actually went wrong —
-    /// is reported.
-    gpu_fault_notified: bool,
+    /// Every GPU fault reported this session, by what the report said. A fault
+    /// repeats on every frame once the device is wedged, so each is said once
+    /// (`report_gpu_fault`).
+    gpu_faults: HashSet<String>,
     /// The live Tracy client handle, held for the whole process so the profiler
     /// session stays up (dropping the last handle disconnects). `None` on a normal
     /// launch — the client is never started, so all instrumentation no-ops.
@@ -556,7 +556,7 @@ impl Default for App {
             startup_error: None,
             notifications: Notifications::new(),
             tracy_enabled: false,
-            gpu_fault_notified: false,
+            gpu_faults: HashSet::new(),
             _tracy: None,
             gpu_bring_up: None,
             gpu: None,

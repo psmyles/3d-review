@@ -21,15 +21,14 @@
 //! caller can do for itself — a `?` has already returned by then. A constructor
 //! that has already made *other* resources still owns those, and there are two
 //! patterns for it: build `Self` up front so one `Drop` covers everything already
-//! made (the bake's `CubeTarget`, whose attachment loop was the largest leak
-//! here; a handle these helpers freed is never the one `Drop` sees, since it
-//! never reached `Self`), or unwind explicitly on the error arm (`DepthTarget`,
-//! `Texture`, `StorageBuffer`, `Pipeline`).
+//! made (the render targets, the bake's `CubeTarget`, whose attachment loop was the
+//! largest leak here; a view not made yet is the zero id, which destroys as a
+//! no-op), or unwind explicitly on the error arm (`Texture`, `StorageBuffer`,
+//! `Pipeline`).
 //!
-//! `ColorTarget` is the one constructor that still calls `sg::make_*` directly:
-//! it validates *after* building `Self`, so its `Drop` is already the cleanup for
-//! every handle including a failed one, and routing it through here would destroy
-//! that handle twice.
+//! Checking each resource before the next is made over it is also what keeps a
+//! refusal an error. A view of an image that is not there is a mistake in sokol's
+//! eyes rather than a refusal, and its validation layer ends a debug build on one.
 
 use sokol::gfx as sg;
 
@@ -46,9 +45,11 @@ pub(crate) fn buffer(desc: &sg::BufferDesc, label: &str) -> GpuResult<sg::Buffer
 }
 
 /// Create an image, or free the failed handle and report why.
-pub(crate) fn image(desc: &sg::ImageDesc, label: &str) -> GpuResult<sg::Image> {
+///
+/// `kind` is what the image is for, so a refused render target says it was one.
+pub(crate) fn image(desc: &sg::ImageDesc, kind: ResourceKind, label: &str) -> GpuResult<sg::Image> {
     let image = sg::make_image(desc);
-    if let Err(error) = require_valid(sg::query_image_state(image), ResourceKind::Texture, label) {
+    if let Err(error) = require_valid(sg::query_image_state(image), kind, label) {
         sg::destroy_image(image);
         return Err(error);
     }

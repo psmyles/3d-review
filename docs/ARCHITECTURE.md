@@ -71,7 +71,7 @@ One `impl App` block per concern, one file each:
 | `main.rs` | `fn main`, the `App` struct, the `ApplicationHandler` impl, window + GPU startup — and nothing else |
 | `events.rs` | `UserEvent`: the cross-module message bus every worker posts back through |
 | `redraw.rs` | Redraw pacing — `RedrawScheduler` and the `about_to_wait` body that drives it |
-| `frame.rs` | The per-frame render loop, including the camera-animation tick |
+| `frame.rs` | One frame, start to finish: the egui pass, when the next one is due, and `paint` - what the scene is drawn from (`SceneInputs`), what the workspace fills the viewport with (`ViewportContents`), and handing both to the renderer. Also the camera-animation tick and the GPU fault reports |
 | `input.rs` | Pointer / scroll / resize / pinch routing, the drag mode, the zoom sensitivities, the framing area (`sync_framing_area`, every frame from the chrome just laid out) |
 | `shortcuts.rs` | Keyboard dispatch (the help tables in `ui` mirror it) |
 | `flycam.rs` | The RMB-held WASD/QE flycam: held-key direction bits, integrated once per frame |
@@ -412,9 +412,13 @@ the whole GPU layer.
 
 **Configuration and cameras.**
 
-- `config.rs` — `ShadingMode`, `VertexColorMode`, `ActiveMaterial`,
-  `CameraProjection`, `AntiAliasing`, `EnvironmentSettings`, `GtaoSettings`,
-  `TonemapSettings`, `SceneDebugOptions`, `RendererConfig`.
+- `config/` — `ShadingMode`, `CameraProjection`, `AntiAliasing`,
+  `RendererConfig` (`mod.rs`); `EnvironmentSettings`, `GtaoSettings`,
+  `TonemapSettings` (`lighting.rs`); `ActiveMaterial`, `VertexColorMode`
+  (`material.rs`); `SceneDebugOptions` (`debug.rs`); `SceneLook`, all of them
+  together (`look.rs`); and the colours of the overlays and the diagnostic ramps
+  (`scene_colors.rs`), defined once: they are the defaults here and what the
+  viewer's theme tokens refer to.
 - `camera.rs` — `OrbitCamera` (framing / orbit / pan / zoom, ortho and
   perspective, reversed-Z infinite perspective, plus the flycam's `look` — which
   turns about the eye rather than the pivot — and `fly`), `FramingArea` (the
@@ -424,6 +428,26 @@ the whole GPU layer.
   (0.3 s ease-in-out cubic) and the shared `ease_in_out_cubic` curve the chrome's
   own animations reuse.
 - `lib.rs` — the `Renderer` façade.
+
+**One look, three hosts.** The viewer, the render engine and the file-browser
+previews all draw through `Renderer::render_scene`, and one model has to look the same
+in each. So everything that decides how a scene is drawn is one value, `SceneLook`,
+and a frame is a model and a look (`SceneFrame::new(model, revision, &look)`),
+extended with what only that host has: a selection, hidden parts, a pose, a finding.
+`SceneLook::default()` is what a freshly opened viewer draws, which a test in `ui`
+holds it to.
+
+| Host | Where its look is decided |
+| --- | --- |
+| Viewer | `UiState::scene_look`, in `ui`'s `state/scene_look.rs` |
+| Render engine | `Look::scene`, in `snapshot`'s `look.rs`: one `match` over what `--look` accepts |
+| Previews | `preview_look`, in `preview`'s `viewport.rs`: the default, less the grid and the background |
+
+So a new setting is a field of `SceneLook`, or of a group in it, with the viewer's
+starting value. The viewer writes every field out and does not compile until its
+interface answers for the new one; the other two start from the default, and so draw
+what the viewer draws until they choose otherwise. A new `--look` is one variant of
+`Look`, and the compiler then asks for the rest.
 
 **`src/rhi/` — the sole home for the drawing API and for the backend's types.**
 Nothing outside `rhi` names an `sg::` type, a pixel format enum or a window
@@ -453,10 +477,15 @@ device and sokol setup as the viewer's, with the swapchain swapped for an
 offscreen backbuffer that `Gpu::read_back` copies to the CPU. Everything above it
 — `Frame`, the one swapchain pass, the `Renderer` — runs unchanged, which is the
 point: the [`snapshot`](#snapshot--review-snapshot) tool's images and the shell
-extensions' thumbnails are the viewer's own frames. Its sokol pools are sized for
-eight renderers (`HEADLESS_RENDERERS`) rather than sokol's defaults, which fit the
-viewer's one: every pipeline owns its shader, and a second renderer — a preview
-beside a thumbnail, two preview panes in one host — exhausted the 32-shader pool.
+extensions' thumbnails are the viewer's own frames.
+
+Every `Gpu`, windowed or not, takes sokol's resource pools at eight times their
+default size (`POOL_SCALE`). They are fixed at setup and a resource past the end of
+one is refused, and the defaults run out: the 128 images on a model with a few
+dozen textures, the 32 shaders on a second renderer (a preview beside a thumbnail,
+two preview panes in one host), since every pipeline owns its shader. A slot costs
+bookkeeping, not GPU memory. `render/tests/gpu.rs` draws a model with 200 textures
+to hold the images to it.
 
 `Frame` carries a `Drop` guard that closes an abandoned pass, so one bad frame
 cannot wedge the next. `SwapchainJob` is a draw *recorded* before the swapchain
@@ -535,7 +564,7 @@ between mismatched formats is a silent no-op.
   has one. Binding makes the connected color's factor white (a connected texture
   *replaces* the color) and switches a glossiness map's material to smoothness.
   The viewer, the snapshot tool and the shell extensions all go through it.
-- `SceneFrame::transparent_background` — the composite leaves the background
+- `SceneLook::transparent_background` — the composite leaves the background
   out: alpha is coverage and color the surface's own (straight alpha), what a file
   thumbnail is drawn as. `bg_top.w` carries it to `fs_post`, 1 for every viewport
   preset.
@@ -710,8 +739,17 @@ views. The Aud view group follows the 3D tools in the left cluster
 (`TOOLBAR_LEFT_AUD_WIDTH`; `toolbar::mode_group_left` keeps room for it in
 every workspace, so the workspace buttons never jump), and the Aud segment
 widens only while it has a count to show. Opt shows the same group less its
-Issues tile (`TOOLBAR_LEFT_OPT_WIDTH`) over the one `AudUiState::view`, and `app`
-hands the renderer the density and overdraw views in both workspaces.
+Issues tile (`TOOLBAR_LEFT_OPT_WIDTH`) over the one `AudUiState::view`, and the
+density and overdraw views are drawn in both workspaces.
+
+**Scene look.** `state/scene_look.rs` turns the interface's state into the
+`SceneLook` the 3D views are drawn with (`UiState::scene_look`), once a frame and
+nowhere else. Most of it copies the panels' values across; the rest is what a view on
+screen does to them. A focused finding is shown on neutral clay, a heat map takes the
+surface over from the material and measures with the matching check's own parameters,
+and Opt's UV layout puts the checker on the model in the set laid out beside it.
+`UiState::debug` (`DebugToggles`) holds only the toolbar's own switches: how each
+overlay is drawn stays in its panel's settings, so no value is kept twice.
 
 **View rules.** `state/view_rules.rs` is the one table of which view settings
 the view on screen overrides: an overdraw count replaces the frame, Wireframe
@@ -727,7 +765,7 @@ greys out unticked through `labeled_checkbox` when its `Tip` is overridden, and
 The material tiles and the diagnostic views are peers rather than overrides:
 `AudUiState::view` is `None` while a material paints the model, so the two
 groups are one choice (`shows_material`, `shown_diagnostic`), and what
-`shown_diagnostic` says is what `app` hands the renderer.
+`shown_diagnostic` says is what `scene_look` draws.
 
 **Opt state.** `opt_state.rs` holds the `OptStack` the chrome edits, the
 comparison-view settings and the last run's measured figures. Ownership follows
@@ -1083,15 +1121,18 @@ windowless GPU: the safe, host-agnostic core of the shell extensions.
 
 - `scene.rs` — `PreviewScene::load` from a path or from bytes (`SceneSource`):
   the model, its textures decoded through `imported_textures` (halved to a size
-  the caller gives — a thumbnail has no use for a 4K map), its rest pose. The
-  source capture is dropped once the textures are found. Every scene's id is also
-  its mesh revision, unique across the process.
+  the caller gives — a thumbnail has no use for a 4K map), its rest pose and its
+  collision meshes, known by the names the viewer starts out with. The source
+  capture is dropped once the textures are found. Every scene's id is also its mesh
+  revision, unique across the process.
 - `viewport.rs` — `Host`, the process's GPU and every `Viewport` drawing through
   it. sokol_gfx is a process singleton and a resource id from a device since shut
   down can alias the next one's, so viewports live *inside* the host: they can
   never outlive the device, and the one `&mut Host` a shell holds under its lock
   serializes every GPU call. Each viewport has its own camera (two preview panes
-  in one host). Frames are read back as straight-alpha `Image`s.
+  in one host). `scene_frame` draws a model as the viewer opens it — at rest, its
+  collision meshes as their edges — in the viewer's look less the grid. Frames are
+  read back as straight-alpha `Image`s.
 - `thumbnail.rs` — one still at the viewer's default angle, drawn at twice the
   size and halved alpha-weighted, AO converged.
 - `interaction.rs` — pointer input to camera moves at the viewer's own rates
@@ -1216,7 +1257,8 @@ part of the viewer. It renders models, their
 `Gpu::headless`, so nothing opens a window, takes focus or reads input — a change
 can be looked at from a script while the machine is in use. `cli.rs` is the
 command line (`--help` documents it), `inputs.rs` turns `file.fbx[@stack][#level]` (or `.glb`, `.gltf`)
-into subjects (a model plus the nodes hidden from it), `capture.rs` drives the
+into subjects (a model plus the nodes hidden from it), `look.rs` says what each
+`--look` draws (the viewer's settings it stands for), `capture.rs` drives the
 frame loop (drawing until ambient occlusion converges, as the viewer does),
 `sheet.rs` lays views out as a labelled contact sheet. Two modes measure rather
 than show: `--compare` renders every subject's interpolated vertex normals from
@@ -1228,8 +1270,9 @@ was matched against a commercial tool's output, and they are the way to check a
 change to it: e.g. `review-snapshot --look matte --compare src.fbx src.fbx@lods`.
 `--chrome l,t,r,b` frames each view into what the viewer's panels and bars would
 leave, at their pixel sizes, and dims the covered bands. That is how framing is
-checked against a real model without the window. `--clip n[:frame]` poses every
-subject on one frame of a clip and frames on its whole motion, and `--curves`,
+checked against a real model without the window. A subject is drawn in the pose it
+rests in, as the viewer opens it (`anim::rest_deform`); `--clip n[:frame]` poses it
+on one frame of a clip instead and frames on the whole motion, and `--curves`,
 `--skeleton` and `--select names` draw the animation curves, the skeleton and a
 selection over it (`animation.rs`, through the same `selected_paths` rule the
 viewer uses): e.g. `review-snapshot --clip 4:6 --curves --skeleton dog.fbx`.

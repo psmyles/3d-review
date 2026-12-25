@@ -6,9 +6,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use glam::Vec2;
 use review_render::{
-    AntiAliasing, CameraProjection, EnvironmentSettings, FramingArea, Gpu, GpuError, GpuResult,
-    GtaoSettings, MsaaSamples, OrbitCamera, Renderer, RendererConfig, SceneDebugOptions,
-    SceneFrame, SelectionView, TonemapSettings, ViewportBackground,
+    AntiAliasing, CameraProjection, FramingArea, Gpu, GpuError, GpuResult, MsaaSamples,
+    OrbitCamera, Renderer, RendererConfig, SceneDebugOptions, SceneFrame, SceneLook,
+    ViewportBackground,
 };
 
 use crate::PreviewScene;
@@ -285,40 +285,8 @@ impl Viewport {
             self.renderer.bind_imported_textures(&scene.textures);
             self.bound = Some(scene.id);
         }
-        let frame = SceneFrame {
-            model: &scene.model,
-            model_revision: scene.id,
-            debug: SceneDebugOptions {
-                // A model alone: no floor under it in a tile or a pane.
-                show_grid: false,
-                ..SceneDebugOptions::default()
-            },
-            projection: CameraProjection::Perspective,
-            environment: EnvironmentSettings::default(),
-            gtao: GtaoSettings::default(),
-            tonemap: TonemapSettings::default(),
-            anti_aliasing: AntiAliasing {
-                enabled: true,
-                msaa: MsaaSamples::X4,
-            },
-            selection: SelectionView::default(),
-            hidden_meshes: &[],
-            wire_meshes: &[],
-            palette: &[],
-            selected_bones: &[],
-            selected_nodes: &[],
-            hover: None,
-            hover_bone: None,
-            background: ViewportBackground::Black,
-            transparent_background: true,
-            pose: scene.pose.as_ref(),
-            // One pose per scene, so its id identifies it.
-            pose_revision: scene.id,
-            scene_bounds: scene.bounds(),
-            pixels_per_point: 1.0,
-            audit: None,
-            trajectories: None,
-        };
+        let look = preview_look();
+        let frame = scene_frame(scene, &look);
         let mut gpu_frame = gpu
             .begin_frame()
             .ok_or_else(|| GpuError::Backend("the offscreen target refused a frame".into()))?;
@@ -336,6 +304,40 @@ impl Viewport {
     }
 }
 
+/// `scene` as the viewer shows a model it has just opened: at rest, its collision
+/// meshes as their edges.
+fn scene_frame<'a>(scene: &'a PreviewScene, look: &'a SceneLook) -> SceneFrame<'a> {
+    SceneFrame {
+        pose: scene.pose.as_ref(),
+        // One pose per scene, so its id identifies it.
+        pose_revision: scene.id,
+        // The edges take the place of the surfaces.
+        hidden_meshes: &scene.colliders,
+        wire_meshes: &scene.colliders,
+        scene_bounds: scene.bounds(),
+        ..SceneFrame::new(&scene.model, scene.id, look)
+    }
+}
+
+/// The viewer's own look, less what only makes sense in the viewer.
+fn preview_look() -> SceneLook {
+    SceneLook {
+        debug: SceneDebugOptions {
+            // A model alone: no floor under it in a tile or a pane.
+            show_grid: false,
+            ..SceneDebugOptions::default()
+        },
+        // A tile is small, and drawn once: its edges are worth more than its cost.
+        anti_aliasing: AntiAliasing {
+            enabled: true,
+            msaa: MsaaSamples::X4,
+        },
+        background: ViewportBackground::Black,
+        transparent_background: true,
+        ..SceneLook::default()
+    }
+}
+
 fn aspect((width, height): (u32, u32)) -> f32 {
     width.max(1) as f32 / height.max(1) as f32
 }
@@ -347,6 +349,35 @@ fn framing_area(size: (u32, u32)) -> FramingArea {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use glam::Vec3;
+    use review_model::{demo_cube_model, demo_skinned_cube_model};
+    use review_render::LoadedTextures;
+
+    /// A hull drawn solid would hide the model inside it, in a tile as in the viewer.
+    #[test]
+    fn a_collision_mesh_is_drawn_as_its_edges() {
+        let look = preview_look();
+        for (name, drawn_as_edges) in [("UCX_Crate_01", &[0][..]), ("Crate_01", &[])] {
+            let mut model = demo_cube_model();
+            model.nodes[0].name = name.to_owned();
+            let scene = PreviewScene::new(model, LoadedTextures::default());
+            let frame = scene_frame(&scene, &look);
+            assert_eq!(frame.wire_meshes, drawn_as_edges, "{name}");
+            assert_eq!(frame.hidden_meshes, drawn_as_edges, "{name}");
+        }
+    }
+
+    /// A skinned model's buffers hold the pose it was bound in, which is not the one
+    /// the file leaves it in.
+    #[test]
+    fn a_skinned_model_is_drawn_in_the_pose_it_rests_in() {
+        let scene = PreviewScene::new(demo_skinned_cube_model(), LoadedTextures::default());
+        let look = preview_look();
+        let pose = scene_frame(&scene, &look).pose.expect("a pose");
+        // The palette ends with what the skin moves by.
+        let skin = pose.palette.last().expect("a skinned model has a palette");
+        assert_eq!(skin.w_axis.truncate(), Vec3::X * 10.0);
+    }
 
     /// A shell keeps the one host behind a lock that any of its threads can
     /// take, and loads scenes on workers.

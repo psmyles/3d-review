@@ -182,7 +182,7 @@ impl CubeTarget {
         // this shape removes; a zero view id destroys as a no-op, so the texture
         // view being unset until the end is fine.
         let mut target = Self {
-            image: make::image(&desc, name)?,
+            image: make::image(&desc, ResourceKind::Target, name)?,
             attachments: Vec::with_capacity((mips * 6) as usize),
             texture: sg::View::new(),
         };
@@ -198,14 +198,14 @@ impl CubeTarget {
                 view_desc.label = label.as_ptr();
                 target
                     .attachments
-                    .push(make::view(&view_desc, ResourceKind::Texture, name)?);
+                    .push(make::view(&view_desc, ResourceKind::Target, name)?);
             }
         }
 
         let mut view_desc = sg::ViewDesc::new();
         view_desc.texture.image = target.image;
         view_desc.label = label.as_ptr();
-        target.texture = make::view(&view_desc, ResourceKind::Texture, name)?;
+        target.texture = make::view(&view_desc, ResourceKind::Target, name)?;
 
         Ok(target)
     }
@@ -266,14 +266,14 @@ impl Target2D {
         // Guard first, as `CubeTarget` above: a failed attachment view then frees
         // the image through `Drop` rather than stranding its pool slot.
         let mut target = Self {
-            image: make::image(&desc, name)?,
+            image: make::image(&desc, ResourceKind::Target, name)?,
             attachment: sg::View::new(),
         };
 
         let mut view_desc = sg::ViewDesc::new();
         view_desc.color_attachment.image = target.image;
         view_desc.label = label.as_ptr();
-        target.attachment = make::view(&view_desc, ResourceKind::Texture, name)?;
+        target.attachment = make::view(&view_desc, ResourceKind::Target, name)?;
 
         Ok(target)
     }

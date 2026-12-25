@@ -8,16 +8,20 @@
 //! ## Layout
 //!
 //! The shading mode, the projection and the anti-aliasing settings are here with
-//! [`RendererConfig`] that aggregates everything; [`lighting`] holds the
-//! environment / occlusion / tone-mapping options, [`material`] what the mesh is
-//! shaded with, and [`debug`] the per-view toggles.
+//! [`RendererConfig`]; [`lighting`] holds the environment / occlusion /
+//! tone-mapping options, [`material`] what the mesh is shaded with, and [`debug`]
+//! the per-view toggles. [`look`] gathers them into the one value a scene is drawn
+//! with, and [`scene_colors`] holds the colours they default to.
 
 mod debug;
 mod lighting;
+mod look;
 mod material;
+pub mod scene_colors;
 
 pub use debug::*;
 pub use lighting::*;
+pub use look::*;
 pub use material::*;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

@@ -165,8 +165,10 @@ pub(crate) struct SceneGpu {
     pub(super) uv_texture: Option<super::uv::UvTextureGpu>,
     /// The UV viewport's checkerboard background, while it is the one picked.
     pub(super) uv_checker: Option<super::uv::UvCheckerGpu>,
-    /// Everything one view renders through.
-    pub(super) targets: TargetSet,
+    /// Everything one view renders through: made by the first frame, at the size it
+    /// renders at, and `None` again only while the device refuses to make one
+    /// ([`TargetSet::sync`]).
+    pub(super) targets: Option<TargetSet>,
     /// A second set for the Opt split's right-hand view, at the same half-width size
     /// as the first — so the two together cost what one full-width set would.
     ///
@@ -199,11 +201,9 @@ impl std::fmt::Debug for SceneGpu {
 }
 
 impl SceneGpu {
-    /// Build the scene GPU resources at `size` and `sample_count` MSAA. Called once,
-    /// on the first 3D frame, at the live AA level — so the first frame needs no
-    /// rebuild.
-    pub(crate) fn new(size: (u32, u32), sample_count: u32) -> GpuResult<Self> {
-        let (width, height) = size;
+    /// Build the scene GPU resources for `sample_count` MSAA. Called once, on the
+    /// first 3D frame, at the live AA level — so the first frame needs no rebuild.
+    pub(crate) fn new(sample_count: u32) -> GpuResult<Self> {
         let sample_count = sample_count.max(1);
         let composite_shader = shader::make(
             generated::post_shader_desc,
@@ -283,7 +283,7 @@ impl SceneGpu {
             uv_grid: VertexBuffer::pullable(&uv_grid_lines(), c"uv grid")?,
             uv_texture: None,
             uv_checker: None,
-            targets: TargetSet::new(width, height, sample_count, TargetSetId::Primary)?,
+            targets: None,
             split_targets: None,
             sample_count,
             requested_sample_count: sample_count,
@@ -324,7 +324,7 @@ impl SceneGpu {
             frame,
             scene,
             camera,
-            &self.targets,
+            self.target_set(TargetSetId::Primary)?,
             BackbufferRect::full(size),
         )
     }
@@ -355,10 +355,10 @@ impl SceneGpu {
     ) -> GpuResult<()> {
         let uniforms = scene_uniforms(
             camera,
-            scene.projection,
-            scene.environment,
+            scene.look.projection,
+            scene.look.environment,
             scene.selection,
-            scene.debug,
+            scene.look.debug,
             self.active.deform_enabled(),
         );
         if self.record_overdraw(frame, scene, targets, &uniforms, dest) {
@@ -382,10 +382,10 @@ impl SceneGpu {
                 // compares static geometry, so neither mesh deforms there.
                 let mut ghost_uniforms = scene_uniforms(
                     camera,
-                    scene.projection,
-                    scene.environment,
+                    scene.look.projection,
+                    scene.look.environment,
                     scene.selection,
-                    scene.debug,
+                    scene.look.debug,
                     false,
                 );
                 ghost_uniforms.selection_color = ghost_tint(style, tint);
@@ -400,10 +400,10 @@ impl SceneGpu {
         self.queue_composite(
             frame,
             &post_uniforms(
-                scene.background,
-                scene.transparent_background,
+                scene.look.background,
+                scene.look.transparent_background,
                 gtao_active,
-                scene.tonemap,
+                scene.look.tonemap,
                 flat_display(scene),
             ),
             targets,
@@ -450,6 +450,11 @@ impl SceneGpu {
         }
     }
 
+    /// See [`crate::Renderer::take_refused_textures`].
+    pub(crate) fn take_refused_textures(&mut self) -> Vec<std::path::PathBuf> {
+        self.materials.take_refused()
+    }
+
     /// Drop the processed model's cached buffers (invariant 3), whichever slot
     /// currently holds them.
     pub(crate) fn release_processed(&mut self) {
@@ -475,31 +480,35 @@ impl SceneGpu {
         self.sync_targets(
             frame,
             target_size,
-            scene.anti_aliasing.effective_sample_count(),
+            scene.look.anti_aliasing.effective_sample_count(),
         )?;
 
         // The Unique-mode part key, then the mesh + the effective material table
         // (both depend on the active material mode's grouping).
-        self.sync_unique_parts(scene.model, scene.model_revision, scene.debug.material_mode);
+        self.sync_unique_parts(
+            scene.model,
+            scene.model_revision,
+            scene.look.debug.material_mode,
+        );
         self.sync_mesh(
             scene.model,
             scene.model_revision,
-            scene.debug.uv_channel,
-            scene.debug.material_mode,
+            scene.look.debug.uv_channel,
+            scene.look.debug.material_mode,
             scene.pose.is_some(),
         )?;
         let material_key = MaterialKey::new(
             material_revision,
-            scene.debug.material_mode,
+            scene.look.debug.material_mode,
             self.active.unique_part_count,
         );
         if !self.materials.is_current(material_key) {
             let effective = effective_materials(
-                scene.debug.material_mode,
+                scene.look.debug.material_mode,
                 material_states,
                 self.active.unique_part_count,
             );
-            self.materials.sync(&effective, material_key)?;
+            self.materials.sync(&effective, material_key);
         }
 
         // The pose (palette + shape weights) the vertex shader deforms with, uploaded
@@ -509,7 +518,8 @@ impl SceneGpu {
         self.sync_line_views(
             scene.model,
             scene.model_revision,
-            scene.debug,
+            scene.look.debug,
+            scene.selection.selection,
             scene.hidden_meshes,
             scene.selected_nodes,
             scene.scene_bounds,
@@ -517,7 +527,7 @@ impl SceneGpu {
         self.sync_skeleton(
             scene.model,
             scene.model_revision,
-            scene.debug,
+            scene.look.debug,
             scene.selected_bones,
             scene.hover_bone,
             scene.trajectories.as_ref(),
@@ -526,47 +536,51 @@ impl SceneGpu {
         self.sync_skin_weights(
             scene.model,
             scene.model_revision,
-            scene.debug,
+            scene.look.debug,
             scene.selected_bones,
         )?;
-        self.sync_heat_map(scene.model, scene.model_revision, scene.debug)?;
+        self.sync_heat_map(scene.model, scene.model_revision, scene.look.debug)?;
         self.sync_indexed_colors(
             scene.model,
             scene.model_revision,
-            scene.debug,
-            scene.palette,
+            scene.look.debug,
+            &scene.look.palette,
         )?;
         self.sync_overdraw(scene)?;
         self.sync_audit_overlay(scene.model, scene.audit.as_ref())?;
-        self.sync_wire_meshes(scene.model, scene.wire_meshes, scene.debug.wire_mesh_color)?;
+        self.sync_wire_meshes(
+            scene.model,
+            scene.wire_meshes,
+            scene.look.debug.wire_mesh_color,
+        )?;
         self.sync_selection(
             scene.model,
             scene.model_revision,
             scene.selection,
             scene.selected_nodes,
             scene.hidden_meshes,
-            scene.debug.material_mode,
+            scene.look.debug.material_mode,
         )?;
         self.sync_hover(
             scene.model,
             scene.model_revision,
             scene.hover,
             scene.hidden_meshes,
-            scene.debug.material_mode,
+            scene.look.debug.material_mode,
         )?;
         self.sync_visibility(
             scene.model,
             scene.model_revision,
             scene.hidden_meshes,
-            scene.debug.material_mode,
+            scene.look.debug.material_mode,
         )?;
 
         // Reload the IBL maps when the chosen environment changes (a pure upload),
         // and load or drop the UV checker with its material (invariant 3).
-        if self.ibl.environment != scene.environment.map {
-            self.ibl = IblMaps::from_baked(scene.environment.map)?;
+        if self.ibl.environment != scene.look.environment.map {
+            self.ibl = IblMaps::from_baked(scene.look.environment.map)?;
         }
-        self.checker.sync(&scene.debug)
+        self.checker.sync(&scene.look.debug)
     }
 
     /// The offscreen 2-MRT scene pass — skybox, the mesh draw list, the hover and
@@ -603,7 +617,7 @@ impl SceneGpu {
 
         // Back to front: the skybox behind everything, the mesh, the hover and
         // selection fills over it, then the ghost.
-        if scene.environment.draws_skybox() {
+        if scene.look.environment.draws_skybox() {
             self.draw_skybox(frame, uniforms);
         }
         self.draw_mesh_list(frame, scene, checker, uniforms);
@@ -658,7 +672,7 @@ impl SceneGpu {
     /// Whether this frame draws any line at all — so that a view with the grid off
     /// and nothing else switched on does not pay for a line pass with nothing in it.
     fn has_line_views(&self, views: &LineViews<'_>) -> bool {
-        let debug = views.scene.debug;
+        let debug = views.scene.look.debug;
         let derived = &self.active.views;
         (debug.show_grid)
             || (wireframe_on(views.scene) && derived.wireframe_edges.is_some())
@@ -701,7 +715,7 @@ impl SceneGpu {
         checker: &Texture,
         uniforms: &SceneUniforms,
     ) {
-        let debug = scene.debug;
+        let debug = scene.look.debug;
         let (Some(mesh), Some((index_buffer, ranges))) =
             (&self.active.mesh, self.mesh_draw_list(scene))
         else {
@@ -749,7 +763,7 @@ impl SceneGpu {
             lines,
             wireframe_ghost,
         } = views;
-        let debug = scene.debug;
+        let debug = scene.look.debug;
         // The static grid, then the derived line overlays (wireframe / bounding box /
         // face+vertex normals / UV seams) on top of the mesh. All are depth-tested
         // (Reversed-Z `GreaterEqual`, no depth write — the mesh pushed its surface back
@@ -904,7 +918,7 @@ impl SceneGpu {
         scene: &SceneFrame<'_>,
         uniforms: &SceneUniforms,
     ) {
-        let debug = scene.debug;
+        let debug = scene.look.debug;
         let selection = scene.selection;
         // Hover preview, then the selection highlight over it: two flat-colour
         // fills redrawing those triangles on top of the mesh, each through
@@ -964,5 +978,6 @@ pub(super) struct LineViews<'a> {
 /// Whether the model wireframe is drawn: the overlay toggle, or the Wireframe-only
 /// shading mode, which draws the edges as the only geometry.
 pub(super) fn wireframe_on(scene: &SceneFrame<'_>) -> bool {
-    scene.debug.wireframe_overlay || matches!(scene.debug.shading_mode, ShadingMode::Wireframe)
+    scene.look.debug.wireframe_overlay
+        || matches!(scene.look.debug.shading_mode, ShadingMode::Wireframe)
 }

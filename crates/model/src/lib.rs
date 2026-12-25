@@ -44,7 +44,7 @@ pub use clip::{
     AnimationClip, DEFAULT_FRAME_RATE, Key, MAX_CLIP_FRAMES, MorphTrack, NodeTrack,
     frame_rate_or_default,
 };
-pub use demo::demo_cube_model;
+pub use demo::{demo_cube_model, demo_skinned_cube_model};
 pub use extras::{ExtrasCounts, SourceExtras};
 pub use geometry::{Bounds, TopologyFace, TriangleData, Vertex, mirrors};
 pub use morph::{MorphChannel, MorphData, MorphKeyframe, MorphShape};
