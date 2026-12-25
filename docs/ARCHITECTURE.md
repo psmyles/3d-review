@@ -701,8 +701,12 @@ centre span only while a clip is selected in the 3D workspace), `notifications`,
 gesture speeds), `environment`, `normals`, `gtao`, `tonemap`, `uv_checker`,
 `vertex_colors`, `wireframe`, `material_mode`; plus `inspector`, `outliner`, and
 `opt_stack` / `opt_inspector`). The Outliner is itself a directory —
-`panels/outliner/{mod,tree,rows,nav,materials,textures,animations}.rs`. Pooled-texture
-thumbnails, shared by the Textures tab and the Inspector, are `widgets/thumbnail.rs`.
+`panels/outliner/{mod,tree,rows,nav,materials,textures,animations}.rs` — and so are
+the settings of the Opt operations, a file per family:
+`panels/opt_inspector/{mod,cleanup,simplify,rebuild,unwrap,bakes,export}.rs`. Every
+row of a settings panel is one of `widgets/form.rs`'s; one that offers a set of
+values is `labeled_choice`. Pooled-texture thumbnails, shared by the Textures tab and
+the Inspector, are `widgets/thumbnail.rs`.
 
 **The toolbar.** `toolbar/layout.rs` lays the bar out afresh each frame: which
 groups a workspace has, how wide each is (from its number of tiles,

@@ -34,7 +34,7 @@ use crate::keys;
 use crate::labels;
 use crate::state::{OptionPanel, UiState};
 use crate::theme::{font, size};
-use crate::widgets::{Tip, labeled_combo};
+use crate::widgets::{Tip, labeled_choice};
 
 /// The width every option panel's body is pinned to: the grid's two columns plus
 /// their gap. The overlay sizes each window's frame from this too.
@@ -97,17 +97,14 @@ fn uv_set_row(ui: &mut egui::Ui, page: Page, id: &str, uv_channel: &mut u32, nam
         return;
     }
     let label = |set: u32| labels::uv_set(set, names.get(set as usize).map(String::as_str));
-    labeled_combo(
+    labeled_choice(
         ui,
         Tip::new(keys::ui_panels::UV_SET)
             .describe(keys::ui_panels::UV_SET_DESCRIPTION)
             .page(page),
         id,
-        label(*uv_channel),
-        |ui| {
-            for set in 0..names.len() as u32 {
-                ui.selectable_value(uv_channel, set, label(set));
-            }
-        },
+        uv_channel,
+        0..names.len() as u32,
+        label,
     );
 }
