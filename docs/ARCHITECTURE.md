@@ -166,7 +166,7 @@ the card down whoever claims it. What stopping means is each owner's call:
 | Opt export | `export_cancellable`, checked before each file and before the first replace | no file replaced (staging files drop); a run that had already replaced everything lands as a success |
 | Audit | bumping the generation, owing no rerun | no new report until the model or profile changes |
 | The model's textures | `imported_textures::load_cancellable` starts no further decode | the materials untextured, as if not found; after a reload, still in the previous version's |
-| A texture decode or reload | marking it; a decode is one call, so its result is dropped on landing | the pool as it was |
+| A texture decode or reload | forgetting it; a decode is one call, so its result is dropped on landing | the pool as it was; the file can be asked for again at once |
 
 A job that was cancelled must not raise its card again: the Opt run and the audit
 clear `started_at`, since their worker is still `in_flight` until it notices.
