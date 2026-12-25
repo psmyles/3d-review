@@ -29,13 +29,14 @@ use std::time::{Duration, Instant};
 
 use review_audit::{AuditError, AuditInput, AuditProfile, AuditReport, RunOptions};
 use review_model::{CancelToken, ModelData, SourceExtras};
-use review_ui::{ActivityId, AuditIntent};
+use review_ui::{ActivityId, AuditFocus, AuditIntent};
 
-pub(crate) use highlight::{AUDIT_PICK_TOLERANCE_POINTS, offender_near};
-pub(crate) use profile::restore_saved_profile;
+pub(crate) use highlight::{AUDIT_PICK_TOLERANCE_POINTS, AuditHighlight, offender_near};
 
 use crate::events::UserEvent;
 use crate::keys;
+use crate::last_used::LastUsed;
+use crate::rematch::Rematch;
 use crate::{App, prof};
 
 /// How long a run may take before the user is told it is still going.
@@ -72,8 +73,8 @@ pub(crate) struct AuditSubsystem {
     report_for: Option<u64>,
     started_at: Option<Instant>,
     activity: Option<ActivityId>,
-    /// The profile revision last written to the config dir.
-    saved_revision: u64,
+    /// The profile kept for the next launch.
+    last_used: LastUsed,
     /// What the viewport highlights for the focus.
     pub(crate) highlight: highlight::AuditHighlight,
 }
@@ -89,7 +90,7 @@ impl Default for AuditSubsystem {
             report_for: None,
             started_at: None,
             activity: None,
-            saved_revision: 0,
+            last_used: LastUsed::default(),
             highlight: highlight::AuditHighlight::default(),
         }
     }
@@ -160,12 +161,22 @@ impl App {
     }
 
     /// Drop everything that describes the outgoing model and stop its run.
-    pub(crate) fn reset_audit_for_new_model(&mut self) {
+    ///
+    /// `moved` when the new model is the one on screen opened again: the view and
+    /// the finding in it stay then, so that fixing a finding and exporting again
+    /// shows whether it is fixed.
+    pub(crate) fn reset_audit_for_new_model(&mut self, moved: Option<&Rematch>) {
         self.audit.forget_model();
         if let Some(activity) = self.audit.activity.take() {
             self.notifications.end_activity(activity);
         }
+        let (view, focus) = (self.ui.aud.view, self.ui.aud.focus);
         self.ui.aud.reset_for_new_model();
+        if let Some(moved) = moved {
+            self.ui.aud.view = view;
+            self.ui.aud.focus = focus.and_then(|focus| carry_focus(focus, moved));
+            self.audit.highlight.follow(self.ui.aud.focus);
+        }
     }
 
     /// Reconcile the audit with the model and profile on screen. Every frame, in
@@ -194,7 +205,10 @@ impl App {
             self.redraw.requested = true;
         }
 
-        self.persist_audit_profile_when_settled();
+        // Never mid-drag, which would write the file on every frame.
+        if !self.drag_in_progress {
+            self.keep_audit_profile();
+        }
     }
 
     /// The checking card's Cancel: stop the run in flight and start nothing
@@ -340,9 +354,58 @@ impl App {
     }
 }
 
+/// The same finding on the next version of the model. A check stays in focus
+/// when the object it was narrowed to is gone.
+fn carry_focus(focus: AuditFocus, moved: &Rematch) -> Option<AuditFocus> {
+    match focus {
+        AuditFocus::Rule(rule) => Some(AuditFocus::Rule(rule)),
+        AuditFocus::Offender(rule, node) => Some(match moved.node(node) {
+            Some(node) => AuditFocus::Offender(rule, node),
+            None => AuditFocus::Rule(rule),
+        }),
+        AuditFocus::Object(node) => moved.node(node).map(AuditFocus::Object),
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use review_audit::{DiagnosticView, RuleId};
+    use review_ui::AuditFocus;
+
     use super::{AuditSubsystem, Finished};
+    use crate::test_scene::{Paint, Part, TestScene, part, viewer};
+
+    /// The artist fixes a finding and exports again, so what they were looking at
+    /// is still there: the view, and the finding on the object it was on - or the
+    /// check, with the object gone. Another model starts over.
+    #[test]
+    fn a_finding_stays_in_focus_when_its_model_is_opened_again() {
+        let scene = TestScene::new("audit_focus");
+        let paint = [Paint("Wood", [0.5; 3], None)];
+        let named = |name| Part(name, None, "Wood");
+        scene.export(&[named("Body"), named("Door")], &paint);
+        let mut app = viewer();
+        scene.open_in(&mut app);
+        let rule = RuleId::NonManifoldEdges;
+        let before = part(&app, "Door");
+        app.ui.aud.focus = Some(AuditFocus::Offender(rule, before));
+        app.ui.aud.view = Some(DiagnosticView::TexelDensity);
+
+        scene.export(&[named("Antenna"), named("Body"), named("Door")], &paint);
+        scene.reload_in(&mut app);
+        let after = part(&app, "Door");
+        assert_ne!(before, after, "or this would prove nothing");
+        assert_eq!(app.ui.aud.focus, Some(AuditFocus::Offender(rule, after)));
+        assert_eq!(app.ui.aud.view, Some(DiagnosticView::TexelDensity));
+
+        scene.export(&[named("Antenna"), named("Body")], &paint);
+        scene.reload_in(&mut app);
+        assert_eq!(app.ui.aud.focus, Some(AuditFocus::Rule(rule)));
+
+        scene.open_in(&mut app);
+        assert_eq!(app.ui.aud.focus, None);
+        assert_eq!(app.ui.aud.view, None);
+    }
 
     /// Nothing runs before the capture has settled for this model, or on a
     /// model with nothing in it; once started, the same pair never runs twice.

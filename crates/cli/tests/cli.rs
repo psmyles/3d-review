@@ -14,6 +14,10 @@ use asset_rules::results::{
     FileResult, Results, Severity as FindingSeverity, Status as FileStatus,
 };
 use asset_rules::rules::{FileMatch, Mode, NoProperties, RulesRepo};
+use review_audit::profile::{Engine, envelope};
+use review_audit::{AuditProfile, RuleId};
+use review_optimize::preset::to_json;
+use review_optimize::{OpKind, OptStack, ReduceParams};
 use serde_json::{Map, Value, json};
 
 const BINARY: &str = env!("CARGO_BIN_EXE_review3d-cli");
@@ -21,6 +25,14 @@ const BINARY: &str = env!("CARGO_BIN_EXE_review3d-cli");
 fn run(args: &[&str]) -> Output {
     Command::new(BINARY)
         .args(args)
+        .output()
+        .expect("the binary runs")
+}
+
+fn run_in(folder: &Path, args: &[&str]) -> Output {
+    Command::new(BINARY)
+        .args(args)
+        .current_dir(folder)
         .output()
         .expect("the binary runs")
 }
@@ -55,6 +67,57 @@ fn report(path: &Path) -> Value {
 
 fn text(path: &Path) -> &str {
     path.to_str().expect("a UTF-8 path")
+}
+
+/// Several models are worked on at once, and what is said, reported and listed
+/// reads as if they had been done one after another. The first one here takes far
+/// longer than all the rest.
+#[test]
+fn models_worked_on_at_once_are_said_and_reported_in_their_order() {
+    let Some(cube) = cube() else { return };
+    let folder = scratch("at-once");
+    let mut models = vec![cube.with_file_name("Triceratops.fbx")];
+    for name in ["d", "c", "b", "a"] {
+        let copy = folder.join(format!("{name}.fbx"));
+        std::fs::copy(&cube, &copy).expect("a copy of the cube");
+        models.push(copy);
+    }
+    let out = folder.join("out");
+    let report_path = folder.join("report.json");
+    let mut line = vec!["optimize", "--lods", "50%", "--out", text(&out)];
+    line.extend(["--report", text(&report_path)]);
+    line.extend(models.iter().map(|model| text(model)));
+    let output = run(&line);
+    assert_eq!(status(&output), 0, "{}", stdout(&output));
+
+    let wrote = |model: &PathBuf| {
+        let name = model.file_name().expect("a name");
+        out.join(name).display().to_string()
+    };
+    let said = stdout(&output);
+    let mut lines = said.lines().skip(1);
+    for (index, model) in models.iter().enumerate() {
+        let heading = format!("[{}/5] {}", index + 1, model.display());
+        assert_eq!(lines.next(), Some(heading.as_str()), "{said}");
+        for start in ["  LOD0: ", "  LOD1: "] {
+            let level = lines.next().unwrap_or_default();
+            assert!(level.starts_with(start), "{level}: {said}");
+        }
+        let written = format!("  Wrote {}", wrote(model));
+        assert_eq!(lines.next(), Some(written.as_str()), "{said}");
+    }
+    assert!(lines.next().is_some_and(|done| done.starts_with("Done: 5")));
+
+    let report = report(&report_path);
+    let files: Vec<&str> = report["results"]
+        .as_array()
+        .expect("results")
+        .iter()
+        .filter_map(|result| result["file"].as_str())
+        .collect();
+    assert_eq!(files, models.iter().map(|m| text(m)).collect::<Vec<_>>());
+    let outputs: Vec<String> = models.iter().map(wrote).collect();
+    assert_eq!(report["outputs"], json!(outputs));
 }
 
 /// A whole set of parts in one call: each line of a `--jobs` list is a model with
@@ -214,6 +277,35 @@ fn a_model_that_is_not_there_fails_the_run_and_is_recorded() {
     assert_eq!(report["models"], 1);
     assert_eq!(report["failed"], 1);
     assert_eq!(report["results"][0]["status"], "failed");
+}
+
+/// `--report -` is for a pipe, so standard output holds the report and nothing else,
+/// whatever else the run has to say.
+#[test]
+fn a_report_on_standard_output_has_it_to_itself() {
+    let Some(cube) = cube() else { return };
+    let folder = scratch("report-stdout");
+    let missing = folder.join("missing.fbx");
+    let mut line = vec!["info", text(&cube), text(&missing), "--report", "-"];
+    line.extend(["--progress-bar", "on"]);
+    let output = run_in(&folder, &line);
+    assert_eq!(status(&output), 1);
+    let report: Value = serde_json::from_slice(&output.stdout).expect("only the report");
+    assert_eq!(report["models"], 2);
+    assert_eq!(report["triangles"], 12);
+    assert_eq!(report["results"][0]["status"], "failed");
+    let said = String::from_utf8_lossy(&output.stderr);
+    for line in ["[1/1] ", "triangles: 12", "Done: 1 read", "isn't there"] {
+        assert!(said.contains(line), "{line}: {said}");
+    }
+    assert!(said.contains("\x1b]9;4;"), "the progress bar: {said:?}");
+    assert!(!folder.join("-").exists(), "a file called -");
+
+    // `./-` is a file of that name, and one an earlier run left goes as any would.
+    std::fs::write(folder.join("-"), "{}").expect("a stale report");
+    let output = run_in(&folder, &["info", text(&missing), "--report", "./-"]);
+    assert!(output.stdout.is_empty());
+    assert_eq!(self::report(&folder.join("-"))["failed"], 1);
 }
 
 #[test]
@@ -582,7 +674,7 @@ fn models_json(types: &Value) -> String {
     }
     json!({
         "version": 3, "category": "models", "checker": "review3d-cli",
-        "formats": ["fbx"], "set": "unity",
+        "formats": ["fbx", "gltf"], "set": "unity",
         "defaults": defaults,
         "types": types
     })
@@ -667,6 +759,31 @@ impl Project {
             .args(args)
             .output()
             .expect("the binary runs")
+    }
+
+    /// The hook's run: the staged models, their results, and whether each came
+    /// from the cache.
+    fn check_staged(&self) -> Vec<(FileResult, bool)> {
+        let [results_path, report_path] = ["results.json", "report.json"].map(|f| self.path(f));
+        let output = self.cli(&[
+            "check",
+            "--staged",
+            "--rules",
+            "rules/rules.json",
+            "--results",
+            text(&results_path),
+            "--report",
+            text(&report_path),
+        ]);
+        assert!(status(&output) < 2, "{}", stdout(&output));
+        let entries = report(&report_path);
+        let cached = entries["results"].as_array().expect("a list").iter();
+        let cached = cached.map(|entry| entry["cached"] == true);
+        results(&results_path)
+            .files
+            .into_iter()
+            .zip(cached)
+            .collect()
     }
 
     /// The type `asset-rules` itself gives `path` here - which is what every
@@ -947,6 +1064,110 @@ fn staged_models_are_checked_as_staged_and_then_from_the_cache() {
     );
 }
 
+/// A square of two triangles, `side` across, as the bytes a `.bin` holds; and the
+/// `.gltf` that finds them in `bin`.
+fn square(side: f32) -> Vec<u8> {
+    let corners = [[0.0, 0.0], [side, 0.0], [side, side], [0.0, side]];
+    let positions = corners.into_iter().flat_map(|[x, z]| [x, 0.0, z]);
+    let indices = [0u16, 2, 1, 0, 3, 2];
+    let mut bytes: Vec<u8> = positions.flat_map(f32::to_le_bytes).collect();
+    bytes.extend(indices.into_iter().flat_map(u16::to_le_bytes));
+    bytes
+}
+
+fn gltf_in(bin: &str) -> String {
+    json!({
+        "asset": { "version": "2.0" },
+        "scene": 0, "scenes": [{ "nodes": [0] }],
+        "nodes": [{ "name": "SM_Tile", "mesh": 0 }],
+        "meshes": [{ "primitives": [{ "attributes": { "POSITION": 0 }, "indices": 1 }] }],
+        "accessors": [
+            { "bufferView": 0, "componentType": 5126, "count": 4, "type": "VEC3",
+              "min": [0, 0, 0], "max": [1, 0, 1] },
+            { "bufferView": 1, "componentType": 5123, "count": 6, "type": "SCALAR" }
+        ],
+        "bufferViews": [
+            { "buffer": 0, "byteOffset": 0, "byteLength": 48 },
+            { "buffer": 0, "byteOffset": 48, "byteLength": 12 }
+        ],
+        "buffers": [{ "uri": bin, "byteLength": 60 }]
+    })
+    .to_string()
+}
+
+/// Whether the check found triangles with no area, which is what a square with no
+/// size is made of.
+fn has_no_size(file: &FileResult) -> bool {
+    assert_eq!(file.status, FileStatus::Checked, "{:?}", file.problem);
+    let mut findings = file.findings.iter();
+    findings.any(|finding| finding.rule == "geometry.degenerate_triangles")
+}
+
+/// A glTF is its `.gltf` and the `.bin` its geometry is in. Staging either checks
+/// the model, both are read as they are staged, and what the cache kept for one
+/// `.bin` is never the answer for another.
+#[test]
+fn a_staged_gltf_is_checked_with_its_buffers() {
+    let project = Project::new("staged-gltf");
+    let [model, bin] = ["Assets/Props/SM_Tile.gltf", "Assets/Props/data/SM_Tile.bin"];
+    project.write(model, gltf_in("data/SM_Tile.bin").as_bytes());
+    project.write(bin, &square(1.0));
+    project.git(&["add", "Assets"]);
+    let one = || {
+        let mut checked = project.check_staged();
+        assert_eq!(checked.len(), 1, "the model, once, and not its .bin");
+        let (file, cached) = checked.remove(0);
+        assert_eq!(file.path, model);
+        (file, cached)
+    };
+
+    let (file, cached) = one();
+    assert!(!has_no_size(&file) && !cached);
+    assert!(one().1, "nothing has changed since");
+
+    // The .gltf is the same, and the geometry is not.
+    project.write(bin, &square(0.0));
+    project.git(&["add", "Assets"]);
+    let (file, cached) = one();
+    assert!(has_no_size(&file) && !cached);
+
+    // The working .bin is no longer the staged one.
+    project.write(bin, &square(1.0));
+    project.git(&["commit", "-q", "--no-verify", "-m", "a tile"]);
+    project.git(&["add", "Assets"]);
+    project.write(bin, b"edited since, and no longer a buffer");
+    std::fs::remove_dir_all(project.path(".git/asset-check/cache")).expect("the cache");
+    let (file, cached) = one();
+    assert!(!has_no_size(&file) && !cached, "only the .bin is staged");
+    let copies = std::fs::read_dir(project.path(".git/asset-check/tmp")).expect("the copies");
+    assert_eq!(copies.count(), 0, "none is left behind");
+}
+
+/// The commit would give everyone else a model that doesn't open.
+#[test]
+fn a_gltf_without_its_buffer_in_the_commit_says_so() {
+    let project = Project::new("staged-gltf-missing");
+    let [model, bin] = ["Assets/Props/SM_Tile.gltf", "Assets/Props/SM_Tile.bin"];
+    project.write(model, gltf_in("SM_Tile.bin").as_bytes());
+    project.write(bin, &square(1.0));
+    let missing = || {
+        let checked = project.check_staged();
+        assert_eq!(checked.len(), 1);
+        assert_eq!(checked[0].0.path, model);
+        assert_eq!(checked[0].0.status, FileStatus::Unreadable);
+        let problem = checked[0].0.problem.clone().unwrap_or_default();
+        assert!(problem.starts_with("SM_Tile.bin holds part"), "{problem}");
+    };
+    project.git(&["add", model]);
+    missing();
+
+    // Taken out by a commit that leaves the .gltf as it is.
+    project.git(&["add", bin]);
+    project.git(&["commit", "-q", "--no-verify", "-m", "a tile"]);
+    project.git(&["rm", "-q", "--cached", bin]);
+    missing();
+}
+
 /// A commit with no models in it is nothing to check, not a failure: the
 /// hook runs on every commit.
 #[test]
@@ -1127,7 +1348,9 @@ fn the_rules_commands_check_and_explain() {
     assert_eq!(status(&output), 0);
     let catalog = Catalog::from_json(&stdout(&output)).expect("its JSON");
     assert_eq!(catalog.tool, "review3d-cli");
-    assert_eq!(catalog.rules.len(), 48);
+    let listed: Vec<&str> = catalog.rules.iter().map(|rule| rule.id.as_str()).collect();
+    let checked: Vec<&str> = RuleId::ALL.iter().map(|rule| rule.as_str()).collect();
+    assert_eq!(listed, checked);
     assert_eq!(
         catalog.categories[0].default_sets,
         ["unity", "unreal", "generic"]
@@ -1135,31 +1358,220 @@ fn the_rules_commands_check_and_explain() {
     assert!(catalog.check(catalog.version.as_deref()).is_empty());
 }
 
+/// The binary copied into `folder`, where nothing is beside it but what the test
+/// puts there.
+fn copy_of_the_binary(folder: &Path) -> PathBuf {
+    let copy = folder.join(format!("review3d-cli{}", std::env::consts::EXE_SUFFIX));
+    std::fs::copy(BINARY, &copy).expect("copy the binary");
+    copy
+}
+
+/// Run a copy of the binary made just now.
+fn run_copy(program: &Path, args: &[&str]) -> Output {
+    // On Linux a test thread that forks while the copy is still open for
+    // writing holds it open in its child until that child execs, and running
+    // the copy meanwhile fails with "text file busy". It passes; wait it out.
+    (0..100)
+        .find_map(|_| match Command::new(program).args(args).output() {
+            Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                None
+            }
+            result => Some(result),
+        })
+        .expect("the copy stops being busy")
+        .expect("the binary runs")
+}
+
 /// `render` runs the render engine beside the binary; without one it says so
 /// and stops with a usage error, rather than failing somewhere obscure.
 #[test]
 fn render_without_its_engine_says_so() {
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cli-render-alone");
-    let _ = std::fs::remove_dir_all(&folder);
-    std::fs::create_dir_all(&folder).expect("a folder");
-    let alone = folder.join(format!("review3d-cli{}", std::env::consts::EXE_SUFFIX));
-    std::fs::copy(env!("CARGO_BIN_EXE_review3d-cli"), &alone).expect("copy the binary");
-    // On Linux a test thread that forks while the copy is still open for
-    // writing holds it open in its child until that child execs, and running
-    // the copy meanwhile fails with "text file busy". It passes; wait it out.
-    let output = (0..100)
-        .find_map(
-            |_| match Command::new(&alone).args(["render", "model.glb"]).output() {
-                Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy => {
-                    std::thread::sleep(std::time::Duration::from_millis(20));
-                    None
-                }
-                result => Some(result),
-            },
-        )
-        .expect("the copy stops being busy")
-        .expect("the binary runs");
-    assert_eq!(output.status.code(), Some(2));
+    let alone = copy_of_the_binary(&scratch("render-alone"));
+    let output = run_copy(&alone, &["render", "model.glb"]);
+    assert_eq!(status(&output), 2);
     let text = String::from_utf8_lossy(&output.stderr);
     assert!(text.contains("review3d-render"), "{text}");
+}
+
+/// The Mac app's Install Command Line Tool puts a link to the binary on the PATH,
+/// as a Linux install does. The engine is beside the binary, not beside the link.
+#[cfg(unix)]
+#[test]
+fn render_finds_its_engine_when_the_tool_is_started_through_a_link() {
+    use std::os::unix::fs::symlink;
+
+    let folder = scratch("render-link");
+    let (app, path) = (folder.join("app"), folder.join("bin"));
+    std::fs::create_dir_all(&app).expect("the app's folder");
+    std::fs::create_dir_all(&path).expect("a folder on the PATH");
+    let real = copy_of_the_binary(&app);
+    let link = path.join("review3d-cli");
+    symlink(&real, &link).expect("a link to the binary");
+    // A stand-in that does nothing, and works.
+    let nothing = ["/usr/bin/true", "/bin/true"]
+        .into_iter()
+        .find(|program| Path::new(program).is_file())
+        .expect("a program that does nothing");
+    symlink(nothing, app.join("review3d-render")).expect("a stand-in engine");
+
+    for program in [&real, &link] {
+        let output = run_copy(program, &["render", "model.glb"]);
+        let text = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(status(&output), 0, "{}: {text}", program.display());
+    }
+}
+
+// Launcher's 3D Review add-on (`addons/3dreview.kdl` in its repository): the lines it
+// runs, every field it reads of their reports and the words it looks for in what they
+// say. It is updated on its own, so the one already on someone's computer has to go on
+// working with every new review3d-cli.
+
+/// The words Launcher explains to an artist in its own, wherever the tool says them.
+fn said(output: &Output, words: &str) -> bool {
+    String::from_utf8_lossy(&output.stderr).contains(words)
+}
+
+#[test]
+fn launcher_optimizes_a_folder_with_a_preset() {
+    let Some(cube) = cube() else { return };
+    let folder = scratch("launcher-optimize");
+    let models = folder.join("models");
+    std::fs::create_dir_all(models.join("trees")).expect("folders");
+    let [rock, tree] = ["rock.fbx", "trees/tree.fbx"].map(|name| models.join(name));
+    for model in [&rock, &tree] {
+        std::fs::copy(&cube, model).expect("a copy of the cube");
+    }
+    let preset = folder.join("preset.json");
+    let mut stack = OptStack::default();
+    stack.push_op(OpKind::Reduce(ReduceParams::default()));
+    let json = to_json(&stack).expect("a preset");
+    std::fs::write(&preset, json).expect("the preset");
+    let [out, report_path] = ["out", "report.json"].map(|name| folder.join(name));
+    let optimize = |out: &Path, more: &[&str]| {
+        let mut line = vec!["optimize", text(&models), "--out", text(out)];
+        line.extend(["--preset", text(&preset), "--recurse"]);
+        line.extend(more);
+        line.extend(["--report", text(&report_path)]);
+        let output = run(&line);
+        (output, report(&report_path))
+    };
+    let files = |report: &Value, status: &str| -> Vec<PathBuf> {
+        let results = report["results"].as_array().expect("results");
+        let of = results.iter().filter(|entry| entry["status"] == status);
+        of.map(|entry| PathBuf::from(entry["file"].as_str().expect("a file")))
+            .collect()
+    };
+
+    let suffix = ["--suffix", "_small", "--if-exists", "replace"];
+    let (output, report) = optimize(&out, &suffix);
+    assert_eq!(status(&output), 0, "{}", stdout(&output));
+    assert!(report["problem"].is_null());
+    assert_eq!(
+        (&report["models"], &report["failed"]),
+        (&json!(2), &json!(0))
+    );
+    assert_eq!(
+        (&report["done"], &report["skipped"]),
+        (&json!(2), &json!(0))
+    );
+    let written = ["rock_small.fbx", "trees/tree_small.fbx"].map(|name| out.join(name));
+    let outputs = report["outputs"].as_array().expect("outputs").iter();
+    let outputs: Vec<&Path> = outputs
+        .map(|o| Path::new(o.as_str().expect("a file")))
+        .collect();
+    assert_eq!(outputs, written);
+    assert!(written.iter().all(|file| file.is_file()));
+
+    let (output, report) = optimize(&out, &["--suffix", "_small", "--if-exists", "skip"]);
+    assert_eq!((status(&output), &report["skipped"]), (0, &json!(2)));
+    assert_eq!(files(&report, "skipped"), [rock.clone(), tree.clone()]);
+
+    let (output, report) = optimize(&out, &["--suffix", "_small", "--if-exists", "fail"]);
+    assert_eq!((status(&output), &report["failed"]), (1, &json!(2)));
+    assert!(said(&output, "is already there"));
+
+    let (output, _) = optimize(&models, &["--if-exists", "replace"]);
+    assert_eq!(status(&output), 1);
+    assert!(said(&output, "is one of the models being optimized"));
+    assert!(said(&output, "or replace it with --replace-models"));
+    let (output, report) = optimize(&models, &["--if-exists", "replace", "--replace-models"]);
+    assert_eq!((status(&output), &report["done"]), (0, &json!(2)));
+}
+
+/// It called this `audit`, and calls it `check` since the command is called that. The
+/// report is the same whichever it was.
+#[test]
+fn launcher_audits_a_folder_with_a_saved_profile() {
+    let Some(cube) = cube() else { return };
+    let folder = scratch("launcher-audit");
+    let models = folder.join("models");
+    std::fs::create_dir_all(&models).expect("folder");
+    let model = models.join("rock.fbx");
+    std::fs::copy(&cube, &model).expect("a copy of the cube");
+    let profile = folder.join("profile.json");
+    let json = envelope::to_json(&AuditProfile::builtin(Engine::Unity)).expect("a profile");
+    std::fs::write(&profile, json).expect("the profile");
+    let report_path = folder.join("report.json");
+    let check = |word: &str, fail_on: &str| {
+        let mut line = vec![word, text(&models), "--profile", text(&profile)];
+        line.extend([
+            "--fail-on",
+            fail_on,
+            "--recurse",
+            "--report",
+            text(&report_path),
+        ]);
+        (run(&line), report(&report_path))
+    };
+    let mut reports = Vec::new();
+    for word in ["audit", "check"] {
+        for (fail_on, flagged) in [("error", false), ("warning", true), ("info", true)] {
+            let (output, mut report) = check(word, fail_on);
+            assert_eq!(status(&output), i32::from(flagged), "{word} {fail_on}");
+            assert_eq!(said(&output, "audit is called check now"), word == "audit");
+            assert!(report["problem"].is_null());
+            assert_eq!((&report["models"], &report["done"]), (&json!(1), &json!(1)));
+            assert_eq!(report["failed"], 0);
+            assert_eq!(report["results"][0]["flagged"], flagged);
+            assert_eq!(report["results"][0]["file"], text(&model));
+            assert_eq!(report["errors"], 0);
+            assert!(report["warnings"].as_u64().is_some_and(|count| count > 0));
+            assert_eq!(report["command"], "check");
+            // All in it that says when it was written.
+            report["created_unix"].take();
+            report["results"][0]["audit"]["created_unix"].take();
+            reports.push(report);
+        }
+    }
+    assert_eq!(
+        reports[..3],
+        reports[3..],
+        "the name it was called by shows nowhere"
+    );
+}
+
+#[test]
+fn launcher_reads_what_a_model_holds() {
+    let Some(cube) = cube() else { return };
+    let folder = scratch("launcher-info");
+    let report_path = folder.join("report.json");
+    let info = |model: &Path| {
+        let output = run(&["info", text(model), "--report", text(&report_path)]);
+        (output, report(&report_path))
+    };
+    let (output, report) = info(&cube);
+    assert_eq!(status(&output), 0);
+    let counts = ["polygons", "triangles", "vertices", "gpu_vertices"].map(|c| report[c].clone());
+    assert_eq!(counts, [6, 12, 8, 24].map(Value::from));
+
+    let pointer = folder.join("pointer.fbx");
+    let text = "version https://git-lfs.github.com/spec/v1\noid sha256:0\nsize 1\n";
+    std::fs::write(&pointer, text).expect("a pointer");
+    let (output, report) = info(&pointer);
+    assert_eq!(status(&output), 1);
+    assert!(said(&output, "Git LFS pointer"));
+    assert!(report["problem"].is_null(), "the model's, not the run's");
+    let problem = report["results"][0]["problem"].as_str().unwrap_or_default();
+    assert!(problem.contains("Git LFS pointer"), "{problem}");
 }

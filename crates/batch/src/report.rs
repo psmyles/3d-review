@@ -1,4 +1,4 @@
-//! The run report: `--report <file.json>`.
+//! The run report: `--report <file.json>`, or `--report -` for standard output.
 //!
 //! One document for every command, shaped for a tool that turns a run into
 //! results: the counts a step shows (`models`, `done`, `skipped`, `failed`, and
@@ -14,22 +14,23 @@
 //! command line refused outright writes none, but still removes that earlier
 //! one when the path can be read off it.
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Map, Value, json};
 
-use crate::args::{CommandName, PROGRAM};
-use crate::keys::cli as k;
+use crate::console;
+use crate::keys::batch as k;
 
 /// The report's schema id and version. Fields are only ever added within a
 /// version; a change to what one means is a new version.
-pub(crate) const SCHEMA: &str = "3d-review.cli-report";
-pub(crate) const VERSION: u32 = 1;
+pub const SCHEMA: &str = "3d-review.cli-report";
+pub const VERSION: u32 = 1;
 
 /// What a model came to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Status {
+pub enum Status {
     Done,
     Skipped,
     Failed,
@@ -46,13 +47,13 @@ impl Status {
 }
 
 /// One model's entry, as the command fills it in.
-pub(crate) struct Entry {
+pub struct Entry {
     fields: Map<String, Value>,
     notices: Vec<String>,
 }
 
 impl Entry {
-    pub(crate) fn new(file: &str) -> Self {
+    pub fn new(file: &str) -> Self {
         let mut fields = Map::new();
         fields.insert("file".into(), json!(file));
         Self {
@@ -61,20 +62,22 @@ impl Entry {
         }
     }
 
-    pub(crate) fn set(&mut self, key: &str, value: Value) {
+    pub fn set(&mut self, key: &str, value: Value) {
         self.fields.insert(key.into(), value);
     }
 
     /// Something worth saying that did not stop the model: a warning from the
     /// load or the run, a note on the export.
-    pub(crate) fn notice(&mut self, text: String) {
+    pub fn notice(&mut self, text: String) {
         self.notices.push(text);
     }
 }
 
-pub(crate) struct Report {
+pub struct Report {
     path: Option<PathBuf>,
-    command: CommandName,
+    /// The program that wrote it and its version, as every report names one.
+    generator: String,
+    command: &'static str,
     results: Vec<Value>,
     models: usize,
     done: usize,
@@ -84,22 +87,32 @@ pub(crate) struct Report {
     totals: Map<String, Value>,
 }
 
+/// Whether `path` is what a command line calls standard output. A file of that name
+/// is `./-`.
+fn is_stdout(path: &Path) -> bool {
+    path.as_os_str() == "-"
+}
+
 /// Take away a report an earlier run left at `path`, so nobody reads it as this
 /// run's. What every run does first - and what a refused command line does
 /// instead of running, since it writes no report of its own.
-pub(crate) fn discard_stale(path: &Path) {
-    if path.is_file() {
+pub fn discard_stale(path: &Path) {
+    if !is_stdout(path) && path.is_file() {
         let _ = std::fs::remove_file(path);
     }
 }
 
 impl Report {
-    pub(crate) fn start(path: Option<PathBuf>, command: CommandName) -> Self {
+    pub fn start(path: Option<PathBuf>, generator: String, command: &'static str) -> Self {
         if let Some(path) = &path {
             discard_stale(path);
+            if is_stdout(path) {
+                console::leave_stdout_to_the_report();
+            }
         }
         Self {
             path,
+            generator,
             command,
             results: Vec::new(),
             models: 0,
@@ -112,11 +125,11 @@ impl Report {
     }
 
     /// How many models the run set out to work on.
-    pub(crate) fn expect(&mut self, models: usize) {
+    pub fn expect(&mut self, models: usize) {
         self.models = models;
     }
 
-    pub(crate) fn add(&mut self, status: Status, mut entry: Entry, problem: Option<String>) {
+    pub fn add(&mut self, status: Status, mut entry: Entry, problem: Option<String>) {
         match status {
             Status::Done => self.done += 1,
             Status::Skipped => self.skipped += 1,
@@ -132,36 +145,41 @@ impl Report {
     }
 
     /// Why the run stopped before (or instead of) working on any model.
-    pub(crate) fn problem(&mut self, text: String) {
+    pub fn problem(&mut self, text: String) {
         self.problem = Some(text);
     }
 
-    pub(crate) fn has_problem(&self) -> bool {
+    pub fn has_problem(&self) -> bool {
         self.problem.is_some()
     }
 
-    pub(crate) fn failed(&self) -> usize {
-        self.failed
+    /// How many models came to `status`, so far.
+    pub fn count(&self, status: Status) -> usize {
+        match status {
+            Status::Done => self.done,
+            Status::Skipped => self.skipped,
+            Status::Failed => self.failed,
+        }
     }
 
     /// A command's own run-wide figure: `written`, `errors`, `triangles`...
-    pub(crate) fn total(&mut self, key: &str, value: Value) {
+    pub fn total(&mut self, key: &str, value: Value) {
         self.totals.insert(key.into(), value);
     }
 
     /// Write the report, when one was asked for. `false` when it could not be
     /// written, which fails the run: a tool waiting on the file would otherwise
     /// read nothing and be told everything worked.
-    pub(crate) fn finish(self, ok: bool) -> bool {
+    pub fn finish(self, ok: bool) -> bool {
         let Some(path) = &self.path else {
             return true;
         };
         let mut document = Map::new();
         document.insert("schema".into(), json!(SCHEMA));
         document.insert("version".into(), json!(VERSION));
-        document.insert("generator".into(), json!(generator()));
+        document.insert("generator".into(), json!(self.generator));
         document.insert("created_unix".into(), json!(now_unix()));
-        document.insert("command".into(), json!(self.command.word()));
+        document.insert("command".into(), json!(self.command));
         document.insert("ok".into(), json!(ok));
         document.insert("problem".into(), json!(self.problem));
         document.insert("models".into(), json!(self.models));
@@ -173,22 +191,11 @@ impl Report {
 
         let written = serde_json::to_string_pretty(&Value::Object(document))
             .map_err(|error| error.to_string())
-            .and_then(|json| {
-                if let Some(parent) = path
-                    .parent()
-                    .filter(|parent| !parent.as_os_str().is_empty())
-                {
-                    std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-                }
-                // Replaced rather than overwritten, so a reader never sees half
-                // of one.
-                review_optimize::write_bytes_replacing(path, &json)
-                    .map_err(|error| error.to_string())
-            });
+            .and_then(|json| write(path, &json).map_err(|error| error.to_string()));
         match written {
             Ok(()) => true,
             Err(reason) => {
-                crate::console::warn(
+                console::warn(
                     &k::ReportFailed {
                         file: path.display().to_string(),
                         reason,
@@ -201,18 +208,23 @@ impl Report {
     }
 }
 
-/// A measured `f32` figure as the shortest number that reads back as it, rather
-/// than the seventeen digits its widening to `f64` would print - the audit
-/// report's own rule, so a run report and the audit document inside it spell
-/// one figure one way.
-pub(crate) use review_audit::report::figure;
-
-/// The program that wrote a report, as every report names it.
-pub(crate) fn generator() -> String {
-    format!("{PROGRAM} {}", crate::VERSION)
+fn write(path: &Path, json: &str) -> std::io::Result<()> {
+    if is_stdout(path) {
+        let mut out = std::io::stdout().lock();
+        writeln!(out, "{json}")?;
+        return out.flush();
+    }
+    if let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        std::fs::create_dir_all(parent)?;
+    }
+    // Replaced rather than overwritten, so a reader never sees half of one.
+    review_optimize::write_bytes_replacing(path, json)
 }
 
-pub(crate) fn now_unix() -> u64 {
+pub fn now_unix() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_secs())

@@ -33,8 +33,9 @@
 //! ## Layout
 //!
 //! [`process`] is the run. [`carry`] defines what a level carries beside its
-//! mesh, [`pipeline`] the steps a stack is walked in, `assemble` the rebuild
-//! of one `ModelData` per level, and [`metrics`] the measuring of each.
+//! mesh, [`pipeline`] the steps a stack is walked in, `advice` what is worth
+//! saying about their order, `assemble` the rebuild of one `ModelData` per
+//! level, and [`metrics`] the measuring of each.
 
 use std::time::{Duration, Instant};
 
@@ -47,6 +48,7 @@ use crate::stack::{OpInstance, OpKind, OptStack};
 use crate::submesh;
 use crate::{OptError, Warnings};
 
+mod advice;
 mod assemble;
 mod carry;
 mod metrics;
@@ -105,7 +107,8 @@ pub struct ProcessInput<'a> {
     /// intermediate layout.
     pub render_vertex_size: usize,
     /// Outliner-hidden mesh nodes (sorted node indices). Only the AO bake
-    /// consults these: a hidden object neither occludes nor receives the bake.
+    /// consults these ([`OpKind::reads_visibility`]): a hidden object neither
+    /// occludes nor receives the bake.
     /// Game assets routinely carry their whole LOD chain and a collision shell
     /// as co-located sibling nodes, and baking against those invisible,
     /// near-coincident surfaces shreds the result — what you see occluding is
@@ -190,15 +193,13 @@ pub fn process_cancellable(
     process_progressive(input, progress, None, cancel)
 }
 
-/// [`process_cancellable`], handing `preview` a mesh of level 0 as the run
-/// improves it.
+/// [`process_cancellable`], handing `preview` a mesh of one level as the run
+/// improves it: level 0 above the LOD fan-out, the level it asked for below.
 ///
 /// Only the operations that work object by object have anything to show — a
-/// rebuild's relaxation produces a complete, valid mesh every pass — and only
-/// the ones *above* the LOD fan-out, since below it there is no single level 0
-/// to preview. A preview costs one `assemble` and skips the metrics, the
-/// tangents and the level BVHs, none of which anything looks at until the run
-/// lands.
+/// rebuild's relaxation produces a complete, valid mesh every pass. A preview
+/// costs one `assemble` and skips the metrics, the tangents and the level BVHs,
+/// none of which anything looks at until the run lands.
 pub fn process_progressive(
     input: ProcessInput<'_>,
     progress: OptProgressSink<'_>,
@@ -446,54 +447,7 @@ pub fn process_progressive(
         );
     }
 
-    // A bake above a simplifier isn't wrong — surviving vertices keep their
-    // colors — but the AO then describes the pre-simplified geometry, which is
-    // rarely what the user meant. Advise rather than reorder.
-    let first_bake = input
-        .stack
-        .ops
-        .iter()
-        .position(|op| op.enabled && matches!(op.kind, OpKind::BakeAo(_)));
-    let last_simplify = input.stack.ops.iter().rposition(|op| {
-        op.enabled && matches!(op.kind, OpKind::Reduce(_) | OpKind::SimplifyLod(_))
-    });
-    if let (Some(bake), Some(simplify)) = (first_bake, last_simplify)
-        && bake < simplify
-    {
-        warnings.push(OptWarning::BakeBeforeSimplify);
-    }
-
-    // A simplifier rebuilds triangles with no correspondence to what it was
-    // given, so it clears the polygon carry — which for a remeshed piece means
-    // throwing away the quads that were the point of running it. The result is
-    // still a correct mesh, so this is advice rather than a reorder.
-    let last_remesh = input
-        .stack
-        .ops
-        .iter()
-        .rposition(|op| op.enabled && matches!(op.kind, OpKind::Remesh(_)));
-    if let (Some(remesh), Some(simplify)) = (last_remesh, last_simplify)
-        && remesh < simplify
-    {
-        warnings.push(OptWarning::QuadsLostToSimplify);
-    }
-
-    // A wrap replaces the object outright, so everything above it was work on
-    // geometry that no longer exists. Worth saying once: the pairing the two
-    // operations exist for is Shrinkwrap *then* Remesh, and the other order is
-    // the mistake that looks most like it should work.
-    let first_shrinkwrap = input
-        .stack
-        .ops
-        .iter()
-        .position(|op| op.enabled && matches!(op.kind, OpKind::Shrinkwrap(_)));
-    if let Some(shrinkwrap) = first_shrinkwrap
-        && input.stack.ops[..shrinkwrap]
-            .iter()
-            .any(|op| op.enabled && op.kind.alters_geometry())
-    {
-        warnings.push(OptWarning::ShrinkwrapBelowShapeChange);
-    }
+    advice::on_order(input.stack, &mut warnings);
 
     let mut lods = Vec::with_capacity(levels.len());
     for (index, level) in levels.iter().enumerate() {

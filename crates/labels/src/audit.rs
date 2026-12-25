@@ -44,7 +44,9 @@ pub fn skip(skip: Skip) -> Key {
         Skip::Disabled => k::SKIP_DISABLED,
         Skip::SourcePropertiesUnavailable => k::SKIP_NO_PROPERTIES,
         Skip::NoSkin => k::SKIP_NO_SKIN,
+        Skip::SkinNotRead => k::SKIP_SKIN_NOT_READ,
         Skip::NoUvSet => k::SKIP_NO_UV_SET,
+        Skip::FixedByFormat => k::SKIP_FIXED_BY_FORMAT,
         Skip::InvalidPattern => k::SKIP_INVALID_PATTERN,
         Skip::EmptyModel => k::SKIP_EMPTY,
         Skip::Cancelled => k::SKIP_CANCELLED,
@@ -331,6 +333,22 @@ mod tests {
         assert_eq!(number(1.50, 2), "1.5");
         assert_eq!(number(2.0, 2), "2");
         assert_eq!(number(1024.0, 0), "1024");
+    }
+
+    #[test]
+    fn one_error_is_not_said_as_errors() {
+        let counts = |count: f64| {
+            k::TextCounts {
+                errors: count,
+                warnings: count,
+                info: count,
+                passed: count,
+            }
+            .text()
+        };
+        assert_eq!(counts(1.0), "1 error, 1 warning, 1 info, 1 passed");
+        assert_eq!(counts(2.0), "2 errors, 2 warnings, 2 info, 2 passed");
+        assert_eq!(counts(0.0), "0 errors, 0 warnings, 0 info, 0 passed");
     }
 
     #[test]

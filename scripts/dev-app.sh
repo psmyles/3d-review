@@ -37,7 +37,7 @@ while [[ $# -gt 0 ]]; do
         --release)  profile=release; shift ;;
         --no-build) build=0; shift ;;
         --no-quicklook) quicklook=0; shift ;;
-        -h|--help)  sed -n '2,24p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help)  awk 'NR > 1 { if (!/^#/) exit; sub(/^# ?/, ""); print }' "${BASH_SOURCE[0]}"; exit 0 ;;
         *)          args+=("$1"); shift ;;
     esac
 done
@@ -51,11 +51,14 @@ exe="$(plutil -extract exeName raw -o - "$repo/product.json")"
 content_type="$(plutil -extract fileAssociation.macContentType raw -o - "$repo/product.json")"
 file_type_name="$(plutil -extract fileAssociation.typeName raw -o - "$repo/product.json")"
 
+# shipped_programs and build_programs: product.json's list of what a release ships.
+. "$repo/scripts/programs.sh"
+
 if [[ $build -eq 1 ]]; then
     if [[ $profile == release ]]; then
-        cargo build --manifest-path "$repo/Cargo.toml" -p review-app -p review-cli --release
+        build_programs macos --release
     else
-        cargo build --manifest-path "$repo/Cargo.toml" -p review-app -p review-cli
+        build_programs macos
     fi
 fi
 
@@ -66,11 +69,14 @@ app="$repo/target/$name.app"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS"
 cp "$bin" "$app/Contents/MacOS/$name"
-# The console tool, where the release bundle has it - so a tool that finds the app by
-# its bundle id finds review3d-cli beside it in a dev bundle too.
-if [[ -x "$repo/target/$profile/review3d-cli" ]]; then
-    cp "$repo/target/$profile/review3d-cli" "$app/Contents/MacOS/review3d-cli"
-fi
+# The programs beside the viewer, where the release bundle has them - so a tool that finds
+# the app by its bundle id finds review3d-cli in a dev bundle too, and review3d-cli its
+# render engine. One that --no-build found unbuilt is left out.
+for program in $(shipped_programs macos); do
+    if [[ $program != "$exe" && -x "$repo/target/$profile/$program" ]]; then
+        cp "$repo/target/$profile/$program" "$app/Contents/MacOS/$program"
+    fi
+done
 
 # NSHighResolutionCapable is not optional: without it macOS runs the window through 1x scaling and
 # every pixel is blurry on a Retina display, which would make the scene look like the port had

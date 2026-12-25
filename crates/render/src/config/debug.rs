@@ -1,7 +1,6 @@
 //! The per-view debug toggles the renderer reads each frame.
 
-use crate::selection::Selection;
-
+use super::scene_colors::{self, display_rgba};
 use super::*;
 
 /// Which geometry the bounding box (and its dimension labels) wraps: the whole
@@ -127,10 +126,6 @@ pub struct SceneDebugOptions {
     /// only the visible meshes). Baked into the box line buffer alongside the
     /// inputs the chosen scope depends on, so it rebuilds when they change.
     pub bounding_box_scope: BoundingBoxScope,
-    /// The Outliner selection the box wraps in [`BoundingBoxScope::OnlySelection`]
-    /// mode (ignored otherwise). Carried here so the box can be baked from the
-    /// scene render without threading the selection through separately.
-    pub bounding_box_selection: Selection,
     /// When `true` back-facing triangles are drawn (the mesh is double-sided);
     /// when `false` (the default) they are culled, so only camera-facing surfaces
     /// are rendered. The renderer keeps two mesh pipelines — culling vs.
@@ -140,14 +135,9 @@ pub struct SceneDebugOptions {
     /// A diagnostic colour map drawn in place of the material — the Aud and Opt
     /// workspaces' density views. `None` everywhere else.
     pub heat_map: HeatMap,
-    /// The heat map's three ramp stops (gamma rgb): below the target, on it,
-    /// above it. Owned by the chrome's theme.
-    pub heat_ramp: [[f32; 3]; 3],
     /// An overdraw count drawn in place of the whole scene — the Aud and Opt
     /// workspaces' overdraw views. `None` everywhere else.
     pub overdraw: OverdrawView,
-    /// The overdraw views' colours. Owned by the chrome's theme.
-    pub overdraw_ramp: OverdrawRamp,
 }
 
 /// The vertex colour channel [`VertexColorMode::Indexed`] reads as a palette
@@ -246,28 +236,6 @@ impl OverdrawView {
     }
 }
 
-/// The overdraw views' colours (gamma rgb): the ramp's four stops, low to high,
-/// and the colour of a pixel no surface covers.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct OverdrawRamp {
-    pub stops: [[f32; 3]; 4],
-    pub empty: [f32; 3],
-}
-
-impl Default for OverdrawRamp {
-    fn default() -> Self {
-        Self {
-            stops: [
-                [0.1, 0.25, 0.6],
-                [0.2, 0.75, 0.4],
-                [0.95, 0.8, 0.2],
-                [1.0, 0.25, 0.2],
-            ],
-            empty: [0.05, 0.05, 0.06],
-        }
-    }
-}
-
 impl Default for SceneDebugOptions {
     fn default() -> Self {
         Self {
@@ -286,32 +254,29 @@ impl Default for SceneDebugOptions {
             show_pivot: false,
             show_skeleton: false,
             skeleton_joint_scale: 1.0,
-            skeleton_color: [0.35, 0.72, 1.0, 1.0],
-            skeleton_selected_color: [1.0, 0.55, 0.14, 1.0],
-            // Overwritten from the theme every frame; these keep a renderer
-            // built without a UI (the tests) drawing something sane.
-            hover_color: [1.0, 0.77, 0.47, 0.18],
-            skeleton_hover_color: [1.0, 0.77, 0.47, 1.0],
+            skeleton_color: display_rgba(scene_colors::SKELETON, 1.0),
+            // A selected bone takes the colour a selected mesh does.
+            skeleton_selected_color: display_rgba(scene_colors::SELECTION, 1.0),
+            hover_color: display_rgba(scene_colors::HOVER, scene_colors::HOVER_FILL_OPACITY),
+            // Opaque: the overlay's own fill alpha is applied on top of it.
+            skeleton_hover_color: display_rgba(scene_colors::HOVER, 1.0),
             face_normals: false,
             vertex_normals: false,
             face_normal_length: 0.03,
             vertex_normal_length: 0.03,
-            face_normal_color: [1.0, 0.1, 0.1, 0.95],
-            vertex_normal_color: [0.14, 0.92, 0.96, 0.95],
+            face_normal_color: display_rgba(scene_colors::FACE_NORMAL, 1.0),
+            vertex_normal_color: display_rgba(scene_colors::VERTEX_NORMAL, 1.0),
             uv_seams: false,
-            uv_seam_color: [0.11, 1.0, 0.11, 1.0],
+            uv_seam_color: display_rgba(scene_colors::UV_SEAM, 1.0),
             uv_seam_channel: 0,
-            wireframe_color: [0.6, 0.6, 0.6, 1.0],
+            wireframe_color: display_rgba(scene_colors::WIREFRAME, 1.0),
             wireframe_width: 1.0,
-            wire_mesh_color: [0.25, 0.9, 0.47, 1.0],
-            bounding_box_color: [1.0, 0.803_921_6, 0.250_980_4, 1.0],
+            wire_mesh_color: display_rgba(scene_colors::COLLIDER, 1.0),
+            bounding_box_color: display_rgba(scene_colors::BOUNDING_BOX, 1.0),
             bounding_box_scope: BoundingBoxScope::default(),
-            bounding_box_selection: Selection::None,
             render_backfaces: false,
             heat_map: HeatMap::None,
-            heat_ramp: [[0.25, 0.5, 1.0], [0.3, 0.85, 0.35], [1.0, 0.3, 0.25]],
             overdraw: OverdrawView::None,
-            overdraw_ramp: OverdrawRamp::default(),
         }
     }
 }

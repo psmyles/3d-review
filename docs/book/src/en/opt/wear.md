@@ -30,6 +30,9 @@ usually what [ambient occlusion](ao.md) darkens instead.
 A border between two materials of one object is not an edge: the object is
 measured as one surface.
 
+Hidden parts are measured like any other, since they are saved with the rest.
+Only the AO bake leaves them out.
+
 ## Bake from
 
 **This level** measures each level's own edges. **Original model** measures the

@@ -28,7 +28,7 @@ use crate::{GtaoSettings, OrbitCamera, SceneFrame};
 
 use super::gpu_types::SceneUniforms;
 
-use super::ao_accum::{AoKey, AoPlan};
+use super::ao_accum::{AoDrawn, AoKey, AoPlan};
 use super::gpu::FULLSCREEN_VERTICES;
 use super::gpu::SceneGpu;
 use super::targets::{DEPTH_MIP_LEVELS, TargetSet, TargetSetId};
@@ -48,10 +48,10 @@ impl SceneGpu {
     /// turning the view off showed the occlusion from before the camera last moved,
     /// and after a resize, targets nothing had ever written.
     pub(super) fn gtao_active(&self, scene: &SceneFrame<'_>) -> bool {
-        scene.gtao.enabled
+        scene.look.gtao.enabled
             && self.active.has_mesh()
             && !flat_display(scene)
-            && !scene.debug.overdraw.is_active()
+            && !scene.look.debug.overdraw.is_active()
     }
 
     /// Decide what this frame's occlusion should do — average another sample into the
@@ -68,19 +68,21 @@ impl SceneGpu {
         scene: &SceneFrame<'_>,
     ) {
         let active = self.gtao_active(scene);
-        let visibility_generation = self.active.visibility_generation;
         let slot = self.active_slot;
-        let targets = self.targets_mut(set);
-        let key = active.then(|| {
-            AoKey::new(
-                camera,
-                scene,
-                visibility_generation,
-                slot,
-                targets.gtao_gbuffer.size(),
-            )
-        });
-        targets.ao_plan = targets.ao.advance(key);
+        let visibility_generation = self.active.visibility_generation;
+        let cutout_revision = self.materials.cutout_revision();
+        let Some(targets) = self.target_set_mut(set) else {
+            return;
+        };
+        let drawn = AoDrawn {
+            slot,
+            visibility_generation,
+            cutout_revision,
+            size: targets.gtao_gbuffer.size(),
+        };
+        targets.ao_plan = targets
+            .ao
+            .advance(active.then(|| AoKey::new(camera, scene, drawn)));
     }
 
     /// The GTAO passes, in the order described at the top of this module. Hands back
@@ -98,7 +100,7 @@ impl SceneGpu {
         targets: &'t TargetSet,
         scene_uniforms: &SceneUniforms,
     ) -> &'t ColorTarget {
-        let gtao = scene.gtao;
+        let gtao = scene.look.gtao;
         let plan = targets.ao_plan;
         let output = targets.ao_output(gtao.quality);
         if !plan.run {
@@ -109,7 +111,7 @@ impl SceneGpu {
 
         let uniforms = build_gtao_uniforms(
             camera,
-            scene.projection,
+            scene.look.projection,
             gtao,
             targets.gtao_raw_size(),
             plan,
@@ -156,7 +158,7 @@ impl SceneGpu {
                 Some((&mesh.indices, mesh.ranges.as_slice()))
             };
             if let Some((index, ranges)) = list {
-                let pipeline = if scene.debug.render_backfaces {
+                let pipeline = if scene.look.debug.render_backfaces {
                     &self.gtao_gbuffer_double_sided
                 } else {
                     &self.gtao_gbuffer_pipeline
@@ -268,10 +270,9 @@ impl SceneGpu {
     /// turns this into one more paced redraw (invariant 6); it goes false on its own
     /// once the average has converged.
     pub(crate) fn ao_converging(&self) -> bool {
-        self.targets.ao.converging()
-            || self
-                .split_targets
-                .as_ref()
-                .is_some_and(|split| split.ao.converging())
+        [&self.targets, &self.split_targets]
+            .into_iter()
+            .flatten()
+            .any(|set| set.ao.converging())
     }
 }

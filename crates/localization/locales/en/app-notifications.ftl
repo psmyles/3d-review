@@ -12,6 +12,11 @@ app-notifications-loading-files = Loading { $count } files...
 app-notifications-loaded = Loaded { $file } in { $seconds }s
 app-notifications-reloaded = Reloaded { $file } in { $seconds }s, as it changed on disk
 app-notifications-couldnt-load = Couldn't load { $file }: { $detail }
+# The model's file changed on disk (Reload Changed Files), and what is in it now is
+# not a model.
+app-notifications-couldnt-reload =
+    { $file } changed, but the new version could not be read. The model on screen is
+    still the one from before. { $detail }
 
 # Animation files attached to the model on screen, so their clips play on it.
 app-notifications-attached = { $clips ->
@@ -32,6 +37,17 @@ app-notifications-not-loaded-second-model =
     { $file } is a second model. Only one model is shown at a time, so open it on its own
     to look at it.
 app-notifications-not-loaded-no-match = Nothing in { $file } matches { $model }.
+# A model exported again while it is open keeps what the user did to it here. The
+# title of a card listing what could not be kept, one line per part or material.
+app-notifications-changes-dropped =
+    Some of your changes could not be kept. { $file } no longer has these, or has them
+    under another name:
+app-notifications-changes-dropped-material = Material { $name }: your edits and textures
+app-notifications-changes-dropped-opt = { $name }: its optimize settings
+app-notifications-changes-dropped-hidden = { $name }: was hidden
+app-notifications-changes-dropped-selected = { $name }: was selected
+# A part the file gives no name, as the Outliner calls it.
+app-notifications-unnamed-node = Node { $index }
 # The model itself is fine and already on screen; what failed is the capture the
 # exporter writes back, so the notice has to say that rather than read as a load
 # failure.
@@ -144,6 +160,11 @@ app-notifications-tracy-off-next-launch = Tracy profiling will be off from the n
 
 app-notifications-gpu-scene-failed = Scene render failed: { $detail }
 app-notifications-gpu-ui-failed = UI render failed: { $detail }
+# The title of a card listing the textures the device had no room for, one per line.
+app-notifications-gpu-textures-refused = { $count ->
+        [one] One texture did not fit in graphics memory, so its material is shown without it
+       *[other] { $count } textures did not fit in graphics memory, so their materials are shown without them
+    }
 # `$detail` is the device's own reason code.
 app-notifications-gpu-device-lost = Graphics device lost ({ $detail }) - restart the viewer
 app-notifications-device-lost-startup = The GPU stopped responding while starting up ({ $reason }). The view may stay blank, so please restart the viewer.
@@ -184,6 +205,8 @@ app-notifications-export-start-failed = Couldn't start the export
 app-notifications-preset-build-failed = Couldn't build the preset: { $detail }
 app-notifications-preset-saved = Saved { $file }
 app-notifications-preset-load-failed = Couldn't load that preset: { $detail }
+app-notifications-last-stack-reset = The Opt operations you used last couldn't be read, so
+    the list starts empty: { $detail }
 app-notifications-watcher-unavailable = Files will not reload on their own (the file watcher could not start)
     .description = Normally a texture refreshes by itself when you save it in your paint
         program, and the model when you export it again. That will not happen this time;

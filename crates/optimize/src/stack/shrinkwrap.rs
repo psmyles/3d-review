@@ -5,9 +5,9 @@
 //! sign is a winding number and re-extracts it: robust to holes and inverted
 //! parts, which is what fuses a kitbash into one watertight object. The voxel
 //! method is meshoptimizer's remesher: it keeps thin sheets (a leaf card, a
-//! cape) that a distance field loses below its voxel size, fits its vertices to
-//! the original's features, and can reduce its own output before the
-//! attributes are copied back.
+//! cape) that a distance field loses below its voxel size, and fits its vertices
+//! to the original's features. Either can reduce its shell before the attributes
+//! are copied back.
 
 use serde::{Deserialize, Serialize};
 
@@ -31,12 +31,12 @@ impl ShrinkwrapMethod {
     pub const ALL: [ShrinkwrapMethod; 2] = [ShrinkwrapMethod::Winding, ShrinkwrapMethod::Voxel];
 }
 
-/// How far the voxel method reduces its own output, before the attributes are
-/// projected back on. Reducing first is what lets the simplifier work freely:
-/// the bare shell has no UV or material seams yet to hold it back.
+/// How far a wrap reduces its shell, before the attributes are projected back
+/// on. Reducing first is what lets the simplifier work freely: the bare shell
+/// has no UV or material seams yet to hold it back.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum VoxelTarget {
-    /// Keep every triangle the remesher emits.
+pub enum ShellTarget {
+    /// Keep every triangle the extraction emits.
     Keep,
     /// A share of the object's own triangles before the wrap.
     #[default]
@@ -45,11 +45,11 @@ pub enum VoxelTarget {
     Triangles,
 }
 
-impl VoxelTarget {
-    pub const ALL: [VoxelTarget; 3] = [
-        VoxelTarget::Keep,
-        VoxelTarget::Ratio,
-        VoxelTarget::Triangles,
+impl ShellTarget {
+    pub const ALL: [ShellTarget; 3] = [
+        ShellTarget::Keep,
+        ShellTarget::Ratio,
+        ShellTarget::Triangles,
     ];
 }
 
@@ -57,12 +57,12 @@ impl VoxelTarget {
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ShrinkwrapParams {
-    /// Which extraction builds the shell. Every field below `method` up to the
-    /// `voxel_*` ones belongs to [`ShrinkwrapMethod::Winding`].
+    /// Which extraction builds the shell.
     pub method: ShrinkwrapMethod,
-    /// Voxels across the object's longest side. Everything about the result —
-    /// how much detail survives, how small a gap gets bridged, how long it takes
-    /// — follows from this one number, which is why it is the only size knob.
+    /// [`ShrinkwrapMethod::Winding`]: voxels across the object's longest side.
+    /// Everything about the result — how much detail survives, how small a gap
+    /// gets bridged, how long it takes — follows from this one number, which is
+    /// why it is the only size knob.
     ///
     /// It is also what the *cost* follows from, cubically, and the extraction
     /// emits roughly six triangles per surface cell. Measured on a real prop:
@@ -71,9 +71,10 @@ pub struct ShrinkwrapParams {
     /// enough that the quad solver Remesh was then built on gave up on it, and
     /// four times the work for anything below it still. Hence the default.
     pub resolution: u32,
-    /// Push the shell out (or, negative, pull it in) by this many world meters.
-    /// A small positive offset closes gaps a plain wrap leaves open; a negative
-    /// one shrinks the shell inside the original, for a collision proxy.
+    /// [`ShrinkwrapMethod::Winding`]: push the shell out (or, negative, pull it
+    /// in) by this many world meters. A small positive offset closes gaps a
+    /// plain wrap leaves open; a negative one shrinks the shell inside the
+    /// original, for a collision proxy.
     pub offset: f32,
     /// Keep only the largest closed shell the extraction produced. On by
     /// default: a wrap of a messy object routinely leaves small satellites
@@ -96,20 +97,45 @@ pub struct ShrinkwrapParams {
     /// instead of a filled solid. Doubles the triangles and can self-intersect;
     /// upstream calls it generally not recommended.
     pub voxel_shell: bool,
-    /// [`ShrinkwrapMethod::Voxel`]: how far to reduce the shell before the
-    /// attributes come back.
-    pub voxel_target: VoxelTarget,
-    /// [`VoxelTarget::Ratio`]: triangles to keep as a share of the object's own
-    /// before the wrap — the same basis a Remesh ratio reads against.
-    pub voxel_ratio: f32,
-    /// [`VoxelTarget::Triangles`]: triangles to keep, per object.
-    pub voxel_triangles: u32,
-    /// [`ShrinkwrapMethod::Voxel`]: reduce toward evenly shaped triangles, at a
-    /// small cost to accuracy.
-    pub voxel_regularize: bool,
+    /// How far each method reduces its shell before the attributes come back
+    /// ([`Self::target`] is the current one's).
+    ///
+    /// One per method, because every preset stores a `voxel_target` whether or
+    /// not it uses that method: reading it for the distance field as well would
+    /// thin the shell of every preset saved when only the voxel method had one.
+    pub winding_target: ShellTarget,
+    pub voxel_target: ShellTarget,
+    /// [`ShellTarget::Ratio`]: triangles to keep as a share of the object's own
+    /// before the wrap — the same basis a Remesh ratio reads against. This and
+    /// the two below serve both methods; a preset stores them as `voxel_*`,
+    /// their names from when only that method had a target.
+    #[serde(rename = "voxel_ratio")]
+    pub target_ratio: f32,
+    /// [`ShellTarget::Triangles`]: triangles to keep, per object.
+    #[serde(rename = "voxel_triangles")]
+    pub target_triangles: u32,
+    /// Reduce toward evenly shaped triangles, at a small cost to accuracy.
+    #[serde(rename = "voxel_regularize")]
+    pub regularize: bool,
 }
 
 impl ShrinkwrapParams {
+    /// How far the current method's shell is reduced.
+    pub fn target(&self) -> ShellTarget {
+        match self.method {
+            ShrinkwrapMethod::Winding => self.winding_target,
+            ShrinkwrapMethod::Voxel => self.voxel_target,
+        }
+    }
+
+    /// [`Self::target`], to edit.
+    pub fn target_mut(&mut self) -> &mut ShellTarget {
+        match self.method {
+            ShrinkwrapMethod::Winding => &mut self.winding_target,
+            ShrinkwrapMethod::Voxel => &mut self.voxel_target,
+        }
+    }
+
     /// Switch method, resetting the normals to that method's default: a voxel
     /// shell's projected normals merge a thin sheet's two sides, so it generates
     /// them (with enough smoothing to hide the voxel steps), while the distance
@@ -152,16 +178,19 @@ impl Default for ShrinkwrapParams {
             normal_params: NormalParams::default(),
             method: ShrinkwrapMethod::Winding,
             // meshoptimizer's own example resolution: enough to keep a prop's
-            // features, and the built-in target reduces what it emits.
+            // features, and its target reduces what it emits.
             voxel_resolution: 100,
             voxel_solve: true,
             voxel_shell: false,
+            // A distance-field shell is usually there for the Remesh below it,
+            // which wants all of it.
+            winding_target: ShellTarget::Keep,
             // Like for like: as many triangles as the object had. A wrap is
             // rarely wanted denser than its source.
-            voxel_target: VoxelTarget::Ratio,
-            voxel_ratio: 1.0,
-            voxel_triangles: 5_000,
-            voxel_regularize: false,
+            voxel_target: ShellTarget::Ratio,
+            target_ratio: 1.0,
+            target_triangles: 5_000,
+            regularize: false,
         }
     }
 }

@@ -33,6 +33,12 @@ pub(super) const BLOCK: i32 = 8;
 /// such corner is inside it and carries a real distance rather than a clamp.
 pub(super) const BAND_VOXELS: f32 = 2.0;
 
+/// How far apart the crossings on two different lattice edges are kept, in
+/// steps between neighbouring floats at the lattice's far end. A crossing is
+/// placed to within two such steps, so two of them this far apart can never
+/// round to one point (see [`GridDesc::inset`]).
+const CLEARANCE: f32 = 6.0;
+
 /// Most lattice points a run will allocate. Past this the wrap is asking for
 /// more memory than the result could justify, and the caller lowers the
 /// resolution and says so rather than trying.
@@ -60,13 +66,16 @@ impl GridDesc {
     ///
     /// `resolution` counts voxels across the object's **longest** side, so the
     /// same number means the same amount of detail whatever the object's shape.
+    /// Only an object so small and so far out that floats cannot place points
+    /// that finely gets bigger voxels, with room on each edge for
+    /// [`Self::inset`] at both ends.
     pub(super) fn cover(bounds: Bounds, resolution: u32, offset: f32) -> Self {
         let resolution = resolution.max(4) as f32;
         let size = bounds.size();
         // An offset pushes the surface outward, so the lattice has to reach that
         // much farther or the offset shell would be cut off at the edge.
         let grown = size.max_element().max(1.0e-6) + offset.max(0.0) * 2.0;
-        let voxel = grown / resolution;
+        let voxel = (grown / resolution).max(2.0 * CLEARANCE * float_step(bounds.min, bounds.max));
         let padding = Vec3::splat(voxel * 3.0 + offset.max(0.0));
         let origin = bounds.min - padding;
         let extent = size + padding * 2.0;
@@ -93,6 +102,20 @@ impl GridDesc {
         self.voxel * BAND_VOXELS
     }
 
+    /// How near a lattice point the surface may cross an edge ending there, as a
+    /// share of the edge: at most a half.
+    ///
+    /// Two edges at a lattice point run different ways, so crossings this far
+    /// along them are at least this share of a voxel apart on some axis. It is
+    /// taken from the coordinates themselves, not from the voxel alone: floats
+    /// are farther apart the farther out they are, and a share small enough to
+    /// be invisible on an object at the origin is no distance at all on the same
+    /// object twenty meters away.
+    pub(super) fn inset(&self) -> f32 {
+        let step = float_step(self.origin, self.position(self.dims - IVec3::ONE));
+        (CLEARANCE * step / self.voxel).min(0.5)
+    }
+
     /// Lattice points this grid would hold if it were dense — the figure
     /// [`MAX_POINTS`] bounds.
     pub(super) fn point_count(&self) -> usize {
@@ -106,6 +129,12 @@ impl GridDesc {
         let ceil = |value: i32| (value + BLOCK - 1) / BLOCK;
         IVec3::new(ceil(self.dims.x), ceil(self.dims.y), ceil(self.dims.z))
     }
+}
+
+/// The widest step between neighbouring floats anywhere in the box `[lo, hi]`.
+fn float_step(lo: Vec3, hi: Vec3) -> f32 {
+    let reach = lo.abs().max(hi.abs()).max_element();
+    reach.next_up() - reach
 }
 
 /// [`Field::blocks`]: no value has been given for this block at all.

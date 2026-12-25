@@ -2,42 +2,24 @@
 //!
 //! It stands in for the distance field + marching tetrahedra of the default
 //! method and hands back the same [`Surface`], so everything after extraction —
-//! keeping the largest shell, projecting the attributes back, the per-material
-//! split — is shared. Two things are its own:
-//!
-//! * **The weld.** The library emits an unindexed soup, three positions per
-//!   triangle. It is welded by exact position here, since keeping the largest
-//!   shell and simplifying both need shared vertices to see connectivity.
-//! * **The reduction.** A voxel shell is dense, and reducing it *before* the
-//!   attributes come back is what lets the simplifier work freely: the bare
-//!   shell has no UV or material seams yet, which is exactly what would stall a
-//!   Reduce placed below the Shrinkwrap. `PreserveFolds` keeps the rim of a thin
-//!   sheet — which the remesher emits as two coincident, opposite-facing
-//!   surfaces — from eroding as it goes.
+//! keeping the largest shell, reducing it, projecting the attributes back, the
+//! per-material split — is shared. One thing is its own: the library emits an
+//! unindexed soup, three positions per triangle, and it is welded by exact
+//! position here, since keeping the largest shell and simplifying both need
+//! shared vertices to see connectivity.
 
 use glam::Vec3;
 
 use crate::Warnings;
 use crate::cancel::{CancelToken, cancelled};
-use crate::meshopt::{self, SimplifyAttributes, options};
+use crate::meshopt::{self, options};
 use crate::notice::OptWarning;
 use crate::remesh::proxy::Proxy;
 use crate::remesh::weld;
-use crate::stack::{ShrinkwrapParams, VoxelTarget};
+use crate::stack::ShrinkwrapParams;
 
+use super::density::{MAX_TRIANGLES, RESOLUTION_FLOOR};
 use super::mc::Surface;
-
-/// The largest shell the counting pass may promise before the resolution is
-/// lowered: about 150 MB of soup, over the grid itself. Halving the resolution
-/// roughly quarters the output, so this converges in a step or two.
-const VOXEL_MAX_TRIANGLES: usize = 4_000_000;
-
-/// The lowest resolution the memory guard will fall back to.
-const VOXEL_GUARD_FLOOR: u32 = 16;
-
-/// Fewest triangles a reduction may aim for: below this there is no closed
-/// shell left to speak of.
-const MIN_TARGET_TRIANGLES: usize = 12;
 
 /// Remesh the proxy into a welded shell, and the resolution it actually ran at.
 /// `None` when the library refused (with a warning) or the run was cancelled
@@ -45,7 +27,7 @@ const MIN_TARGET_TRIANGLES: usize = 12;
 ///
 /// Each library call is one uninterruptible pass, the remesh itself most of
 /// the time a wrap takes, so a cancel is looked for between them: before each
-/// memory-guard probe, before the remesh, and before the weld.
+/// count of what a resolution would make, before the remesh, and before the weld.
 pub(super) fn extract(
     proxy: &Proxy,
     params: &ShrinkwrapParams,
@@ -89,11 +71,11 @@ pub(super) fn extract(
             return None;
         }
     };
-    while bound > VOXEL_MAX_TRIANGLES && resolution > VOXEL_GUARD_FLOOR {
+    while bound > MAX_TRIANGLES && resolution > RESOLUTION_FLOOR {
         if cancelled(cancel) {
             return None;
         }
-        resolution = (resolution / 2).max(VOXEL_GUARD_FLOOR);
+        resolution = (resolution / 2).max(RESOLUTION_FLOOR);
         bound = match bound_at(resolution) {
             Ok(bound) => bound,
             Err(error) => {
@@ -167,48 +149,4 @@ fn weld_soup(soup: &[f32]) -> Surface {
         }
     }
     Surface { positions, indices }
-}
-
-/// The triangle count the voxel method's target asks for, or `None` to keep
-/// the shell as it came.
-pub(super) fn target_triangles(proxy: &Proxy, params: &ShrinkwrapParams) -> Option<usize> {
-    let target = match params.voxel_target {
-        VoxelTarget::Keep => return None,
-        VoxelTarget::Ratio => (proxy.source_triangles as f64
-            * f64::from(params.voxel_ratio.max(0.0)))
-        .round() as usize,
-        VoxelTarget::Triangles => params.voxel_triangles as usize,
-    };
-    Some(target.max(MIN_TARGET_TRIANGLES))
-}
-
-/// Simplify the bare shell toward `target` triangles, positions only. The
-/// error limit is left wide open — the target is the only stop, as it is in
-/// upstream's own remesh pipeline.
-pub(super) fn reduce(surface: &mut Surface, target: usize, regularize: bool) {
-    let _z = crate::prof::zone!("Reduce Voxel Shell");
-    if surface.triangle_count() <= target {
-        return;
-    }
-    let positions: Vec<f32> = surface
-        .positions
-        .iter()
-        .flat_map(|p| p.to_array())
-        .collect();
-    let mut flags = options::simplify::PRESERVE_FOLDS;
-    if regularize {
-        flags |= options::simplify::REGULARIZE_LIGHT;
-    }
-    if let Ok(outcome) = meshopt::simplify(
-        &surface.indices,
-        &positions,
-        surface.positions.len(),
-        &SimplifyAttributes::default(),
-        target * 3,
-        1.0,
-        flags,
-    ) && !outcome.indices.is_empty()
-    {
-        surface.indices = outcome.indices;
-    }
 }

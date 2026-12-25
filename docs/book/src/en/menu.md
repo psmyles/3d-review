@@ -31,13 +31,10 @@ workspace, and has four parts.
   [below](#remember-settings) for what it keeps.
 - **Reload Changed Files** is a switch, on to start with. While it is on, the
   model is opened again when its file changes on disk, so a new export from
-  your modelling program shows at once, without opening it by hand. The view
-  stays where it was, and so do the workspace and its settings: an Opt stack
-  runs again on the new model, and the audit checks it again. Animation files
-  attached to the model are attached again. The viewer waits until the file
-  has stopped changing for a moment, so an export written in several goes is
-  read once, whole. Textures reload on their own whatever this says. The
-  switch is kept between sessions, whether or not Remember Settings is on.
+  your modelling program shows at once, with everything you did to it here. See
+  [below](#reload-changed-files). Textures reload on their own whatever this
+  says. The switch is kept between sessions, whether or not Remember Settings
+  is on.
 - **Colliders...** opens the [Colliders](panels/colliders.md) options: how
   collision meshes are drawn, and the names that mark one. It is here as well
   as on the toolbar because the toolbar's button only appears once a part's
@@ -107,7 +104,9 @@ The log file is a good thing to attach when you
 
 While **Remember Settings** is on, the choices you make in the tools' options
 windows are kept when you close the viewer, and are back the next time you
-start it. That covers everything those windows set:
+start it. So is how you have set up the space around the model: perspective or
+orthographic, the grid, the model stats, the side panels, and which options
+windows are open. The options windows' part is everything they set:
 
 - the colors, lengths and sizes of the wireframe, bounding box, normals,
   UV seams and skeleton, and which meshes the bounding box wraps;
@@ -127,8 +126,41 @@ front of you, so every session starts with them at their usual settings.
 Turning **Remember Settings** off does not change anything on screen. It only
 means the next start begins from the usual settings again.
 
+Two things are kept whatever this switch says, because they are work rather
+than settings: the list of operations you used last in [Opt](opt/index.md), and
+the [audit profile](aud/profiles.md).
+
 The settings are saved in a small text file in your user settings folder,
 next to the file that remembers where the window was:
 
 - Windows: `%APPDATA%\3D Review\settings.cfg`
 - macOS: `~/Library/Application Support/3D Review/settings.cfg`
+
+## Reload changed files
+
+While **Reload Changed Files** is on, you can keep working on the model in your
+modelling program and export it over the same file as often as you like: the
+viewer sees the file change and opens it again. It waits until the file has
+stopped changing for a moment, so an export written in several goes is read
+once, whole. The viewer's own exports over that file are not opened again
+(see [Exporting](opt/export.md)).
+
+The view stays where it was, and so do the workspace and its settings: an Opt
+stack runs again on the new model, and the audit checks it again. Animation
+files attached to the model are attached again.
+
+What you did to the model stays as well:
+
+- material settings, and textures you picked by hand;
+- hidden parts, and what is selected;
+- each object's own settings in Opt;
+- undo, for all of these.
+
+Materials are found again by their name, and parts by their name and what they
+sit under. Anything you had not changed shows what the new file says. If
+something you changed is no longer in the file, or has a new name there, a card
+lists it.
+
+If the new file cannot be read, because an export stopped half way for example,
+the model on screen stays as it was and a card says why. The viewer keeps
+watching the file, so the next good export shows.

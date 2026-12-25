@@ -18,8 +18,8 @@ use review_model::{NodeKind, SkinningMethod};
 use review_optimize::{
     AoQuality, AoTarget, BakeSource, ExistingSeams, ExportFileType, FbxFormat, Flattening,
     GlbTangents, HierarchyMode, LodPackaging, NormalMode, NormalWeighting, RemeshDensity,
-    RemeshTopology, SeamSource, Shortfall, ShrinkwrapMethod, SimplifyAlgorithm, TargetMode,
-    UvLayout, VoxelTarget,
+    RemeshTopology, SeamSource, ShellTarget, Shortfall, ShrinkwrapMethod, SimplifyAlgorithm,
+    TargetMode, UvLayout,
 };
 use review_render::{
     AlphaMode, BufferView, ChannelSelect, CheckerTexture, EnvironmentMap, GtaoQuality,
@@ -266,11 +266,11 @@ pub(crate) fn shrinkwrap_method(method: ShrinkwrapMethod) -> Key {
     }
 }
 
-pub(crate) fn voxel_target(target: VoxelTarget) -> Key {
+pub(crate) fn shell_target(target: ShellTarget) -> Key {
     match target {
-        VoxelTarget::Keep => keys::ui_enums::VOXEL_TARGET_KEEP,
-        VoxelTarget::Ratio => keys::ui_enums::VOXEL_TARGET_RATIO,
-        VoxelTarget::Triangles => keys::ui_enums::VOXEL_TARGET_TRIANGLES,
+        ShellTarget::Keep => keys::ui_enums::VOXEL_TARGET_KEEP,
+        ShellTarget::Ratio => keys::ui_enums::VOXEL_TARGET_RATIO,
+        ShellTarget::Triangles => keys::ui_enums::VOXEL_TARGET_TRIANGLES,
     }
 }
 

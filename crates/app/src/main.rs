@@ -17,6 +17,7 @@ mod frame;
 mod gate;
 mod imported_textures;
 mod input;
+mod last_used;
 mod loading;
 mod logging;
 mod opt;
@@ -26,8 +27,11 @@ mod pick;
 mod prof;
 mod recent;
 mod redraw;
+mod rematch;
 mod settings;
 mod shortcuts;
+#[cfg(test)]
+mod test_scene;
 mod texture_manager;
 mod ui_intents;
 mod undo;
@@ -48,6 +52,7 @@ mod keys {
 static GLOBAL: review_import::TracyAllocator<std::alloc::System> =
     review_import::TracyAllocator::new(std::alloc::System);
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
@@ -72,7 +77,7 @@ use gate::Gate;
 use input::{DragMode, startup_framing_area};
 use redraw::RedrawScheduler;
 use texture_manager::TextureSubsystem;
-use undo::UndoStack;
+use undo::{FileMaterials, UndoStack};
 use window_state::PlacementTracker;
 use window_state::{
     FirstShow, WindowBounds, default_windowed_placement, monitor_refresh_interval,
@@ -210,15 +215,15 @@ fn main() -> anyhow::Result<()> {
     // last remembered.
     if app.gate.is_none() {
         settings::restore(&mut app.ui);
-        // The audit profile used last, edits and all.
-        audit::restore_saved_profile(&mut app);
+        app.restore_last_profile();
+        app.restore_last_stack();
         // The palette file the Vertex Color panel used last, read again.
         app.restore_palette();
         // What was restored is where the session starts, not an edit made in it.
         // The undo baseline was taken by `App::default`, before the restore
-        // bumped the profile's revision; left there, the first Ctrl+Z on the
-        // start screen would "undo" the restore - and the settled-profile save
-        // would then write the default over the profile on disk.
+        // bumped the profile's and the stack's revisions; left there, the first
+        // Ctrl+Z on the start screen would "undo" the restore - and the next save
+        // would then write the defaults over what is on disk.
         app.reset_undo_history();
     }
     let outcome = event_loop
@@ -280,6 +285,9 @@ struct App {
     /// when the next frame draws.
     redraw: RedrawScheduler,
     scene_model: Arc<ModelData>,
+    /// The materials the file of [`Self::scene_model`] gives, which is how an
+    /// edit to one is told from what the file says (`undo/carry.rs`).
+    file_materials: FileMaterials,
     /// The source-property capture that accompanies [`Self::scene_model`]
     /// (`review_model::SourceExtras`): everything the file authored that the
     /// viewer does not draw with, carried so an export can write it back. `None`
@@ -298,6 +306,9 @@ struct App {
     /// after its last change event, so a save written in several goes is read
     /// once, whole (`loading::reload`).
     reload_due: Option<std::time::Instant>,
+    /// The model's file as the viewer left it, once an export has replaced it:
+    /// the change that raises is the viewer's own, and is not opened.
+    model_written: Option<paths::FileStamp>,
     /// Which nodes are collision meshes, worked out once per model and list of
     /// names (`colliders.rs`).
     colliders: colliders::ColliderCache,
@@ -328,6 +339,9 @@ struct App {
     /// The Opt workspace's processing state. `None` until the user first opens
     /// the workspace — a session that never does pays nothing for it.
     opt: Option<opt::OptSubsystem>,
+    /// The Opt stack kept for the next launch. Not part of `opt`, which a session
+    /// that never opens the workspace does not have.
+    last_stack: last_used::LastUsed,
     /// The audit's run state. Always present: the audit runs on every load, so
     /// the toolbar can show its count from any workspace.
     audit: audit::AuditSubsystem,
@@ -439,11 +453,10 @@ struct App {
     /// `review_render::enable_tracy_gpu`) in `resumed`, and turns on sokol's per-frame
     /// resource counters.
     tracy_enabled: bool,
-    /// A GPU fault (scene/egui render failure, device lost) has already been
-    /// surfaced this session. Faults repeat every frame once the device is
-    /// wedged, so only the first — the one that says what actually went wrong —
-    /// is reported.
-    gpu_fault_notified: bool,
+    /// Every GPU fault reported this session, by what the report said. A fault
+    /// repeats on every frame once the device is wedged, so each is said once
+    /// (`report_gpu_fault`).
+    gpu_faults: HashSet<String>,
     /// The live Tracy client handle, held for the whole process so the profiler
     /// session stays up (dropping the last handle disconnects). `None` on a normal
     /// launch — the client is never started, so all instrumentation no-ops.
@@ -522,16 +535,19 @@ impl Default for App {
             modifiers: ModifiersState::empty(),
             redraw: RedrawScheduler::default(),
             scene_model,
+            file_materials: FileMaterials::default(),
             scene_extras: None,
             scene_files: Vec::new(),
             loads: loading::LoadQueue::default(),
             reload_due: None,
+            model_written: None,
             colliders: colliders::ColliderCache::default(),
             scene_revision: 0,
             model_revision_counter: 0,
             model_load_generation: Arc::new(AtomicU64::new(0)),
             measure_generation: Arc::new(AtomicU64::new(0)),
             opt: None,
+            last_stack: last_used::LastUsed::default(),
             audit: audit::AuditSubsystem::default(),
             scene_bvh: None,
             posed_pick: None,
@@ -556,7 +572,7 @@ impl Default for App {
             startup_error: None,
             notifications: Notifications::new(),
             tracy_enabled: false,
-            gpu_fault_notified: false,
+            gpu_faults: HashSet::new(),
             _tracy: None,
             gpu_bring_up: None,
             gpu: None,
@@ -1087,7 +1103,8 @@ impl ApplicationHandler<UserEvent> for App {
         // well as where a close is requested.
         self.save_window_placement();
         self.persist_settings();
-        self.persist_audit_profile();
+        self.keep_audit_profile();
+        self.keep_opt_stack();
         // Everything bound to the window system goes now, while it is still
         // connected. `run_app` consumes the event loop, which closes winit's
         // connection before `App` drops, and on Wayland both the egui-winit state's

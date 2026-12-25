@@ -2,7 +2,8 @@
 //!
 //! ufbx adds nodes of its own: a root holding the file's unit scale, and scale
 //! helpers for non-standard inherit modes. Anything that reports on the scene
-//! the artist built — the exporter, the audit — has to see past them.
+//! the artist built — the exporter, the audit — has to see past them. A glTF is
+//! read node for node, so every node of one is the artist's.
 
 use crate::ModelData;
 use crate::extras::{SourceExtras, Synthetic};
@@ -12,6 +13,9 @@ use crate::extras::{SourceExtras, Synthetic};
 /// back to a structural test (a parentless, unnamed, mesh-less node) when no
 /// source-property capture is available.
 pub fn is_synthetic(model: &ModelData, extras: Option<&SourceExtras>, index: usize) -> bool {
+    if model.gltf.is_some() {
+        return false;
+    }
     match extras
         .and_then(|extras| extras.nodes.get(index))
         .map(|node| node.synthetic)
@@ -82,5 +86,17 @@ mod tests {
         assert_eq!(authored_parent(&model, None, 1), None);
         assert_eq!(authored_parent(&model, None, 2), Some(1));
         assert_eq!(authored_roots(&model, None), vec![1, 3]);
+    }
+
+    #[test]
+    fn an_unnamed_gltf_root_is_the_artists_own() {
+        let model = ModelData {
+            nodes: vec![node("", None), node("Body", Some(0))],
+            gltf: Some(Box::default()),
+            ..Default::default()
+        };
+        assert!(!is_synthetic(&model, None, 0));
+        assert_eq!(authored_parent(&model, None, 1), Some(0));
+        assert_eq!(authored_roots(&model, None), vec![0]);
     }
 }

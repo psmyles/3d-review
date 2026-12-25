@@ -39,7 +39,8 @@ mod export;
 mod preset;
 mod process;
 
-pub(crate) use export::OptExported;
+use export::RunningExport;
+pub(crate) use export::{ExportRequest, OptExported};
 pub(crate) use process::{OptPreviewed, OptProcessed, OptProgressed};
 
 use crate::dialog::Dialog;
@@ -95,10 +96,9 @@ pub(crate) struct OptSubsystem {
     started_at: Option<Instant>,
     /// Whether the "still working" toast is currently up.
     activity: Option<ActivityId>,
-    /// Every export still being written, by the card it opened, with the
-    /// counter its worker's token reads: bumping it is what the card's Cancel
-    /// does. An entry goes when its export lands, finished or not.
-    exports: Vec<(ActivityId, Arc<AtomicU64>)>,
+    /// Every export still being written. An entry goes when its export lands,
+    /// finished or not.
+    exports: Vec<RunningExport>,
     /// The newest part-finished mesh.
     ///
     /// Drawn in place of the finished level while a run is going, so a rebuild
@@ -127,12 +127,14 @@ pub(crate) struct OptSubsystem {
     /// the card that finally appears is the one with a blank stage line under it
     /// for the whole of the step the user is actually waiting on.
     last_progress: Option<(String, Option<f32>)>,
-    /// The warnings the last accepted run reported, so a condition that persists
+    /// The warnings the last accepted run reported, and any a run since has
+    /// given early ([`Self::note_early_warning`]), so a condition that persists
     /// across runs is announced once rather than once per run.
     announced_warnings: Vec<OptWarning>,
     /// The Outliner-hidden node set most recently seen (sorted). Visibility is
     /// part of the AO bake's input — a hidden mesh neither occludes nor bakes —
-    /// so toggling an eye while a bake is enabled reruns the stack.
+    /// so toggling an eye while one is enabled reruns the stack
+    /// ([`OptStack::reads_visibility`]).
     seen_hidden: Vec<u32>,
     /// What the UV view's layout half was last framed on: the set shown, and
     /// whether a processed mesh was there yet. `None` outside the UV view, so
@@ -261,6 +263,24 @@ impl OptSubsystem {
             || (self.processed.is_none() && self.covers_revision != stack_revision)
     }
 
+    /// Take note of a warning a run gives before its work, and answer whether it
+    /// is news.
+    ///
+    /// It replaces the last of its kind rather than joining it: every step of a
+    /// slider drag starts a run with a figure of its own, and dragging back to a
+    /// figure already told is news again. Noting it here is also what keeps the
+    /// run's own list, which holds the warning too, from repeating it at the end.
+    fn note_early_warning(&mut self, warning: &OptWarning) -> bool {
+        if self.announced_warnings.contains(warning) {
+            return false;
+        }
+        let kind = std::mem::discriminant(warning);
+        self.announced_warnings
+            .retain(|known| std::mem::discriminant(known) != kind);
+        self.announced_warnings.push(warning.clone());
+        true
+    }
+
     /// Whether an export of [`Self::processed`] should be handed the source
     /// capture: only when the run that produced it had it. A chain processed
     /// before the capture landed carries none of the polygons the capture
@@ -286,20 +306,27 @@ impl App {
 
     /// Drop every Opt result and queue a fresh run — called when the model is
     /// replaced, since the stored meshes and node overrides describe the old one.
-    pub(crate) fn reset_opt_for_new_model(&mut self) {
-        // Node overrides address the previous model's node indices. Keeping the
-        // in-range ones would silently apply to whatever now sits at those
-        // positions — a same-sized scene of unrelated objects passes every
-        // bounds check there is. The operations describe the setup and stay.
-        self.ui.opt.edit_stack(OptStack::clear_overrides);
+    /// On a `reload` of the same model the overrides are already on the parts
+    /// they were made for ([`Self::carry_review`]).
+    pub(crate) fn reset_opt_for_new_model(&mut self, reload: bool) {
+        if !reload {
+            // Node overrides address the previous model's node indices. Keeping
+            // the in-range ones would silently apply to whatever now sits at
+            // those positions — a same-sized scene of unrelated objects passes
+            // every bounds check there is. The operations describe the setup and
+            // stay.
+            self.ui.opt.edit_stack(OptStack::clear_overrides);
+            // Another model is a fresh comparison: the level the user pinned was
+            // a choice about the old one's chain, which may not even have this
+            // length.
+            self.ui.opt.active_lod = 0;
+            self.ui.opt.lod_pinned = false;
+        }
         self.ui.opt.result = None;
-        self.ui.opt.active_lod = 0;
-        // A new model is a fresh comparison: the level the user pinned was a
-        // choice about the old one's chain, which may not even have this length.
-        self.ui.opt.lod_pinned = false;
         self.ui.opt.processing = false;
 
         let stack_revision = self.ui.opt.stack_revision;
+        let hidden = self.ui.hidden_mesh_nodes();
         if let Some(opt) = self.opt.as_mut() {
             // Bumping the generation invalidates any run still on the worker for
             // the previous model - and, since the worker's token reads this same
@@ -318,15 +345,12 @@ impl App {
             opt.processed_without_capture = false;
             opt.capture_owed = false;
             opt.announced_warnings.clear();
-            // The override clear above is not an edit to react to: the run below
-            // (or the one entering the workspace starts) already covers it, and
-            // seeing it as one next frame would cancel that run to start the
-            // same one again.
+            // What happened to the overrides and to the hidden set is not an edit
+            // to react to: the run below (or the one entering the workspace
+            // starts) already covers it, and seeing it as one next frame would
+            // cancel that run to start the same one again.
             opt.seen_revision = stack_revision;
-            // The hidden set is cleared on model load (its node indices no
-            // longer apply), so forget the old one rather than read a change
-            // out of it.
-            opt.seen_hidden.clear();
+            opt.seen_hidden = hidden;
         }
         if let Some(renderer) = self.renderer.as_mut() {
             renderer.release_processed_mesh();
@@ -339,7 +363,59 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    use review_optimize::OptWarning;
+
     use super::OptSubsystem;
+    use crate::test_scene::{Paint, Part, TestScene, part, viewer};
+
+    /// A model exported again is still the one being compared, at the level the
+    /// user picked and with each object's own settings. Another model is not, even
+    /// one with the same parts in it.
+    #[test]
+    fn the_level_and_the_objects_settings_survive_a_reload_but_not_another_model() {
+        let scene = TestScene::new("opt_reload");
+        let paint = [Paint("Wood", [0.5; 3], None)];
+        scene.export(&[Part("Body", None, "Wood")], &paint);
+        let mut app = viewer();
+        scene.open_in(&mut app);
+        let body = part(&app, "Body");
+        app.ui
+            .opt
+            .edit_stack(|stack| stack.node_override_mut(body).exclude = true);
+        app.observe_edit_state();
+        app.ui.opt.active_lod = 2;
+        app.ui.opt.lod_pinned = true;
+
+        scene.reload_in(&mut app);
+        assert_eq!((app.ui.opt.active_lod, app.ui.opt.lod_pinned), (2, true));
+        assert_eq!(app.ui.opt.stack.overrides.len(), 1);
+
+        scene.open_in(&mut app);
+        assert_eq!((app.ui.opt.active_lod, app.ui.opt.lod_pinned), (0, false));
+        assert!(app.ui.opt.stack.overrides.is_empty());
+    }
+
+    /// A figure that follows a slider is told whenever it differs from the last
+    /// one told, and only then - and it leaves every other kind of warning noted.
+    #[test]
+    fn an_early_warning_is_news_only_when_its_figure_changes() {
+        let heavy = |millions| OptWarning::ShrinkwrapHeavyScene {
+            objects: 94,
+            millions,
+        };
+        let mut opt = OptSubsystem {
+            announced_warnings: vec![OptWarning::QuadsLostToSimplify],
+            ..Default::default()
+        };
+        assert!(opt.note_early_warning(&heavy(9)));
+        assert!(!opt.note_early_warning(&heavy(9)), "the same run again");
+        assert!(opt.note_early_warning(&heavy(12)));
+        assert!(opt.note_early_warning(&heavy(9)), "dragged back");
+        assert_eq!(
+            opt.announced_warnings,
+            [OptWarning::QuadsLostToSimplify, heavy(9)]
+        );
+    }
 
     /// A run that is merely *in flight* must leave the revision covered.
     ///

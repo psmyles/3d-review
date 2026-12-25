@@ -27,12 +27,25 @@ under.
 
 ## Testing and CI
 
-**There is no CI; the gate is `scripts/check.ps1` (or `.sh`).** It runs fmt,
-clippy (the workspace, and `review-render` with its `bake` feature, which nothing
-else compiles), the tests with `REVIEW_REQUIRE_FIXTURES=1` — so a suite that
-cannot find its fixture or vendored tree *fails* rather than printing "skipping"
-— and the shader bytecode check. **A real GPU is required for render checks**,
-which stay manual.
+**The gate is `scripts/check.ps1` (or `.sh`); run it before calling a change
+done.** It runs fmt, clippy (the workspace, and `review-render` with its `bake`
+feature, which nothing else compiles), the tests with `REVIEW_REQUIRE_FIXTURES=1`
+— so a suite that cannot find its fixture or vendored tree *fails* rather than
+printing "skipping" — and the shader bytecode check. Every build is `--locked`.
+
+**GitHub runs the same scripts on Windows, macOS and Linux**, for every push to
+`main` and every pull request (`.github/workflows/check.yml`), because no one
+machine can: clippy on a Mac never compiles `d3d11.rs`, `vulkan.rs` or the Explorer
+extension. A new check therefore goes in the scripts, never in the workflow alone.
+`rust-toolchain.toml` tracks stable, so a new Rust release can fail the gate on a
+lint that did not exist the day before.
+
+**The tests that draw need a graphics device.** The gate fails without one
+(`REVIEW_GPU_TESTS=require`), `-NoGpu` / `--no-gpu` leaves them out (`skip`), and a
+plain `cargo test` runs them where there is a device and skips them where there is
+none. On GitHub they run on Windows' WARP and on Linux's lavapipe; not on its Macs,
+which are virtual machines whose graphics device loses texture writes. Whether a
+picture *looks* right is still checked by eye.
 
 **`crates/optimize` carries two integration suites over the real fixtures** in
 `assets/test_models`, both of which have already caught bugs the synthetic demo
@@ -97,8 +110,8 @@ different path — turns that off for the vertices it touched. Check with
 printed through `f64` (`-0.3799999952316284`); the writer prints the shortest
 `f32` (`-0.38`). They are the same number: compare glTF JSON in `f32`.
 
-**Render checks can be scripted, headlessly.** `review-snapshot` (see
-[ARCHITECTURE](ARCHITECTURE.md#snapshot--review-snapshot)) draws through the
+**Render checks can be scripted, headlessly.** `review3d-cli render` (its engine
+is [`snapshot`](ARCHITECTURE.md#snapshot--review-snapshot)) draws through the
 real renderer on a windowless GPU and writes PNGs; `--compare` turns "the
 shading looks different" into a number — the per-pixel angle between two
 meshes' shading normals from the same cameras — and `--inspect` says what a
@@ -106,9 +119,9 @@ simplifier did to the vertices. It still needs a real GPU, so it is a tool to
 run by hand, not a test.
 
 On Linux it needs no GPU at all: Mesa's lavapipe is a Vulkan device too, and
-`VK_LOADER_DRIVERS_SELECT='*lvp*' review-snapshot ...` renders on the CPU. A debug
+`VK_LOADER_DRIVERS_SELECT='*lvp*' review3d-cli render ...` renders on the CPU. A debug
 build there loads the Khronos validation layer when `vulkan-validation-layers` is
-installed, and the snapshot tool prints its warnings and sokol's to stderr; a clean
+installed, and the engine prints its warnings and sokol's to stderr; a clean
 run says nothing (`VK_LOADER_DEBUG=layer` shows the layer was loaded).
 
 **The shaders are validated by the build, not by a test.** `fxc /WX` (or `xcrun
@@ -128,6 +141,12 @@ Anything that reads the vertex buffer on the CPU — the dimension-label BVH, th
 bake, `recompute_bounds` — therefore sees the bind pose. `model.bounds` is measured
 through `review_model::anim` at import, and the Opt workspace (which shows the bind
 pose on purpose) passes no pose.
+
+Passing no pose draws the buffers, so a program that forgets one shows every skinned
+model as it was bound: a character lying flat, limbs splayed, where the viewer has it
+standing. With no clip on, hand over `anim::rest_deform`, which is `None` only for a
+model that needs none. The viewer evaluates the same pose on buffers it keeps for
+playback, and a test in `frame.rs` holds the two equal.
 
 Every *box* is measured in the pose on screen, never from the buffer: for a model
 that deforms, `ModelData::visible_bounds` (Visible Only) goes through
@@ -395,13 +414,19 @@ after a slider tick, say — would never schedule the follow-up that converges i
 It sets `redraw.requested` after `render_scene` instead, which is the same
 coalescing path input events take and is paced identically.
 
-What is in the reset key matters as much as what is not. The selection highlight
+The reset key (`AoKey`) has to hold everything the passes read, or a settled picture
+keeps the shadows of a surface that is gone: a leaf card whose opacity map arrives
+late, the shadow of the whole card. `AoKey::new` therefore answers for every field of
+the frame, the look and the debug options by name, and a new one does not compile
+until it is decided there. What is not in it matters as much. The selection highlight
 colour never touches the G-buffer, so including it would restart the average for
 nothing; the MSAA level does not either, since the
 GTAO targets are single-sample by design and an AA change does not recreate them.
-The hidden-mesh set reaches the key as `ModelSlot::visibility_generation` — a
-counter bumped when the visibility list is rebuilt — because the key is compared
-every frame and must not walk a `Vec`.
+The hidden meshes and the materials reach the key as counters, because it is compared
+every frame and must not walk a `Vec`: `ModelSlot::visibility_generation`, bumped when
+the visibility list is rebuilt, and `MaterialTable::cutout_revision`, bumped when an
+alpha-clipped material cuts something else away and not when it is only shaded
+differently.
 
 **A view that runs no AO must say so.** Every render entry point
 (`SceneGpu::render`, `render_opt`, `render_uv`, `render_aud_split`,
@@ -518,8 +543,10 @@ The decoders accept 30000 px, but D3D11 and Metal stop at 16384. A refused
 upload used to fail every frame's material sync — the 3D view stopped drawing —
 and rebuild the whole CPU mip chain on each redraw. `Texture::rgba8_mipped_or_white`
 drops the levels above `max_image_size_2d` from the image's chain and makes the
-first that fits the base, and a refused upload still caches its fallback against
-the decoded image so it is not retried every frame.
+first that fits the base. An upload that is refused all the same, for want of
+memory, costs that texture alone: the slot draws its fallback, the refusal is
+remembered for as long as the decoded image is, so nothing retries it, and
+`Renderer::take_refused_textures` names the file once for the viewer's notice.
 
 ---
 
@@ -540,15 +567,29 @@ coordinates, or the reverse, and the geometry reads back off by their ratio,
 which no error reports.
 
 The matching coordinate scale is applied **once, at the top of the hierarchy**:
-`place_node` builds the chain against a root frame of `1/per_meter` instead of
-the identity. Applying it per *local* value double-counts, because import parks
-the unit normalization in the node transforms themselves — so the node inverse
-`build_mesh` runs the geometry through already returns the source's unit. That
-double-count cancelled in the positions (a 100× subtree under a 100× too-small
-node scale) and passed every bounds round trip, but it left the reimported
-`geometry_to_world` at 1e-4 and the cofactor matrix ufbx derives normals from at
-1e-8 — under the reader's epsilon, so every normal fell back to a constant
-`(0, 1, 0)` and the exported mesh came back lit but featureless.
+`export/nodes.rs` works a top node out against a root frame of `1/per_meter`
+instead of the identity. Applying it per *local* value double-counts, because
+import parks the unit normalization in the node transforms themselves — so the
+node inverse `build_mesh` runs the geometry through already returns the source's
+unit. That double-count cancelled in the positions (a 100× subtree under a 100×
+too-small node scale) and passed every bounds round trip, but it left the
+reimported `geometry_to_world` at 1e-4 and the cofactor matrix ufbx derives
+normals from at 1e-8 — under the reader's epsilon, so every normal fell back to a
+constant `(0, 1, 0)` and the exported mesh came back lit but featureless.
+
+### A scaled node whose child ignores the scale is read as two
+
+A child with `InheritType` 0 (`RrSs`) or 2 (`Rrs`, Maya's segment scale
+compensation) does not get its parent's scale, so ufbx gives the parent an
+unnamed *scale helper* below it and moves onto that the node's `Lcl Scaling` with
+its curves, its `Geometric*` properties and its attribute: the mesh, the bone, and
+the skin clusters that name it. The node itself is left with the defaults.
+
+The helper is not written, since a reader makes its own from the `InheritType` it
+finds. So `authored_node` puts what the helper holds back on the node, and
+whatever names the helper finds the node it was added to (`NodeTree::placed`).
+Leaving it out with everything on it lost the scale of every such joint, and a
+scaled part with a mesh of its own could not be exported at all.
 
 ### A normal transposes the forward matrix, not the inverse
 
@@ -596,9 +637,9 @@ silently re-skins vertices to a neighbour's bones.
 its corners; an operation that keeps triangles whole (filter, prune, the
 cache/overdraw reorders) reconciles it by canonical triangle content, dropping
 faces that lost a triangle; a simplify clears it, and the export writes that
-level as triangles — with a note naming the operation only when the source part
-actually had quads or n-gons, since most game assets are triangles already and
-lose nothing. The processed `ModelData`
+level as triangles, without a note: that is what a simplify does. A glb holds
+only triangles, so there a level that still has quads does get one. The processed
+`ModelData`
 still carries no `faces` / `to_face` — the renderer assumes the corner-split
 layout — so the polygons live in `ProcessedLod::carry`, which only the exporter
 reads. `face_group` there is the group *id* (`face_groups[i].id`), not ufbx's
@@ -757,6 +798,24 @@ and skip the triangle as a unit. `export` additionally consults the same check
 from its per-face material loop, since skipping in one loop and not the other
 mis-assigns every subsequent material.
 
+### In glTF a vertex is not a point
+
+`corner_to_logical` is the file's own numbering, and the two formats number
+different things. An FBX control point is a place on the surface, with normals and
+UVs kept apart from it. A glTF vertex is a place *and* what is on it, so the same
+place is there again for every normal, UV or colour the faces around it disagree
+on. Two faces that meet at a hard edge or a UV seam share a control point in FBX
+and nothing at all in glTF. Asked of the file's numbers, a glTF cube is six
+sheets: no hard edges, no seams, only open borders.
+
+So whatever asks where faces *meet* goes through `topology::logical_ids`, which
+welds a glTF model's corners by exact position per object, and whatever asks about
+the file's own vertices (the skin, an export, the numbers in a report) uses
+`corner_to_logical`. The weld has one blind spot the FBX numbering does not: two
+closed shells that touch along an edge look joined there, and so do the two sides
+of a leaf. The non-manifold check lets an edge through in glTF when its faces pair
+up, one walking it each way, because nothing in the file can tell the two apart.
+
 ### One bad key, shape or binding must not cost the artist the model
 
 The bridge copies animation keys, blend-shape values, bind matrices and stack
@@ -839,7 +898,7 @@ its vertices off the source positions, and re-derives the normals even where it
 keeps a position.
 
 `WithAttributes` now does both through `meshopt_simplifyWithUpdate`, and it is
-the default. Measured with `review-snapshot --compare` over ten assets, eight
+the default. Measured with `review3d-cli render --compare` over ten assets, eight
 views, three levels each, at equal triangle counts: survivors kept as they were,
 11.5 degrees; attributes weighed but nothing moved, 6.0; weighed and refit, 4.7,
 with the silhouette tighter too. **Refitting is most of it** — refit alone, with
@@ -1328,6 +1387,22 @@ block as one value (the band, signed by that test). Every cell then has eight
 values and the shell is closed by construction; a closed object allocates
 exactly what it did before.
 
+The inside test also holds the solid to the object's own box. Over the mouth of
+one open part the winding number falls below a half at the rim, but two parts
+that share a mouth add up (a box in a box, or a part pasted twice), and their cap
+would rise past the lattice's edge and be cut off there, open.
+
+### A wrap's crossings are kept apart in float steps, not in voxels
+
+A crate's faces lie on the lattice's own planes, so every crossing on a face of
+its shell sits right beside a lattice point, and the shell is only closed while
+each crossing is a point of its own. `GridDesc::inset` holds them that far inside
+their edges, and it is a number of float steps at the lattice's far end: a share
+of a voxel that is plenty at the origin rounds to nothing on a prop a few meters
+away. Its crossings then land on one another, and the shell comes back with edges
+used twice the same way. `GridDesc::cover` never makes voxels too small to hold
+an inset at both ends of an edge.
+
 ### Tangential relaxation is only as good as the vertex normal
 
 The pass drops the part of its move along the vertex normal, which is what keeps
@@ -1536,12 +1611,74 @@ closed from the taskbar reopens normal.
 ### The undo baseline is taken last
 
 Any reset that bumps a revision the undo snapshot compares — clearing the Opt
-overrides on a load, restoring the saved audit profile at launch — must run
-before `reset_undo_history`. Otherwise the next frame records the bump as an
-edit, and Ctrl+Z restores the previous model's per-object overrides onto whatever
-nodes sit at those indices now, or the default audit profile, which the
-settled-profile save then writes over the user's on disk. Both load paths go
-through `App::replace_scene_model`, which ends with the rebaseline.
+overrides on a load, restoring the audit profile and the Opt stack used last at
+launch — must run before the baseline is taken (`reset_undo_history`, or
+`rebaseline` where the history is kept). Otherwise the next frame records the
+bump as an edit, and Ctrl+Z restores the previous model's per-object overrides
+onto whatever nodes sit at those indices now, or the default profile or an empty
+stack, which the next save (`app/last_used.rs`) then writes over the user's on
+disk. Every load goes through `App::replace_scene_model`, which ends with it.
+
+### What comes from a file is never an undo step
+
+A model opened again because its file changed keeps its review and its undo
+history, a model's own textures land a moment after it, and a texture is read
+again each time it is saved. None of these is an edit, but a step holds whole
+tables — every material, the whole texture pool — so one recorded before them
+would bring the old file back with it: the previous version's colours on
+materials nobody touched, no textures at all, or pixels painted over since. So
+nothing is recorded, and **every step is written over onto the file as it is
+now** (`app/undo/carry.rs`), the state on screen included. Undo then always lands
+on a state of the model on screen, and never on something of a version that is
+gone.
+
+- **An edit is what differs from the file.** `App::file_materials` is the table
+  the file gives on its own. A value equal to it was never edited and becomes
+  what the file says now; any other is the user's and stays. There is no record
+  of which values were edited, and none is needed.
+- **An index means nothing on the next version.** Parts are found again by their
+  path in the hierarchy and then by a name that is there exactly once in both
+  versions, materials by name (`app/rematch.rs`): the rule a preset's per-object
+  settings are attached by. Never match by position, however alike the two look.
+- **What has nowhere to go leaves every step**, and what it was is named on one
+  card. A step that then changes nothing goes too, or Undo would seem broken.
+- **A texture's pixels are the file's; that it is in the pool is the user's.**
+  So an import is a step and its pixels are not, and there is one decode of a
+  file in the whole history. A texture taken out of the scene is still in the
+  steps before that, so the watcher answers for those too
+  (`UndoStack::texture_paths`), or Undo would bring it back as it was.
+- **Bound the history by what it keeps alive, not by steps.** Thirty 4K textures
+  tried on and taken off again are 2.5 GB in thirty steps. `UNDO_BYTES` counts
+  every image and material table once, leaving out what is on screen anyway.
+- A new field of `EditSnapshot` that indexes the model has to be moved in
+  `carry_to_model`. `same_state` takes the snapshot apart field by field, so the
+  compiler stops at a new one.
+
+### A reload is the one open nobody asked for
+
+**Reload Changed Files** opens the session's files again on its own, which makes
+it unlike every other open in two ways. It waits: a new session supersedes the
+parse in flight, so a model saved while the user was opening another one used to
+cancel what they had asked for (`LoadQueue::free_for_reload`). And when the model
+itself can't be read, it changes nothing: a half-written export still leaves the
+attached animation files readable, and deciding on those alone put an
+animation's bare skeleton where the model had been and moved the watch to it.
+The model is the request's first file, and stays the model whatever the others
+look like (`classify`).
+
+### The viewer's own export is not a change to the model
+
+Exporting over the open model raises the same file event an artist's export
+does. Taken for one, the optimized mesh became the source and the stack ran on
+it a second time: a 50% reduction came out at 25%. So the export's worker notes
+each file as it left it (`paths::FileStamp`: length and time), and a change that
+finds the model's file still exactly so is dropped (`App::reload_if_due`).
+
+- The stamp is taken on the worker, right after the file is in place. Taken when
+  the result reaches the main thread, it would cover an artist's export that
+  landed in between, and that one would never show.
+- The event can come first, so a change waits while an export that writes the
+  model is still running (`App::exporting_over`).
 
 ### Two load generations, not one
 
@@ -1643,7 +1780,8 @@ It can land one unit in the last place away from the number it read. The
 next run's results, so a cached run's figures differed from the fresh run's in
 their last digit (`0.9209926312659023` against `...024`) until `review3d-cli`
 switched on serde_json's `float_roundtrip`. Anything that writes a value as JSON
-and compares or republishes what it reads back needs the same feature.
+and compares or republishes what it reads back needs the same feature, as the FBX
+export does for the numbers in a glTF's `extras`.
 
 ### The static CRT lives in `.cargo/config.toml`, and `RUSTFLAGS` replaces it
 
@@ -1834,13 +1972,14 @@ on demand.
 ### A second renderer on one windowless GPU ran out of shaders
 
 sokol's resource pools are fixed at `sg_setup`, and its defaults (32 shaders, 64
-pipelines) fit the viewer's one `Renderer`. Every pipeline here owns its shader and
+pipelines) have room for one `Renderer`. Every pipeline here owns its shader and
 one renderer creates about twenty, so the preview session's renderer — opened beside
 the thumbnail viewport's in the same host — failed every pipeline with
 `SHADER_POOL_EXHAUSTED` (sokol log item 156; a release build logs only the number).
-`Gpu::headless` therefore sizes every pool for `HEADLESS_RENDERERS` (8) renderers.
-The Explorer preview host can hold two panes and would have hit it too. A message
-that reads only `sg: [id N]` is an index into sokol_gfx.h's `_SG_LOG_ITEMS` list.
+The viewer then hit the same wall from the other side: 128 images are gone after a
+few dozen textures. So every `Gpu` takes all six pools at eight times the default
+(`POOL_SCALE`). A message that reads only `sg: [id N]` is an index into
+sokol_gfx.h's `_SG_LOG_ITEMS` list.
 
 ### sokol's Metal swapchain pass takes nothing but a real drawable
 

@@ -5,10 +5,12 @@ use std::path::PathBuf;
 use anyhow::{Context, Result, anyhow, bail};
 use review_render::{TrajectoryStyle, ViewportBackground};
 
-pub const USAGE: &str = "\
-review-snapshot - headless renders through the viewer's own renderer
+use crate::look::Look;
 
-USAGE: review-snapshot [OPTIONS] <INPUT>...
+pub const USAGE: &str = "\
+review3d-render - headless renders through the viewer's own renderer
+
+USAGE: review3d-cli render [OPTIONS] <INPUT>...
 
 INPUT   <file.fbx|.glb|.gltf>[@<stack>][#<level>]
         @<preset.json>      run an Opt preset (as saved from the Opt workspace)
@@ -171,51 +173,6 @@ pub struct View {
     pub focus: Option<[f32; 3]>,
 }
 
-/// How a subject is shaded.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Look {
-    /// The viewer's defaults: source materials, IBL, ambient occlusion, tone map.
-    Shaded,
-    /// The same lighting over one uniform matte grey material.
-    Matte,
-    /// The interpolated vertex normal as colour, with no lighting at all.
-    Normals,
-    Wire,
-    ShadedWire,
-    /// The UV checker over UV set 0, lit: what texture swim and stretching look like.
-    Checker,
-    /// Each face coloured by its texel density against `--uv-density`.
-    TexelDensity,
-    /// Each face coloured by how much its UVs stretch it.
-    UvStretch,
-    /// A vertex colour channel read as a palette index (`--index`), each corner
-    /// in the built-in palette's entry for it, magenta where it is no index.
-    Palette,
-    /// One vertex colour channel alone, as grey: what a bake into it holds.
-    Red,
-    Green,
-    Blue,
-}
-
-impl Look {
-    pub fn name(self) -> &'static str {
-        match self {
-            Look::Shaded => "shaded",
-            Look::Matte => "matte",
-            Look::Normals => "normals",
-            Look::Wire => "wire",
-            Look::ShadedWire => "shaded-wire",
-            Look::Checker => "checker",
-            Look::TexelDensity => "texel-density",
-            Look::UvStretch => "uv-stretch",
-            Look::Palette => "palette",
-            Look::Red => "red",
-            Look::Green => "green",
-            Look::Blue => "blue",
-        }
-    }
-}
-
 pub fn parse(mut arguments: impl Iterator<Item = String>) -> Result<Option<Args>> {
     let mut args = Args {
         inputs: Vec::new(),
@@ -265,8 +222,9 @@ pub fn parse(mut arguments: impl Iterator<Item = String>) -> Result<Option<Args>
                 }
             }
             "--look" => {
-                for look in value("--look")?.split(',') {
-                    args.looks.push(parse_look(look.trim())?);
+                for look in value("--look")?.split(',').map(str::trim) {
+                    args.looks
+                        .push(Look::parse(look).ok_or_else(|| anyhow!("unknown look {look}"))?);
                 }
             }
             "--frame" => {
@@ -448,24 +406,6 @@ fn parse_view(text: &str) -> Result<View> {
                 focus: (numbers.len() == 6).then(|| [numbers[3], numbers[4], numbers[5]]),
             }
         }
-    })
-}
-
-fn parse_look(text: &str) -> Result<Look> {
-    Ok(match text {
-        "shaded" => Look::Shaded,
-        "matte" => Look::Matte,
-        "normals" => Look::Normals,
-        "wire" => Look::Wire,
-        "shaded-wire" => Look::ShadedWire,
-        "checker" => Look::Checker,
-        "texel-density" => Look::TexelDensity,
-        "uv-stretch" => Look::UvStretch,
-        "palette" => Look::Palette,
-        "red" => Look::Red,
-        "green" => Look::Green,
-        "blue" => Look::Blue,
-        _ => bail!("unknown look {text}"),
     })
 }
 

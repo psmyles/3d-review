@@ -53,11 +53,13 @@ use sokol::gfx as sg;
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::Window;
 
-use crate::rhi::error::{GpuError, GpuResult};
 #[cfg(feature = "headless")]
-use crate::rhi::error::{ResourceKind, require_valid};
+use crate::rhi::error::ResourceKind;
+use crate::rhi::error::{GpuError, GpuResult};
 use crate::rhi::format::Format;
 use crate::rhi::gpu_profiler::{TIMESTAMP_SLOTS, Zone};
+#[cfg(feature = "headless")]
+use crate::rhi::make;
 use crate::rhi::present::PresentStatus;
 
 /// What the window's backbuffer is created as, and what sokol_gfx is told to expect
@@ -198,25 +200,17 @@ impl OffscreenTarget {
         desc.sample_count = 1;
         desc.pixel_format = SWAPCHAIN_FORMAT;
         desc.label = c"offscreen backbuffer".as_ptr();
-        let image = sg::make_image(&desc);
-        let mut view_desc = sg::ViewDesc::new();
-        view_desc.color_attachment.image = image;
-        view_desc.label = desc.label;
-        let target = Self {
-            image,
-            view: sg::make_view(&view_desc),
+        // The image is checked before a view is made of it, and is `target`'s, whose
+        // `Drop` frees it if the view fails.
+        let label = "offscreen backbuffer";
+        let mut target = Self {
+            image: make::image(&desc, ResourceKind::Swapchain, label)?,
+            view: sg::View::new(),
         };
-        // Built first, so a failure below still frees both through `Drop`.
-        require_valid(
-            sg::query_image_state(target.image),
-            ResourceKind::Swapchain,
-            "offscreen backbuffer",
-        )?;
-        require_valid(
-            sg::query_view_state(target.view),
-            ResourceKind::Swapchain,
-            "offscreen backbuffer view",
-        )?;
+        let mut view_desc = sg::ViewDesc::new();
+        view_desc.color_attachment.image = target.image;
+        view_desc.label = desc.label;
+        target.view = make::view(&view_desc, ResourceKind::Swapchain, label)?;
         Ok(target)
     }
 }

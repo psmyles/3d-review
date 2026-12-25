@@ -3,16 +3,19 @@
 //!
 //! The bake runs, unchanged, on a fresh partition of the input model, with
 //! every instance of the operation (its overrides too) turned to write plain
-//! linear alpha; each level vertex then takes the value at the nearest point of
-//! the same object's baked surface, interpolated across the triangle there, and
-//! writes it to the channel the settings name. Objects set to bake their own
-//! level do so as before; while those bake, the transferred objects are
-//! excluded — which for AO means they still occlude.
+//! linear alpha; each level vertex then takes the value at the matching point of
+//! the same object's baked surface ([`matching_point`]), interpolated across the
+//! triangle there, and writes it to the channel the settings name. Objects set to
+//! bake their own level do so as before; while those bake, the transferred
+//! objects are excluded — which for AO means they still occlude.
 
 use glam::Vec4;
-use review_model::{Bvh, ModelData};
+use review_model::{
+    Bvh, ClosestPoint, ModelData, Vertex, closest_point_on_triangle, triangle_positions,
+};
 
 use crate::process::{RunContext, is_excluded, resolve_op};
+use crate::quality::normal_at;
 use crate::stack::{AoTarget, BakeSource, NodeOverride, OpInstance, OpKind, OptStack};
 use crate::submesh::Submesh;
 
@@ -142,8 +145,9 @@ pub(crate) fn bake(
             continue;
         };
         for piece in submeshes.iter_mut().filter(|piece| piece.node == node) {
-            for vertex in &mut piece.vertices {
-                let Some(hit) = bvh.closest_point(&surface, vertex.position, f32::INFINITY) else {
+            let reach = longest_edges(piece);
+            for (vertex, reach) in piece.vertices.iter_mut().zip(reach) {
+                let Some(hit) = matching_point(&bvh, &surface, vertex, reach) else {
                     continue;
                 };
                 let corners =
@@ -160,6 +164,57 @@ pub(crate) fn bake(
             }
         }
     }
+}
+
+/// The point of the baked `surface` that `vertex` stands for: the nearest, with
+/// one that faces another way counted as farther off, up to `reach` farther when
+/// it faces the opposite way.
+///
+/// Distance alone cannot tell. At a hard edge every face that meets there is
+/// equally near and has a value of its own — the foot of a wall is half open to
+/// the sky, the underside it shares its corners with is black — and a vertex a
+/// simplifier moved off one side of a thin wall can be nearer the other side.
+fn matching_point(
+    bvh: &Bvh,
+    surface: &ModelData,
+    vertex: &Vertex,
+    reach: f32,
+) -> Option<ClosestPoint> {
+    let cost = |triangle: u32| {
+        let [a, b, c] = triangle_positions(surface, triangle);
+        let (point, weights) = closest_point_on_triangle(vertex.position, a, b, c);
+        let corners = &surface.indices[triangle as usize * 3..triangle as usize * 3 + 3];
+        let facing = normal_at(surface, corners, weights).dot(vertex.normal);
+        point.distance(vertex.position) + reach * 0.5 * (1.0 - facing.clamp(-1.0, 1.0))
+    };
+    let mut best = bvh.closest_point(surface, vertex.position, f32::INFINITY)?;
+    // Nothing costs less than its distance, so whatever costs less than the best so
+    // far lies within that cost. The nearest point usually faces the right way, and
+    // then there is nothing to look for.
+    let mut lowest = cost(best.triangle);
+    while let Some(better) = bvh.closest_point_where(surface, vertex.position, lowest, |triangle| {
+        cost(triangle) < lowest
+    }) {
+        best = better;
+        lowest = cost(best.triangle);
+    }
+    Some(best)
+}
+
+/// Per vertex, the longest edge that meets there: the size of the level's own
+/// faces, which a simplifier moves a vertex by a fraction of.
+fn longest_edges(piece: &Submesh) -> Vec<f32> {
+    let mut longest = vec![0.0f32; piece.vertices.len()];
+    for triangle in piece.indices.as_chunks::<3>().0 {
+        for corner in 0..3 {
+            let ends = [triangle[corner], triangle[(corner + 1) % 3]].map(|end| end as usize);
+            let [from, to] = ends.map(|end| piece.vertices[end].position);
+            for end in ends {
+                longest[end] = longest[end].max(from.distance(to));
+            }
+        }
+    }
+    longest
 }
 
 /// Leave `node` out of `stack`'s run.

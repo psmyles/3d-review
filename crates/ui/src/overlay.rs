@@ -8,9 +8,7 @@ use review_render::{OrbitCamera, Selection};
 
 use crate::dimensions::DimensionView;
 use crate::opt_state::{ComparisonSide, OptIntent, OptLayout};
-use crate::state::{
-    ChromeInsets, OptionPanel, ScopedStats, UiOutput, UiState, WorkspaceMode, sync_debug_state,
-};
+use crate::state::{ChromeInsets, OptionPanel, ScopedStats, UiOutput, UiState, WorkspaceMode};
 use crate::theme::{self, color, size};
 use crate::{dimensions, gizmo, panels, stats, status_bar, texture_view, toolbar};
 
@@ -69,7 +67,6 @@ pub fn draw_overlay(
     // Visuals + fonts are installed once at startup (`theme::init_style`); the
     // style is derived only from constant tokens, so there is nothing to re-apply
     // here each frame.
-    sync_debug_state(state);
     let mut output = UiOutput::default();
     // Zero unless a workspace docks panels below; the notice column reads this
     // back through `app`, and a stale value from a previous workspace would
@@ -926,11 +923,9 @@ fn draw_heat_legend(
     );
 }
 
-/// The heat ramp as a horizontal bar: low, on target, high.
-/// The density heat maps' ramp, low to high.
+/// The heat maps' ramp, low to high.
 const HEAT_RAMP: [egui::Color32; 3] = [color::HEAT_LOW, color::HEAT_TARGET, color::HEAT_HIGH];
-/// The overdraw views' ramp, low to high — the same tokens `app` hands the
-/// renderer, so the legend and the view cannot disagree.
+/// The overdraw views' ramp, low to high.
 const OVERDRAW_RAMP: [egui::Color32; 4] = [
     color::OVERDRAW_1,
     color::OVERDRAW_2,

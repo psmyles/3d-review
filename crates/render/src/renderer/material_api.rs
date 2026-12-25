@@ -90,9 +90,9 @@ impl Renderer {
 
     /// Replace the entire editable material table with a captured set of states
     /// (the undo/redo restore path). Bumps the revision so the GPU table
-    /// re-uploads on the next frame. The names are left untouched: the material
-    /// count only changes on model load (which clears the undo history), so the
-    /// restored states always line up with the current `material_names`.
+    /// re-uploads on the next frame. The names are left untouched: `states` has one
+    /// entry for each, since a model load that changes the materials clears the undo
+    /// history or writes every step of it over onto the new ones.
     pub fn restore_materials(&mut self, states: Vec<MaterialState>) {
         self.material_states = states;
         self.material_revision = self.material_revision.wrapping_add(1);
@@ -208,6 +208,15 @@ impl Renderer {
             self.material_revision = self.material_revision.wrapping_add(1);
         }
         changed
+    }
+
+    /// The bound textures the graphics device has refused since this was last asked,
+    /// each once: the materials using them are drawn without them. Read after a
+    /// frame, which is what uploads them.
+    pub fn take_refused_textures(&mut self) -> Vec<PathBuf> {
+        self.scene
+            .as_mut()
+            .map_or_else(Vec::new, |scene| scene.take_refused_textures())
     }
 
     /// Every distinct source path currently bound to a material slot (for the disk
