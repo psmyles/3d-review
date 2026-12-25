@@ -76,3 +76,71 @@ impl App {
             .collect()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use review_model::{ModelData, SceneNode};
+
+    use super::*;
+    use crate::scene::Scene;
+
+    /// A model with one part for each of `names`.
+    fn scene_of(names: &[&str]) -> Scene {
+        let named = |&name: &&str| SceneNode {
+            name: name.to_owned(),
+            ..SceneNode::default()
+        };
+        Scene::showing(ModelData {
+            nodes: names.iter().map(named).collect(),
+            ..ModelData::default()
+        })
+    }
+
+    /// A viewer with a body, two collision meshes and a door on screen, in that
+    /// order.
+    fn viewer() -> App {
+        App {
+            scene: scene_of(&["Body", "UCX_Body_01", "UBX_Body", "Door"]),
+            ..App::default()
+        }
+    }
+
+    /// The toolbar's Colliders tile follows the names as well as the model.
+    #[test]
+    fn the_tile_is_there_while_a_part_matches() {
+        let mut app = viewer();
+        assert!(app.note_colliders() && app.ui.has_colliders);
+        assert!(!app.note_colliders(), "nothing changed");
+
+        app.ui.colliders.names = vec!["*_hull".to_owned()];
+        assert!(app.note_colliders() && !app.ui.has_colliders);
+        app.ui.colliders.names = vec!["Do*".to_owned()];
+        assert!(app.note_colliders());
+        assert_eq!(app.collider_nodes(), [3]);
+
+        app.scene = scene_of(&["Body"]);
+        assert!(app.note_colliders() && !app.ui.has_colliders);
+    }
+
+    /// Collision meshes hide the model they stand around, so they are shaded, and
+    /// clicked, only when that was asked for. The Outliner's eye goes before the
+    /// panel either way.
+    #[test]
+    fn colliders_are_drawn_the_way_the_panel_says() {
+        let mut app = viewer();
+        app.ui.hidden_meshes.extend([0, 2]);
+        let mut drawn = |tile, display| {
+            app.ui.show_colliders = tile;
+            app.ui.colliders.display = display;
+            (app.surface_hidden_nodes(), app.wire_mesh_nodes())
+        };
+        assert_eq!(
+            drawn(true, ColliderDisplay::Wireframe),
+            (vec![0, 1, 2], vec![1])
+        );
+        assert_eq!(drawn(true, ColliderDisplay::Shaded), (vec![0, 2], vec![]));
+        for display in [ColliderDisplay::Wireframe, ColliderDisplay::Shaded] {
+            assert_eq!(drawn(false, display), (vec![0, 1, 2], vec![]));
+        }
+    }
+}
