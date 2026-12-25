@@ -36,7 +36,7 @@ use self::values::{
 };
 use crate::args::ModelCommand;
 use crate::args::help::Table;
-use crate::args::options::{Line, Options, list, nothing, options, value, word, word_or};
+use crate::args::options::{Line, Options, either, list, nothing, options, value, word, word_or};
 use crate::args::values::path;
 use crate::keys::cli as k;
 
@@ -207,12 +207,13 @@ impl ModelCommand for Render {
             return Err(tr(k::USAGE_PICTURES_NEED_OUT).into_owned());
         }
         let look = |look| pictures.look.contains(&look);
+        let sized = either("--look texel-density", "--checker-square");
         line.has_use_for(&[
             ("--transparent", "--singles", pictures.singles),
             ("--checker-square", "--look checker", look(Look::Checker)),
             (
                 "--uv-density",
-                "--look texel-density",
+                &sized,
                 look(Look::TexelDensity) || scene.checker_square.is_some(),
             ),
             ("--index", "--look palette", look(Look::Palette)),

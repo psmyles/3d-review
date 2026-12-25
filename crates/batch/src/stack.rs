@@ -31,7 +31,11 @@ pub fn load_preset(path: &Path) -> Result<(OptStack, Vec<String>), String> {
     let json = std::fs::read_to_string(path).map_err(|error| unreadable(error.to_string()))?;
     let (stack, repairs) = preset::from_json_with_repairs(&json)
         .map_err(|error| unreadable(explain_opt_error(&error)))?;
-    Ok((stack, repair_notes(repairs)))
+    let notes = repair_notes(repairs).into_iter().map(|note| {
+        let file = path.display().to_string();
+        k::PresetNote { file, note }.text()
+    });
+    Ok((stack, notes.collect()))
 }
 
 /// `stack` as it applies to `model`, and what became of its per-object settings:

@@ -148,6 +148,8 @@ cli-usage-nothing-to-do = Say what to do to the models: --preset, --lods or --re
 cli-usage-pictures-need-out = render needs --out, the folder the pictures go in.
 # `$needed` is the option it goes with, and a value for it where that matters: `--look checker`.
 cli-usage-idle = { $option } does nothing without { $needed }.
+# Two options, either of which will do.
+cli-usage-either = { $one } or { $other }
 cli-usage-draws-nothing = { $option } is about the pictures, and --no-render makes none.
 cli-usage-chrome-covers-all = --chrome leaves nothing of a view to draw in.
 # `$views` lists the views there are.

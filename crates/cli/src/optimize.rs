@@ -33,7 +33,9 @@ use review_optimize::{
 use serde_json::{Value, json};
 
 use crate::args::ModelCommand;
-use crate::args::options::{Line, Options, nothing, options, value, word, word_or};
+use crate::args::options::{
+    Line, Options, does_nothing, either, nothing, options, value, word, word_or,
+};
 use crate::args::values::{
     NONE, distance_limit, error_limit, levels, path, plain, simplify_flags, target, volume_limit,
 };
@@ -215,13 +217,27 @@ impl Optimize {
             None => Vec::new(),
         };
         let mut models: Vec<(Model, OptStack, PathBuf)> = Vec::new();
+        // Said once, however many of a list's lines name the same preset.
+        let mut said: Vec<String> = Vec::new();
+        let mut stack_of = |options: &EachModel| {
+            let (stack, notes) = build_stack(options)?;
+            for note in notes {
+                if !said.contains(&note) {
+                    console::warn(&note);
+                    said.push(note);
+                }
+            }
+            Ok::<_, String>(stack)
+        };
+        let mut idle = Idle::default();
         let mut take = |model: Model, options: &EachModel, stack: &OptStack| {
             let stack = stack_for(&model, options, stack);
+            idle.see(options, &stack);
             let destination = destination(&model, options, stack.export.file_type);
             models.push((model, stack, destination));
         };
         if !common.inputs.is_empty() || common.files_from.is_some() {
-            let stack = build_stack(&self.each)?;
+            let stack = stack_of(&self.each)?;
             for model in run.models(common) {
                 take(model, &self.each, &stack);
             }
@@ -232,7 +248,7 @@ impl Optimize {
         for (path, own) in listed {
             let made = inputs::single(&path)
                 .and_then(|model| model.ok_or_else(|| tr(k::JOBS_ONE_MODEL).into_owned()))
-                .and_then(|model| build_stack(&own).map(|stack| (model, stack)));
+                .and_then(|model| stack_of(&own).map(|stack| (model, stack)));
             match made {
                 Ok((model, stack)) => take(model, &own, &stack),
                 Err(problem) => run.unusable(&path.display().to_string(), problem),
@@ -240,6 +256,9 @@ impl Optimize {
         }
         if models.is_empty() {
             return Ok(());
+        }
+        for problem in idle.said() {
+            console::warn(&problem);
         }
 
         let mut claims = Claims::new(
@@ -293,6 +312,83 @@ impl Optimize {
     }
 }
 
+/// The options that were given and have nothing to act on, whichever model it is: what
+/// they need is the preset's to have, or a model's, so it takes both to tell.
+#[derive(Default)]
+struct Idle {
+    /// Each option given, what it needs, and whether it did find it for some model.
+    given: Vec<(&'static str, String, bool)>,
+}
+
+impl Idle {
+    /// Take in what `options` gives a model that runs `stack`.
+    fn see(&mut self, options: &EachModel, stack: &OptStack) {
+        let simplifies = stack
+            .ops
+            .iter()
+            .any(|op| op.enabled && matches!(op.kind, OpKind::Reduce(_) | OpKind::SimplifyLod(_)));
+        let chain = level_count(stack) > 1;
+        let glb = stack.export.file_type == ExportFileType::Glb;
+        let target = either("--reduce", "--lods");
+        let needs = [
+            (
+                "--target-error",
+                options.target_error.is_some(),
+                simplifies,
+                &*target,
+            ),
+            (
+                "--simplifier",
+                options.simplifier.is_some(),
+                simplifies,
+                &target,
+            ),
+            (
+                "--simplify-flags",
+                options.simplify_flags.is_some(),
+                simplifies,
+                &target,
+            ),
+            (
+                "--max-volume-change",
+                options.max_volume_change.is_some(),
+                simplifies,
+                &target,
+            ),
+            (
+                "--max-distance",
+                options.max_distance.is_some(),
+                simplifies,
+                &target,
+            ),
+            ("--packaging", options.packaging.is_some(), chain, "--lods"),
+            (
+                "--strip-custom-attributes",
+                options.strip_custom_attributes,
+                glb,
+                "--format glb",
+            ),
+            (
+                "--tangents",
+                options.tangents.is_some(),
+                glb,
+                "--format glb",
+            ),
+        ];
+        for (option, _, used, needed) in needs.into_iter().filter(|(_, given, ..)| *given) {
+            match self.given.iter_mut().find(|(name, ..)| *name == option) {
+                Some((.., somewhere)) => *somewhere |= used,
+                None => self.given.push((option, needed.to_owned(), used)),
+            }
+        }
+    }
+
+    fn said(&self) -> impl Iterator<Item = String> {
+        let unused = self.given.iter().filter(|(.., used)| !used);
+        unused.map(|(option, needed, _)| does_nothing(option, needed))
+    }
+}
+
 /// `stack` as `model` is run with it: a glTF is written as glTF whatever a preset
 /// saved from another model writes, unless `--format` says what to write.
 fn stack_for(model: &Model, options: &EachModel, stack: &OptStack) -> OptStack {
@@ -321,17 +417,12 @@ fn percent(share: Option<f32>) -> String {
     share.map_or_else(String::new, |share| format!("{}%", share * 100.0))
 }
 
-/// The stack a model runs: the preset, if any, with `options` laid over it.
-fn build_stack(options: &EachModel) -> Result<OptStack, String> {
-    let mut stack = match &options.preset {
-        Some(path) => {
-            let (stack, notes) = load_preset(path)?;
-            for note in notes {
-                console::warn(&note);
-            }
-            stack
-        }
-        None => OptStack::default(),
+/// The stack a model runs: the preset, if any, with `options` laid over it. With it
+/// comes what there is to say of the preset.
+fn build_stack(options: &EachModel) -> Result<(OptStack, Vec<String>), String> {
+    let (mut stack, notes) = match &options.preset {
+        Some(path) => load_preset(path)?,
+        None => (OptStack::default(), Vec::new()),
     };
     if let Some(lods) = &options.lods {
         set_lods(&mut stack, lods);
@@ -392,7 +483,7 @@ fn build_stack(options: &EachModel) -> Result<OptStack, String> {
     if !stack.ops.iter().any(|op| op.enabled) {
         return Err(tr(k::OPTIMIZE_NOTHING_ENABLED).into_owned());
     }
-    Ok(stack)
+    Ok((stack, notes))
 }
 
 /// Optimize one model: the files it wrote.
@@ -676,7 +767,7 @@ mod tests {
     #[test]
     fn glb_and_its_options_reach_the_export_settings() {
         let glb = each("--reduce 0.5 --format glb --strip-custom-attributes");
-        let stack = build_stack(&glb).expect("a stack");
+        let (stack, _) = build_stack(&glb).expect("a stack");
         assert_eq!(stack.export.file_type, ExportFileType::Glb);
         assert!(stack.export.strip_custom_attributes);
     }
@@ -688,7 +779,7 @@ mod tests {
     fn a_gltf_is_written_as_gltf_unless_the_line_says_what_to_write() {
         let written = |model: &str, line: &str, preset: ExportFileType| {
             let options = each(&format!("--reduce 0.5 {line}"));
-            let mut stack = build_stack(&options).expect("a stack");
+            let (mut stack, _) = build_stack(&options).expect("a stack");
             if options.format.is_none() {
                 stack.export.file_type = preset;
             }
@@ -755,7 +846,7 @@ mod tests {
             "--preset saved.json --target-error 1 --simplifier sloppy --simplify-flags regularize",
         );
         line.preset = Some(path.clone());
-        let built = build_stack(&line).expect("a stack");
+        let (built, _) = build_stack(&line).expect("a stack");
         let _ = std::fs::remove_file(path);
 
         let regularized = SimplifyFlags {

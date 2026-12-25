@@ -15,6 +15,8 @@ batch-ending-of = { $file }: { $problem }
 batch-folder-unreadable = Couldn't look in { $folder }: { $reason }
 batch-files-from-unreadable = Couldn't read the list { $file }: { $reason }
 batch-preset-unreadable = Couldn't read the preset { $file }: { $reason }
+# `$note` is a sentence about the preset: one of its settings could not be used.
+batch-preset-note = { $file }: { $note }
 
 ## What a model comes to
 

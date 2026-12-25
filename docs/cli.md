@@ -59,6 +59,10 @@ These rules hold for every command, and they are what a tool calling it can rely
 - **Exit status 1**: anything else. A model that could not be read or written, a
   preset or profile that could not be read, no models found, an audit finding at
   `--fail-on` or worse, or a report or results that could not be written.
+- **No option is ignored quietly.** One that would do nothing with the others given
+  is a line `render` can't follow. `optimize` can tell only once it has read the
+  preset and found the models, so it says so on standard error and goes on; it says
+  which of a preset's settings this version doesn't know in the same way.
 - **A batch never stops early.** Every model is tried, each failure is printed and
   recorded, and the exit status gives the verdict at the end. A model that runs
   into a bug in 3D Review itself is one more failure, and the rest still go on.

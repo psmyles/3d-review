@@ -192,6 +192,42 @@ fn a_jobs_list_runs_each_model_with_its_own_options() {
     assert!(!folder.join("c").exists(), "nothing ran");
 }
 
+/// A preset's setting that this version doesn't know and an option that no model has a
+/// use for are said, once however many models there are, and stop nothing.
+#[test]
+fn what_a_run_has_no_use_for_is_said_once() {
+    let Some(cube) = cube() else { return };
+    let folder = scratch("no-use");
+    let [preset, list, out] = ["preset.json", "list.txt", "out"].map(|name| folder.join(name));
+    let mut stack = OptStack::default();
+    stack.push_op(OpKind::VertexCache);
+    let json = to_json(&stack).expect("a preset");
+    let mut document: Value = serde_json::from_str(&json).expect("a preset is JSON");
+    document["stack"]["ops"][0]["ratoi"] = json!(0.5);
+    std::fs::write(&preset, document.to_string()).expect("the preset");
+    let cube = text(&cube);
+    std::fs::write(
+        &list,
+        format!("\"{cube}\" --suffix _a\n\"{cube}\" --suffix _b\n"),
+    )
+    .expect("a list");
+    let said = |more: &[&str]| {
+        let line = ["optimize", "--jobs", text(&list), "--out", text(&out)];
+        let options = ["--preset", text(&preset), "--if-exists", "replace"];
+        let output = run(&[&line[..], &options, more].concat());
+        assert_eq!(status(&output), 0, "{more:?}");
+        String::from_utf8_lossy(&output.stderr).into_owned()
+    };
+    let idle = ["--tangents", "mikktspace", "--target-error", "0.1"];
+    let lines = said(&idle);
+    let naming = |word: &str| lines.lines().filter(|line| line.contains(word)).count();
+    for word in ["ratoi", "--tangents", "--target-error"] {
+        assert_eq!(naming(word), 1, "{word}: {lines}");
+    }
+    let lines = said(&[&idle[..], &["--reduce", "0.5", "--format", "glb"]].concat());
+    assert!(!lines.contains("does nothing without"), "{lines}");
+}
+
 #[test]
 fn a_command_line_it_cannot_follow_exits_2_and_runs_nothing() {
     let folder = scratch("usage");

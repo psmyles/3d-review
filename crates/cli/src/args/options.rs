@@ -256,14 +256,28 @@ impl Line {
         let idle = needs
             .iter()
             .find(|(option, _, there)| !there && self.gives(option));
-        idle.map_or(Ok(()), |&(option, needed, _)| {
-            Err(k::UsageIdle {
-                option: option.to_owned(),
-                needed: needed.to_owned(),
-            }
-            .text())
+        idle.map_or(Ok(()), |(option, needed, _)| {
+            Err(does_nothing(option, needed))
         })
     }
+}
+
+/// What is said of an option that does nothing here, for want of `needed`.
+pub(crate) fn does_nothing(option: &str, needed: &str) -> String {
+    k::UsageIdle {
+        option: option.to_owned(),
+        needed: needed.to_owned(),
+    }
+    .text()
+}
+
+/// What an option needs when either of two will do.
+pub(crate) fn either(one: &str, other: &str) -> String {
+    k::UsageEither {
+        one: one.to_owned(),
+        other: other.to_owned(),
+    }
+    .text()
 }
 
 /// Read `args` into `groups`, the last one of an option winning unless it is a [`list`].
