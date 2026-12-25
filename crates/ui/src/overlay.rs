@@ -226,7 +226,8 @@ pub fn draw_overlay(
         crate::log_window::draw(ctx, &mut state.log, viewport);
     }
 
-    // Last, so the modal's backdrop covers every other piece of chrome.
+    // Last, so a modal's backdrop covers every other piece of chrome.
+    crate::panels::aud_inspector::draw_engine_question(ctx, &mut state.aud);
     crate::about::draw(ctx, &mut state.about);
 
     output

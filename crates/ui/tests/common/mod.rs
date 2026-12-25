@@ -1,0 +1,171 @@
+//! The real overlay, run headlessly one egui pass at a time, for the suites that
+//! click what it paints and read back what changed. What to click is found by the
+//! icon or the text on it, as a person finds it.
+//!
+//! Each suite uses a subset of what is here, and a `tests/common` module is
+//! compiled into every test binary that declares it.
+
+#![allow(dead_code)]
+
+use egui::{Event, PointerButton, Pos2, RawInput};
+use review_model::ModelData;
+use review_render::OrbitCamera;
+use review_ui::UiState;
+
+pub struct Harness {
+    pub ctx: egui::Context,
+    pub state: UiState,
+    pub model: ModelData,
+    /// The window's size in points.
+    pub window: egui::Vec2,
+    time: f64,
+    /// Every textured rect the last pass painted - the toolbar's icons - with
+    /// the name of its texture (`assets.rs`).
+    pub icons: Vec<(String, egui::Rect)>,
+    /// Every text the last pass painted, with where it went.
+    pub texts: Vec<(String, egui::Rect)>,
+}
+
+impl Harness {
+    pub fn new() -> Self {
+        let ctx = egui::Context::default();
+        review_ui::init_style(&ctx);
+        Self {
+            ctx,
+            state: UiState::default(),
+            model: ModelData::default(),
+            window: egui::vec2(1280.0, 800.0),
+            time: 0.0,
+            icons: Vec::new(),
+            texts: Vec::new(),
+        }
+    }
+
+    pub fn screen(&self) -> egui::Rect {
+        egui::Rect::from_min_size(Pos2::ZERO, self.window)
+    }
+
+    /// One egui pass delivering `events`, a 60 Hz frame after the last: a press
+    /// held longer than egui's click limit would not count as a click.
+    pub fn pass(&mut self, events: Vec<Event>) {
+        self.time += 1.0 / 60.0;
+        let input = RawInput {
+            time: Some(self.time),
+            screen_rect: Some(self.screen()),
+            events,
+            ..Default::default()
+        };
+        let state = &mut self.state;
+        let model = &self.model;
+        let mut output = self.ctx.run_ui(input, |ui| {
+            review_ui::draw_overlay(ui, state, OrbitCamera::default(), model, None, None);
+        });
+        // No renderer here, so the texture deltas are deliberately dropped.
+        output.textures_delta.clear();
+
+        let names: Vec<(egui::TextureId, String)> = self
+            .ctx
+            .tex_manager()
+            .read()
+            .allocated()
+            .map(|(id, meta)| (*id, meta.name.clone()))
+            .collect();
+        self.icons.clear();
+        self.texts.clear();
+        for clipped in &output.shapes {
+            collect(&clipped.shape, &names, &mut self.icons, &mut self.texts);
+        }
+    }
+
+    /// Where `text` was painted, if it was: the first place, in paint order.
+    pub fn text(&self, text: &str) -> Option<egui::Rect> {
+        self.texts
+            .iter()
+            .find(|(painted, _)| painted == text)
+            .map(|&(_, rect)| rect)
+    }
+
+    pub fn painted(&self, text: &str) -> bool {
+        self.text(text).is_some()
+    }
+
+    /// Where the icon called `name` was painted, if it was.
+    pub fn icon(&self, name: &str) -> Option<egui::Rect> {
+        self.icons
+            .iter()
+            .find(|(painted, _)| painted == name)
+            .map(|&(_, rect)| rect)
+    }
+
+    /// Press and release the primary button over `text`.
+    pub fn click_text(&mut self, text: &str) {
+        let pos = self
+            .text(text)
+            .unwrap_or_else(|| panic!("`{text}` is on screen: {:?}", self.texts))
+            .center();
+        self.click_at(pos, PointerButton::Primary);
+    }
+
+    /// Press and release `button` over the icon called `name`.
+    pub fn click_icon(&mut self, name: &str, button: PointerButton) {
+        let pos = self
+            .icon(name)
+            .unwrap_or_else(|| panic!("`{name}` is on screen: {:?}", self.icons))
+            .center();
+        self.click_at(pos, button);
+    }
+
+    /// Move to `pos`, then press and release `button` there, a pass for each.
+    pub fn click_at(&mut self, pos: Pos2, button: PointerButton) {
+        self.pass(vec![Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            self.pass(vec![Event::PointerButton {
+                pos,
+                button,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            }]);
+        }
+        // Once more, so whatever the click opened is drawn.
+        self.pass(Vec::new());
+    }
+
+    /// Press and release `key`.
+    pub fn press(&mut self, key: egui::Key) {
+        let event = |pressed| Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        self.pass(vec![event(true), event(false)]);
+        self.pass(Vec::new());
+    }
+}
+
+fn collect(
+    shape: &egui::Shape,
+    names: &[(egui::TextureId, String)],
+    icons: &mut Vec<(String, egui::Rect)>,
+    texts: &mut Vec<(String, egui::Rect)>,
+) {
+    match shape {
+        egui::Shape::Vec(shapes) => {
+            for shape in shapes {
+                collect(shape, names, icons, texts);
+            }
+        }
+        egui::Shape::Rect(rect) if rect.brush.is_some() => {
+            let texture = rect.fill_texture_id();
+            if let Some((_, name)) = names.iter().find(|(id, _)| *id == texture) {
+                icons.push((name.clone(), rect.rect));
+            }
+        }
+        egui::Shape::Text(text) => {
+            let rect = egui::Rect::from_min_size(text.pos, text.galley.size());
+            texts.push((text.galley.text().to_owned(), rect));
+        }
+        _ => {}
+    }
+}

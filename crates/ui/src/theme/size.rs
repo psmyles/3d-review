@@ -30,6 +30,9 @@ pub const TOOLBAR_HEIGHT: f32 = 48.0;
 pub const ABOUT_WIDTH: f32 = 320.0;
 /// The gap between the About box's blocks (identity / renderer / links).
 pub const ABOUT_SECTION_GAP: f32 = 6.0;
+/// Content width of a box that asks a question: its buttons are whole phrases, and
+/// three of them share one row.
+pub const QUESTION_WIDTH: f32 = 340.0;
 pub const STATUS_BAR_HEIGHT: f32 = 42.0;
 pub const OVERLAY_MARGIN: f32 = 8.0;
 /// Width of the dockable Outliner / Inspector side panels (their default /

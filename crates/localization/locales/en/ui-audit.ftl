@@ -85,8 +85,15 @@ ui-audit-summary-hint = Pick a finding in the Issues list to see it on the model
 
 ui-audit-profile-heading = Audit profile
 ui-audit-profile-engine = Target engine
-    .description = The engine the model is going to. It sets the starting values of every
-        check, and how each finding explains why it matters.
+    .description = The engine the model is going to. Picking one loads its values for every
+        check, and each finding then explains why it matters in that engine.
+# Asked when the profile has changes of the user's own; the two buttons below answer it.
+ui-audit-engine-question = Switch to { $engine }?
+ui-audit-engine-question-body = You have changed some settings in this profile. Keep them
+    and take { $engine }'s values for the rest, or replace everything with { $engine }'s
+    values?
+ui-audit-engine-keep-changes = Keep my changes
+ui-audit-engine-replace-changes = Replace my changes
 ui-audit-profile-reset = Reset to { $engine }
     .description = Replaces every setting with the built-in values for this engine.
 ui-audit-profile-save = Save profile...
