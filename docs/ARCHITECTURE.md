@@ -521,20 +521,23 @@ image of its own over as the swapchain image and copies it out after the frame's
 submit. The leaves are `Send`, so a windowless `Gpu` can live behind a shell's
 process-wide lock.
 
-The three modules are twins aliased as `backend`, **not a trait**: anything added to
-one must be added to the others. Vulkan's makes the device itself, to sokol's order
-(its feature set is `sokol_app.h`'s), and shares the instance, device and queue
-through one reference-counted context, because `Gpu` drops its device before its
-swapchain and a swapchain must not outlive its `VkDevice`. Its GPU timer brackets
-the frame, as Metal's does, and its bake readback reports itself unavailable (D28).
+The three modules are twins aliased as `backend`, **not a trait**: anything added
+to one must be added to the others. What each has is written once, as code, at the
+end of `backend/mod.rs`: every function with its signature, compiled against the
+module of the OS being built, so a twin that has drifted fails that OS's build.
+Vulkan's makes the device itself, to sokol's order (its feature set is
+`sokol_app.h`'s), and shares the instance, device and queue through one
+reference-counted context, because `Gpu` drops its device before its swapchain and
+a swapchain must not outlive its `VkDevice`. Its GPU timer brackets the frame, as
+Metal's does, and its bake readback reports itself unavailable (D28).
 
 The Windows swapchain is created with `ALLOW_TEARING` where the factory offers it,
 and a vsync-**off** present passes the matching flag; without that, a flip-model
 `Present(0, 0)` still queues behind DWM and `finish(false)` returns the refresh
 interval rather than the frame's own cost. Inert for the viewer, which always
 presents with vsync on, but it is what the performance gate measures.
-`dxgi_format` is deliberately exhaustive with **no** catch-all arm — the one it
-used to have made a wrong-format staging texture, and `CopySubresourceRegion`
+`dxgi_format` is deliberately exhaustive with **no** catch-all arm, and so is Vulkan's
+`vk_format` — the one the first used to have made a wrong-format staging texture, and `CopySubresourceRegion`
 between mismatched formats is a silent no-op.
 
 **The rest of `render`.**
