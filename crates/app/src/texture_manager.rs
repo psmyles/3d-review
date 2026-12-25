@@ -1,7 +1,7 @@
-//! The scene texture pool + disk-auto-reload subsystem (an `impl App` block).
+//! The scene texture pool (an `impl App` block).
 //!
-//! Owns the import → decode → cache → pool → assign flow and the file-watcher
-//! that re-decodes a pooled texture when its source changes on disk. The state
+//! Owns the import → decode → cache → pool → assign flow, and re-decodes a pooled
+//! texture when its source changes on disk ([`crate::watch`]). The state
 //! lives in [`TextureSubsystem`] (`App::textures`); this module holds its logic.
 //! Every decode runs on one of a fixed set of worker threads ([`DecodeWorkers`]) and posts its
 //! result back through the winit event loop ([`UserEvent`]) so all renderer mutation + redraw
@@ -15,9 +15,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex, mpsc};
 
-use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use review_render::{ChannelSelect, DecodedImage, TextureSlot, decode_image, suggested_channel};
-use review_ui::{ActivityId, NoticeKind, TexturePoolEntry, TextureSlotRef};
+use review_ui::{ActivityId, TexturePoolEntry, TextureSlotRef};
 use winit::event_loop::EventLoopProxy;
 
 use crate::dialog::Dialog;
@@ -341,103 +340,33 @@ impl App {
         }
     }
 
-    /// Register a texture file's parent directory with the disk watcher.
+    /// Watch a texture's file, if it has one.
     pub(crate) fn watch_texture(&mut self, path: &Path) {
-        if self.textures.embedded.contains(path) {
-            return;
-        }
-        self.watch_file(path);
-    }
-
-    /// Register a file's parent directory with the disk watcher (created
-    /// lazily) — a texture's, or the model's own. Watching the directory — not
-    /// the file — tolerates editors that save via an atomic rename. Each
-    /// directory is watched at most once.
-    pub(crate) fn watch_file(&mut self, path: &Path) {
-        let Some(dir) = path.parent().map(Path::to_path_buf) else {
-            return;
-        };
-        if self.textures.watched_dirs.contains(&dir) || self.textures.watcher_unavailable {
-            return;
-        }
-        if self.textures.watcher.is_none() {
-            let Some(proxy) = self.textures.proxy.clone() else {
-                return;
-            };
-            let handler = move |result: notify::Result<Event>| {
-                match result {
-                    Ok(event) => {
-                        // Only content writes / creates matter (a save is one or both).
-                        if matches!(event.kind, EventKind::Modify(_) | EventKind::Create(_)) {
-                            for changed in event.paths {
-                                let _ = proxy.send_event(UserEvent::FileChanged(changed));
-                            }
-                        }
-                    }
-                    // A backend error stops reload events for its watch; leave a
-                    // trace instead of dropping it without a word.
-                    Err(error) => log::warn!("file watcher error: {error}"),
-                }
-            };
-            match RecommendedWatcher::new(handler, notify::Config::default()) {
-                Ok(watcher) => self.textures.watcher = Some(watcher),
-                Err(error) => {
-                    log::warn!("failed to create file watcher: {error}");
-                    self.textures.watcher_unavailable = true;
-                    self.notifications.report(
-                        NoticeKind::Warning,
-                        review_localization::tr(keys::app_notifications::WATCHER_UNAVAILABLE)
-                            .into_owned(),
-                        vec![
-                            review_localization::tr(
-                                keys::app_notifications::WATCHER_UNAVAILABLE_DESCRIPTION,
-                            )
-                            .into_owned(),
-                        ],
-                    );
-                    return;
-                }
-            }
-        }
-        if let Some(watcher) = self.textures.watcher.as_mut() {
-            match watcher.watch(&dir, RecursiveMode::NonRecursive) {
-                Ok(()) => {
-                    self.textures.watched_dirs.insert(dir);
-                }
-                Err(error) => {
-                    log::warn!("failed to watch directory {}: {error}", dir.display());
-                    self.notifications
-                        .warning(keys::app_notifications::watch_failed(file_label(&dir)));
-                    // Record the attempt so a failing directory isn't retried
-                    // (and re-announced) on every texture it contains.
-                    self.textures.watched_dirs.insert(dir);
-                }
-            }
+        if !self.textures.embedded.contains(path) {
+            self.watch_file(path);
         }
     }
 
     /// Re-decode + re-upload a texture that changed on disk (the watcher event).
-    /// Matches the event path against every texture the scene holds - the ones
-    /// bound to a material slot, the ones only imported into the pool, which the
-    /// Tex viewport shows just the same, and the ones only an undo step still has,
-    /// which Undo would bring back as they were - canonicalizing to tolerate
-    /// path-form differences. Decodes off-thread (like an assign) so a slow
-    /// re-decode of an edited PSD never freezes the loop; the reload is applied in
-    /// `handle_texture_decoded`.
+    /// That is any texture the scene holds - one bound to a material slot, one only
+    /// imported into the pool, which the Tex viewport shows just the same, and one
+    /// only an undo step still has, which Undo would bring back as it was. Decodes
+    /// off-thread (like an assign) so a slow re-decode of an edited PSD never freezes
+    /// the loop; the reload is applied in `handle_texture_decoded`.
     pub(crate) fn reload_texture_file(&mut self, changed: &Path) {
-        let Some(renderer) = self.renderer.as_ref() else {
+        let bound = self
+            .renderer
+            .as_ref()
+            .is_some_and(|renderer| renderer.texture_paths().iter().any(|path| path == changed));
+        let held = bound
+            || self.textures.pool.iter().any(|path| path == changed)
+            || self.undo.holds_texture(changed);
+        if !held {
             return;
+        }
+        let request = TextureDecodeRequest::Reload {
+            path: changed.to_path_buf(),
         };
-        let Some(held) = renderer
-            .texture_paths()
-            .into_iter()
-            .chain(self.textures.pool.iter().cloned())
-            .chain(self.undo.texture_paths().into_iter().cloned())
-            .find(|held| crate::paths::same_file(held, changed))
-        else {
-            return;
-        };
-        let request = TextureDecodeRequest::Reload { path: held };
         if self.textures.join_decode(&request) {
             return;
         }
@@ -449,9 +378,8 @@ impl App {
         self.spawn_decode(request, activity);
     }
 
-    /// Drop all texture-watching + decode state (another model opened, or none):
-    /// its materials carry no textures, so old watches / cached images no longer
-    /// apply.
+    /// Drop the pool, the decodes and the watch (another model opened, or none):
+    /// its materials carry no textures, so nothing of the last one applies.
     pub(crate) fn reset_texture_state(&mut self) {
         self.textures.cache.clear();
         self.textures.pool.clear();
@@ -462,31 +390,18 @@ impl App {
         self.textures.decoding.clear();
         self.ui.texture_pool = Vec::new();
         self.ui.uv_texture = None;
-        self.textures.watched_dirs.clear();
         self.textures.embedded.clear();
-        // Dropping the watcher unregisters every directory.
-        self.textures.watcher = None;
+        self.watch.clear();
     }
 }
 
-/// The scene texture pool + decode cache + disk-auto-reload subsystem's state,
-/// grouped out of [`App`]; the logic lives in `texture_manager.rs`.
+/// The scene texture pool + decode cache's state, grouped out of [`App`]; the logic
+/// lives in `texture_manager.rs`.
 #[derive(Default)]
 pub(crate) struct TextureSubsystem {
-    /// Proxy used by the texture file-watcher thread to post reload events to the
-    /// event loop (set in `main` before the loop runs).
+    /// Proxy the background workers post their results back to the event loop
+    /// through (set in `main` before the loop runs).
     pub(crate) proxy: Option<EventLoopProxy<UserEvent>>,
-    /// The disk-auto-reload watcher, created lazily when the first texture is
-    /// imported or assigned. Dropping it stops watching (done when another model
-    /// is opened, or none).
-    pub(crate) watcher: Option<RecommendedWatcher>,
-    /// The platform refused a watcher. Remembered for the session, so the
-    /// failure is reported once rather than once per texture - a restore after
-    /// an undo re-watches every pooled texture in a row.
-    pub(crate) watcher_unavailable: bool,
-    /// Directories the watcher is registered on (the parents of pooled textures),
-    /// so each directory is watched at most once.
-    pub(crate) watched_dirs: HashSet<PathBuf>,
     /// Pooled textures whose pixels the model file embeds (`imported_textures.rs`):
     /// their key names no file, so they are never watched. Cleared with the pool.
     pub(crate) embedded: HashSet<PathBuf>,

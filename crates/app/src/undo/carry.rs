@@ -23,7 +23,6 @@
 //! done to one that is gone leaves the history with it, and is named on a card
 //! ([`App::dropped_edits`]).
 
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -64,13 +63,12 @@ impl UndoStack {
             .chain(std::iter::once(&mut self.baseline))
     }
 
-    /// Every texture some step holds, the current state's among them.
-    pub(crate) fn texture_paths(&self) -> HashSet<&PathBuf> {
+    /// Whether some step holds the texture at `path`, the current state's among them.
+    pub(crate) fn holds_texture(&self, path: &Path) -> bool {
         let steps = self.undo.iter().chain(&self.redo).chain(&self.drag_open);
         steps
             .chain(std::iter::once(&self.baseline))
-            .flat_map(|step| step.textures.cache.keys())
-            .collect()
+            .any(|step| step.textures.cache.contains_key(path))
     }
 
     /// Have every step that holds the texture at `path` hold it as `image`, the

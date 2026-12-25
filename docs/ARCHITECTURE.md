@@ -80,7 +80,8 @@ One `impl App` block per concern, one file each:
 | `pick.rs` | The viewport pick: the ray, the per-view geometry, the posed-pick cache |
 | `gate.rs` | The performance gate stamp (`--gate-out <file>`) |
 | `dialog.rs` | Every native file dialog, and the question asked before an export replaces a file that is open |
-| `texture_manager.rs` | Scene texture pool, off-thread decode, disk auto-reload |
+| `texture_manager.rs` | Scene texture pool, off-thread decode, a changed texture read again |
+| `watch.rs` | The files on screen watched for changes made elsewhere. The system reports whole folders; the watcher's own thread looks each change up and posts only one to a file the viewer holds, under the path it is held by |
 | `imported_textures.rs` | The model's own textures, once its source capture lands: planned and decoded on a worker (`render`'s `imported_textures`), pooled and bound in one message, one card listing the ones not found. They are the file's, not an edit, so they are written into every undo step (`undo/carry.rs`) rather than recorded as one |
 | `animation.rs` | The animation clock and pose evaluation, and the selected clip's motion paths while the transport's animation-curve toggle is on (sampled after the egui pass, so a click draws in its own frame; freed when the toggle goes off) |
 | `window_state.rs` | Window position/size restore (saved on exit, never in a gate run), the bounds of a first launch (1440x900 points, or what the monitor has room for), the startup window's first show, monitor validation, refresh-rate query |

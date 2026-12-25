@@ -36,6 +36,7 @@ mod texture_manager;
 mod ui_intents;
 mod undo;
 mod update;
+mod watch;
 mod window_state;
 
 /// The typed message keys, generated from `crates/localization/locales/en/*.ftl` by this
@@ -177,7 +178,7 @@ fn main() -> anyhow::Result<()> {
     // already running. Needs the event loop, whose proxy wakes an open Log window.
     let log_file = logging::open(event_loop.create_proxy());
 
-    // The texture file-watcher posts reload events back through this proxy.
+    // The background workers post their results back through this proxy.
     let texture_proxy = event_loop.create_proxy();
 
     // The macOS open hook, installed here because it needs the event loop to exist
@@ -415,9 +416,11 @@ struct App {
     /// selected. Reset whenever the selection changes (the next `F` frames the
     /// part first).
     frame_showing_selection: bool,
-    /// The scene texture pool + decode cache + disk-auto-reload subsystem; its
-    /// logic lives in `texture_manager.rs`.
+    /// The scene texture pool + decode cache; its logic lives in
+    /// `texture_manager.rs`.
     textures: TextureSubsystem,
+    /// The files on screen, watched for changes made elsewhere.
+    watch: watch::FileWatch,
     /// Whether a native file dialog is currently up on its worker thread
     /// (`dialog.rs`; `docs/ARCHITECTURE.md`, Platform decisions D9). The dialogs no
     /// longer block the event loop, which is what makes it possible to ask for a
@@ -559,6 +562,7 @@ impl Default for App {
             drag_in_progress: false,
             frame_showing_selection: false,
             textures: TextureSubsystem::default(),
+            watch: watch::FileWatch::default(),
             dialog_open: false,
             exit_requested: false,
             update_check_in_flight: false,
