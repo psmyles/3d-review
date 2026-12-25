@@ -5,8 +5,6 @@
 //! scale helper under every bone whose `Lcl Scaling` was a default-only curve
 //! node.
 
-use std::ffi::CString;
-
 use review_model::{ModelData, SourceExtras};
 
 use super::*;
@@ -112,9 +110,8 @@ pub(crate) fn curve_data(curve: &review_model::extras::Curve) -> CurveData {
     }
 }
 
-/// The authored animation: every stack, every layer under the first stack
-/// that lists it, and every animated property resolved onto the elements
-/// written above.
+/// The authored animation: every stack, every layer under each stack that lists
+/// it, and every animated property resolved onto the elements written above.
 pub(crate) fn build_animation(
     scene: &mut SceneData,
     tree: &NodeTree,
@@ -135,28 +132,17 @@ pub(crate) fn build_animation(
     }
     scene.active_stack = 0;
 
-    // Capture layer index → exported layer index (a layer no stack lists has
-    // no place in the file).
-    let mut layer_map: Vec<i32> = vec![-1; extras.anim_layers.len()];
+    // The layers written, as (capture layer, stack). A written layer has one
+    // stack, so one that several stacks share goes out once for each, and one
+    // that no stack lists has no place in the file.
+    let mut layers: Vec<(u32, usize)> = Vec::new();
     let mut orphaned = 0usize;
-    for (index, _) in extras.anim_layers.iter().enumerate() {
-        let stack = extras
-            .animations
-            .iter()
-            .position(|stack| stack.layers.iter().any(|&layer| layer as usize == index));
-        match stack {
-            Some(stack) => {
-                layer_map[index] = scene.anim_layers.len() as i32;
-                scene.anim_layers.push(AnimLayerData {
-                    name: CString::default(),
-                    stack: stack as i32,
-                    weight: 0.0,
-                    props: PropRange::default(),
-                    anim_props: Vec::new(),
-                });
-            }
-            None => orphaned += 1,
-        }
+    for index in 0..extras.anim_layers.len() as u32 {
+        let stacks = extras.animations.iter().enumerate();
+        let stacks = stacks.filter(|(_, stack)| stack.layers.contains(&index));
+        let before = layers.len();
+        layers.extend(stacks.map(|(stack, _)| (index, stack)));
+        orphaned += usize::from(layers.len() == before);
     }
     if orphaned > 0 {
         report
@@ -165,11 +151,9 @@ pub(crate) fn build_animation(
     }
 
     let mut unmapped = 0usize;
-    for (index, layer) in extras.anim_layers.iter().enumerate() {
-        let exported = layer_map[index];
-        if exported < 0 {
-            continue;
-        }
+    for (at, &(index, stack)) in layers.iter().enumerate() {
+        let layer = &extras.anim_layers[index as usize];
+        let first_copy = at == 0 || layers[at - 1].0 != index;
         let props = scene.push_props(&layer.props);
         let mut anim_props = Vec::new();
         for anim in &layer.anim {
@@ -232,16 +216,19 @@ pub(crate) fn build_animation(
                     }
                 }
                 review_model::extras::ElementRef::AnimLayer(layer) => {
-                    if let Some(&mapped) = layer_map.get(*layer as usize)
-                        && mapped >= 0
-                    {
-                        targets.push((TARGET_ANIM_LAYER, mapped, 0));
-                    }
+                    let copy = |stack: Option<usize>| {
+                        layers.iter().position(|&(index, under)| {
+                            index == *layer && stack.is_none_or(|stack| stack == under)
+                        })
+                    };
+                    // The copy beside this one, when there is one.
+                    let target = copy(Some(stack)).or_else(|| copy(None));
+                    targets.extend(target.map(|target| (TARGET_ANIM_LAYER, target as i32, 0)));
                 }
                 review_model::extras::ElementRef::Unmapped { .. } => {}
             }
             if targets.is_empty() {
-                unmapped += 1;
+                unmapped += usize::from(first_copy);
                 continue;
             }
             for (kind, target, target2) in targets {
@@ -255,15 +242,17 @@ pub(crate) fn build_animation(
                 });
             }
         }
-        let data = &mut scene.anim_layers[exported as usize];
-        data.name = c_string_or_empty(&layer.name);
-        // The capture holds ufbx's reading, the file's `Weight` ÷ 100; the
-        // writer's field *is* the FBX `Weight`, a percent (template default
-        // 100). Passed through unscaled, every full-strength layer went out at
-        // 1 %, which a reader ignores only for the base layer.
-        data.weight = layer.weight * 100.0;
-        data.props = props;
-        data.anim_props = anim_props;
+        scene.anim_layers.push(AnimLayerData {
+            name: c_string_or_empty(&layer.name),
+            stack: stack as i32,
+            // The capture holds ufbx's reading, the file's `Weight` ÷ 100; the
+            // writer's field *is* the FBX `Weight`, a percent (template default
+            // 100). Passed through unscaled, every full-strength layer went out at
+            // 1 %, which a reader ignores only for the base layer.
+            weight: layer.weight * 100.0,
+            props,
+            anim_props,
+        });
     }
     if unmapped > 0 {
         report

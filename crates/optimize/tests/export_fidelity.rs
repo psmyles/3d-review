@@ -15,7 +15,7 @@
 use std::path::{Path, PathBuf};
 
 use glam::{Mat4, Vec2, Vec3, Vec4};
-use review_model::extras::{Synthetic, TextureKind};
+use review_model::extras::{ElementRef, Synthetic, TextureKind};
 use review_model::{Axis, ModelData, NodeKind, SourceExtras};
 use review_optimize::{
     ExportFileType, ExportOptions, FbxFormat, GlbTangents, HierarchyMode, LodLevel, LodPackaging,
@@ -971,6 +971,108 @@ fn embedded_content_round_trips_on_its_video() {
             .all(|texture| texture.content.is_empty()),
         "the texture's content is its video's"
     );
+}
+
+/// Two takes that share a layer both move the part. The layer's own weight is
+/// keyed too, and each copy of it keys its own.
+#[test]
+fn takes_that_share_a_layer_both_keep_it() {
+    let curve = |id: u64, to: f64| {
+        format!(
+            r#"	AnimationCurve: {id}, "AnimCurve::", "" {{
+		Default: 0
+		KeyVer: 4009
+		KeyTime: *2 {{
+			a: 0,46186158000
+		}}
+		KeyValueFloat: *2 {{
+			a: 0,{to}
+		}}
+		KeyAttrFlags: *1 {{
+			a: 24836
+		}}
+		KeyAttrDataFloat: *4 {{
+			a: 0,0,0,0
+		}}
+		KeyAttrRefCount: *1 {{
+			a: 2
+		}}
+	}}
+"#
+        )
+    };
+    let objects = quad(1000, "", &[])
+        + &model(2000, "Door", "")
+        + r#"	AnimationStack: 8000, "AnimStack::Open", "" {
+	}
+	AnimationStack: 8001, "AnimStack::Shut", "" {
+	}
+	AnimationLayer: 8100, "AnimLayer::Swing", "" {
+	}
+	AnimationCurveNode: 8200, "AnimCurveNode::T", "" {
+		Properties70:  {
+			P: "d|X", "Number", "", "A",0
+		}
+	}
+	AnimationCurveNode: 8201, "AnimCurveNode::Weight", "" {
+		Properties70:  {
+			P: "d|Weight", "Number", "", "A",100
+		}
+	}
+"# + &curve(8300, 2.0)
+        + &curve(8301, 50.0);
+    let connections = links(&[
+        (1000, 2000),
+        (2000, 0),
+        (8100, 8000),
+        (8100, 8001),
+        (8200, 8100),
+        (8201, 8100),
+    ]) + "\tC: \"OP\",8200,2000, \"Lcl Translation\"\n\
+          \tC: \"OP\",8300,8200, \"d|X\"\n\
+          \tC: \"OP\",8201,8100, \"Weight\"\n\
+          \tC: \"OP\",8301,8201, \"d|Weight\"\n";
+    let dir = temp_dir("fidelity_shared_layer");
+    let text = scene(100.0, &objects, &connections);
+    let Some((source, extras)) = import(&dir, "doors", &text) else {
+        return;
+    };
+    // For each take, what the curves of its layers move.
+    let moved = |extras: &SourceExtras| -> Vec<Vec<(String, bool)>> {
+        let takes = extras.animations.iter();
+        takes
+            .map(|take| {
+                let layers = take.layers.iter();
+                layers
+                    .flat_map(|&layer| {
+                        let anim = extras.anim_layers[layer as usize].anim.iter();
+                        anim.map(move |anim| {
+                            let own = anim.target == ElementRef::AnimLayer(layer);
+                            (anim.prop_name.clone(), own)
+                        })
+                    })
+                    .collect()
+            })
+            .collect()
+    };
+    let expected = [
+        ("Lcl Translation".to_owned(), false),
+        ("Weight".to_owned(), true),
+    ];
+    assert_eq!(moved(&extras), [expected.clone(), expected.clone()]);
+
+    let path = dir.join("doors_out.fbx");
+    let lods = run_with_extras(&source, &extras, &reorder_only()).lods;
+    let report = export_fbx(
+        &lods,
+        &source,
+        Some(&extras),
+        &path,
+        &ExportOptions::default(),
+    );
+    assert_eq!(report.expect("export succeeds").notes, []);
+    let (_, written) = reload_full(&path);
+    assert_eq!(moved(&written), [expected.clone(), expected]);
 }
 
 /// Import turns nothing, so a file that has Z up goes out with Z up, and the
