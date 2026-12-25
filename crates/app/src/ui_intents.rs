@@ -152,6 +152,7 @@ impl App {
             MenuIntent::AddAnimations => self.add_animations_from_dialog(),
             MenuIntent::OpenRecent(index) => self.open_recent_file(index),
             MenuIntent::ClearRecentFiles => self.clear_recent_files(),
+            MenuIntent::Export => self.export_from_menu(),
             MenuIntent::CloseFile => self.reset_to_start_state(),
             MenuIntent::ToggleRememberSettings => {
                 self.ui.remember_settings = !self.ui.remember_settings;
@@ -195,7 +196,8 @@ impl App {
         let intent = match command {
             MenuCommand::Open => MenuIntent::OpenFile,
             MenuCommand::AddAnimations => MenuIntent::AddAnimations,
-            MenuCommand::New => MenuIntent::CloseFile,
+            MenuCommand::Export => MenuIntent::Export,
+            MenuCommand::CloseFile => MenuIntent::CloseFile,
             MenuCommand::OpenRecent(index) => MenuIntent::OpenRecent(index),
             MenuCommand::ClearRecentFiles => MenuIntent::ClearRecentFiles,
             MenuCommand::ToggleRememberSettings => MenuIntent::ToggleRememberSettings,
@@ -206,6 +208,10 @@ impl App {
                 if let Some(mode) = review_ui::WorkspaceMode::numbered(number) {
                     self.ui.mode = mode;
                 }
+                return self.request_redraw();
+            }
+            MenuCommand::Colliders => {
+                self.ui.show_collider_options();
                 return self.request_redraw();
             }
             MenuCommand::About => {
@@ -247,6 +253,7 @@ impl App {
                 reload_changed_files: self.ui.reload_changed_files,
                 tracy_profiler: self.ui.tracy_profiler,
                 workspace: self.ui.mode.number(),
+                model_open: self.ui.bounds.is_some(),
                 recent_files: &self.ui.recent_files,
             });
         }

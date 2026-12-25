@@ -63,7 +63,10 @@ use anyhow::Context;
 use glam::Vec2;
 use review_import::StartupShow;
 use review_model::{ModelData, PosedScene, SceneBvh};
-use review_render::{CameraProjection, EguiRenderer, Gpu, GpuBringUp, Renderer, RendererConfig};
+use review_render::{
+    CameraProjection, EguiRenderer, Gpu, GpuBringUp, GpuError, PresentStatus, Renderer,
+    RendererConfig,
+};
 use review_ui::{MsaaSamples, Notifications, UiState, ViewportTool, init_style};
 use winit::application::ApplicationHandler;
 use winit::event::{StartCause, WindowEvent};
@@ -238,6 +241,9 @@ fn main() -> anyhow::Result<()> {
     // here the event loop has returned, so there is no loop to re-enter.
     if let Some(error) = app.startup_error.take() {
         report_startup_failure(&error);
+    }
+    if let Some(reason) = app.device_lost.take() {
+        show_fatal(&keys::app_window::device_lost(APP_NAME), &reason);
     }
     outcome
 }
@@ -447,6 +453,9 @@ struct App {
     /// from inside a winit callback (D9 again: on macOS a modal run loop entered
     /// from a callback aborts the process).
     startup_error: Option<anyhow::Error>,
+    /// Why the graphics device went away, once it has. The viewer closes over it and
+    /// `main` says so after the loop, for the same reason as `startup_error`.
+    device_lost: Option<String>,
     /// The notification system. `app` owns it because it owns the egui frame and
     /// triggers the notices (texture decode start/finish); the UI crate only
     /// provides the themed type and draws it. Shown once per frame in `render`.
@@ -570,6 +579,7 @@ impl Default for App {
             menu_bar: None,
             menu_proxy: None,
             startup_error: None,
+            device_lost: None,
             notifications: Notifications::new(),
             tracy_enabled: false,
             gpu_faults: HashSet::new(),
@@ -784,8 +794,9 @@ impl App {
     /// before any scene exists — the ordinary swapchain pass with nothing drawn into
     /// it, not a special case (§3.2).
     ///
-    /// Both failures are fatal and reported as such: a blocked or broken graphics
-    /// driver leaves the viewer with nothing to draw through.
+    /// Every failure is fatal and reported as such: a blocked or broken graphics
+    /// driver leaves the viewer with nothing to draw through, and so does a device
+    /// lost at the very first present, whose window would never paint.
     fn create_startup_gpu(&mut self, window: &Window) -> anyhow::Result<(Gpu, EguiRenderer)> {
         let size = window.inner_size();
         let bring_up = self
@@ -795,17 +806,10 @@ impl App {
         let mut gpu = bring_up
             .attach(window, size.width, size.height)
             .context("failed to create the graphics device + swapchain")?;
-        // A device lost at the very first present leaves a window that will never
-        // paint; say so, since the frame loop's own fault toast only fires if a later
-        // present fails too.
-        if let Some(mut frame) = gpu.begin_frame() {
+        if let Some(mut frame) = gpu.begin_frame().context("the first frame failed")? {
             frame.begin_swapchain_pass();
-            if let review_render::PresentStatus::DeviceLost { reason } = frame.finish(false) {
-                log::error!("startup present failed: device lost ({reason:#x})");
-                self.notifications
-                    .error(keys::app_notifications::device_lost_startup(format!(
-                        "{reason:#x}"
-                    )));
+            if let PresentStatus::DeviceLost { reason } = frame.finish(false) {
+                return Err(GpuError::DeviceLost { reason }).context("the first frame failed");
             }
         }
         let egui_renderer = EguiRenderer::new().context("failed to create the egui renderer")?;
@@ -1123,12 +1127,16 @@ impl ApplicationHandler<UserEvent> for App {
 fn report_startup_failure(error: &anyhow::Error) {
     let detail = format!("{error:#}");
     log::error!("startup failed: {detail}");
+    show_fatal(&keys::app_window::startup_failed(APP_NAME), &detail);
+}
+
+/// Say in a native box why there is no viewer any more: `words` for whoever was using
+/// it, then the `detail` a bug report quotes. Blocks until it is closed, so it is for
+/// `main` alone, after the event loop has returned.
+fn show_fatal(words: &str, detail: &str) {
     rfd::MessageDialog::new()
         .set_level(rfd::MessageLevel::Error)
-        .set_title(keys::app_window::startup_failed_title(APP_NAME))
-        .set_description(format!(
-            "{}\n\n{detail}",
-            keys::app_window::startup_failed(APP_NAME)
-        ))
+        .set_title(keys::app_window::fatal_title(APP_NAME))
+        .set_description(format!("{words}\n\n{detail}"))
         .show();
 }

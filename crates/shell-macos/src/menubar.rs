@@ -4,7 +4,7 @@
 //! quit: ⌘Q belongs to the menu, not the window, so without one there is no way out
 //! but Force Quit. This builds the menu bar the viewer's own toolbar menu implies,
 //! with each entry where a Mac puts it rather than where the toolbar does: About and
-//! the Remember Settings and Reload Changed Files preferences go in the application menu (with Install
+//! what the toolbar's Preferences holds go in the application menu (with Install
 //! Command Line Tool, which has no toolbar counterpart: Setup does it on Windows),
 //! the toolbar's Exit *is* Quit, and Help is AppKit's Help menu (which is what gives
 //! it the search field). Every item that is *ours* routes back through the caller's
@@ -15,11 +15,12 @@
 //! AppKit's own responder-chain selectors (`terminate:`, `hide:`,
 //! `performMiniaturize:` …), so they behave exactly as macOS users expect, need no
 //! routing of ours, and cannot desynchronise from app state because they never touch
-//! it. What *can* desynchronise — the check marks and the Open Recent list — is
-//! brought back in line by [`Installed::sync`].
+//! it. What *can* desynchronise — the check marks, the Open Recent list and what is
+//! greyed out while no model is open — is brought back in line by
+//! [`Installed::sync`].
 //!
 //! **Accelerators here intercept keys before winit ever sees them.** That is why only
-//! Open, New, Close Window and the workspaces carry one, and why each carries exactly
+//! Open, Close File, Close Window and the workspaces carry one, and why each carries exactly
 //! the chord `shortcuts.rs` binds: a menu accelerator that disagreed with the keyboard
 //! handler would silently shadow it, and the shortcut would look broken with no way to
 //! tell why. (Close Window's ⌘W raises the window's close request rather than reaching
@@ -47,10 +48,12 @@ mod keys {
 const ID_ABOUT: &str = "review.about";
 const ID_REMEMBER_SETTINGS: &str = "review.remember-settings";
 const ID_RELOAD_CHANGED_FILES: &str = "review.reload-changed-files";
+const ID_COLLIDERS: &str = "review.colliders";
 const ID_INSTALL_CLI: &str = "review.install-cli";
 const ID_OPEN: &str = "review.open";
 const ID_ADD_ANIMATIONS: &str = "review.add-animations";
-const ID_NEW: &str = "review.new";
+const ID_EXPORT: &str = "review.export";
+const ID_CLOSE_FILE: &str = "review.close-file";
 const ID_CLEAR_RECENT: &str = "review.clear-recent";
 const ID_VIEW_LOG: &str = "review.view-log";
 const ID_TRACY_PROFILER: &str = "review.tracy-profiler";
@@ -80,6 +83,8 @@ pub(crate) struct Installed {
     tracy_profiler: CheckMenuItem,
     /// By the number of their keys, from 1.
     workspaces: Vec<(usize, CheckMenuItem)>,
+    /// The items that act on the open model.
+    model_items: [MenuItem; 3],
     open_recent: Submenu,
     /// The list Open Recent was last built from; `None` until the first sync, so
     /// that one always builds it.
@@ -97,6 +102,11 @@ impl Installed {
         sync_check(&self.tracy_profiler, state.tracy_profiler);
         for (number, workspace) in &self.workspaces {
             sync_check(workspace, *number == state.workspace);
+        }
+        for item in &self.model_items {
+            if item.is_enabled() != state.model_open {
+                item.set_enabled(state.model_open);
+            }
         }
         if self.recent_shown.as_deref() != Some(state.recent_files) {
             self.rebuild_open_recent(state.recent_files);
@@ -171,6 +181,25 @@ pub(crate) fn install(
             (number, item)
         })
         .collect();
+    // Greyed out until a `sync` finds a model open.
+    let add_animations = MenuItem::with_id(
+        ID_ADD_ANIMATIONS,
+        review_localization::tr(keys::menu::ADD_ANIMATIONS),
+        false,
+        None,
+    );
+    let export = MenuItem::with_id(
+        ID_EXPORT,
+        review_localization::tr(keys::menu::EXPORT),
+        false,
+        None,
+    );
+    let close_file = MenuItem::with_id(
+        ID_CLOSE_FILE,
+        review_localization::tr(keys::menu::CLOSE_FILE),
+        false,
+        accelerator(Code::KeyN),
+    );
     // Filled by the first `sync`.
     let open_recent = Submenu::new(review_localization::tr(keys::menu::OPEN_RECENT), false);
 
@@ -185,6 +214,10 @@ pub(crate) fn install(
             &PredefinedMenuItem::separator(),
             &remember_settings,
             &reload_changed_files,
+            &item(
+                ID_COLLIDERS,
+                &review_localization::tr(keys::menu::COLLIDERS),
+            ),
             &PredefinedMenuItem::separator(),
             // Here rather than in the toolbar's menu: only the macOS .dmg has no
             // installer to put the CLI on the PATH.
@@ -211,22 +244,15 @@ pub(crate) fn install(
         true,
         &[
             &MenuItem::with_id(
-                ID_NEW,
-                review_localization::tr(keys::menu::NEW),
-                true,
-                accelerator(Code::KeyN),
-            ),
-            &MenuItem::with_id(
                 ID_OPEN,
                 review_localization::tr(keys::menu::OPEN),
                 true,
                 accelerator(Code::KeyO),
             ),
-            &item(
-                ID_ADD_ANIMATIONS,
-                &review_localization::tr(keys::menu::ADD_ANIMATIONS),
-            ),
+            &add_animations,
             &open_recent,
+            &export,
+            &close_file,
             &PredefinedMenuItem::separator(),
             // AppKit's `performClose:` with its own ⌘W: the window's close
             // request, which quits the viewer as its close button does.
@@ -320,6 +346,7 @@ pub(crate) fn install(
         reload_changed_files,
         tracy_profiler,
         workspaces,
+        model_items: [add_animations, export, close_file],
         open_recent,
         recent_shown: None,
     })
@@ -341,7 +368,9 @@ fn command_for(id: &MenuId) -> Option<MenuCommand> {
         ID_INSTALL_CLI => MenuCommand::InstallCommandLineTool,
         ID_OPEN => MenuCommand::Open,
         ID_ADD_ANIMATIONS => MenuCommand::AddAnimations,
-        ID_NEW => MenuCommand::New,
+        ID_EXPORT => MenuCommand::Export,
+        ID_CLOSE_FILE => MenuCommand::CloseFile,
+        ID_COLLIDERS => MenuCommand::Colliders,
         ID_CLEAR_RECENT => MenuCommand::ClearRecentFiles,
         ID_VIEW_LOG => MenuCommand::ViewLog,
         ID_TRACY_PROFILER => MenuCommand::ToggleTracyProfiler,
@@ -395,7 +424,9 @@ mod tests {
             (ID_INSTALL_CLI, MenuCommand::InstallCommandLineTool),
             (ID_OPEN, MenuCommand::Open),
             (ID_ADD_ANIMATIONS, MenuCommand::AddAnimations),
-            (ID_NEW, MenuCommand::New),
+            (ID_EXPORT, MenuCommand::Export),
+            (ID_CLOSE_FILE, MenuCommand::CloseFile),
+            (ID_COLLIDERS, MenuCommand::Colliders),
             (ID_CLEAR_RECENT, MenuCommand::ClearRecentFiles),
             (ID_VIEW_LOG, MenuCommand::ViewLog),
             (ID_TRACY_PROFILER, MenuCommand::ToggleTracyProfiler),

@@ -133,7 +133,7 @@ impl Capture {
         for _ in 0..MAX_FRAMES_PER_VIEW {
             let mut frame = self
                 .gpu
-                .begin_frame()
+                .begin_frame()?
                 .ok_or_else(|| anyhow!("the offscreen backbuffer refused a frame"))?;
             self.renderer.render_scene(&mut frame, &scene)?;
             frame.begin_swapchain_pass();

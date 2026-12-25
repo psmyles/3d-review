@@ -114,7 +114,11 @@ impl Stage {
         );
         let scene = SceneFrame::new(model, 1, &self.look);
         {
-            let mut frame = self.gpu.begin_frame().expect("the backbuffer has a size");
+            let mut frame = self
+                .gpu
+                .begin_frame()
+                .expect("the device is there")
+                .expect("the backbuffer has a size");
             self.renderer.render_scene(&mut frame, &scene)?;
             frame.begin_swapchain_pass();
             let _ = frame.finish(false);
@@ -143,7 +147,11 @@ impl Stage {
     ) -> (GpuResult<()>, Picture) {
         let output = ctx.run_ui(egui::RawInput::default(), add_contents);
         let prepared = {
-            let mut frame = self.gpu.begin_frame().expect("the backbuffer has a size");
+            let mut frame = self
+                .gpu
+                .begin_frame()
+                .expect("the device is there")
+                .expect("the backbuffer has a size");
             let prepared = chrome.prepare(
                 ctx,
                 output.shapes,

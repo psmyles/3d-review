@@ -155,6 +155,15 @@ impl UiState {
         self.opt.selected = Some(item);
     }
 
+    /// Go to the export settings: the Opt workspace with their row picked. With
+    /// nothing in its list there is no such row, and the list says how to begin.
+    pub fn show_export(&mut self) {
+        self.mode = WorkspaceMode::Opt;
+        if !self.opt.stack.ops.is_empty() {
+            self.select_stack_item(StackItem::ExportSettings);
+        }
+    }
+
     /// Select `material` (or [`Selection::None`]) as the whole selection. A
     /// material covers triangles across any number of nodes, so neither node set
     /// describes it; both go, along with the range anchor.

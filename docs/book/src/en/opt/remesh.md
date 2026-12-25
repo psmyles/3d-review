@@ -309,12 +309,16 @@ carried over. Instead every new face and corner is looked up on the old surface 
 "what is directly underneath this?" - and reads its material, texture
 coordinates, color sets and shading direction from there.
 
-Two things follow that are worth knowing.
+Three things follow that are worth knowing.
 
 A face takes the material of whatever is under its *middle*, so a face that
 straddles a boundary between two materials lands in the one it mostly covers.
 Boundaries therefore end up on the new edges nearest to where they were, and they
 stay crisp.
+
+The two sides of a thin wall stay apart, however thin it is. A face looks for the
+part of the old surface that faces the way it does, so the outside of a pipe never
+takes the material of its inside.
 
 The same is true of texture seams and hard edges: a corner reads from its own
 side of a seam, never across it, so an island boundary lands on a new edge rather
