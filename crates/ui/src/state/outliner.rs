@@ -247,13 +247,7 @@ mod tests {
     /// Every workspace has a tab to fall back on whatever the model carries.
     #[test]
     fn no_workspace_is_ever_left_without_a_tab() {
-        for mode in [
-            WorkspaceMode::ThreeD,
-            WorkspaceMode::Uv,
-            WorkspaceMode::Texture,
-            WorkspaceMode::Opt,
-            WorkspaceMode::Aud,
-        ] {
+        for mode in WorkspaceMode::ALL {
             assert!(!tabs(mode, false).is_empty(), "{mode:?}");
         }
     }

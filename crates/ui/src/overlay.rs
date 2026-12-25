@@ -223,7 +223,18 @@ pub fn draw_overlay(
         crate::log_window::draw(ctx, &mut state.log, viewport);
     }
 
-    // Last, so the modal's backdrop covers every other piece of chrome.
+    // How to begin, until a model is open; over the line between two split views,
+    // which shares its layer. The Tex canvas has its own, about textures.
+    if model.is_empty() && state.mode != WorkspaceMode::Texture {
+        crate::widgets::viewport_hint(
+            &ctx.layer_painter(egui::LayerId::background()),
+            viewport,
+            crate::keys::ui_viewport::EMPTY_HINT,
+        );
+    }
+
+    // Last, so a modal's backdrop covers every other piece of chrome.
+    crate::panels::aud_inspector::draw_engine_question(ctx, &mut state.aud);
     crate::about::draw(ctx, &mut state.about);
 
     output
@@ -1069,13 +1080,7 @@ mod tests {
                 "{what}: the Inspector is {width}pt wide, not {expected}pt"
             );
         };
-        for mode in [
-            WorkspaceMode::ThreeD,
-            WorkspaceMode::Uv,
-            WorkspaceMode::Texture,
-            WorkspaceMode::Opt,
-            WorkspaceMode::Aud,
-        ] {
+        for mode in WorkspaceMode::ALL {
             check(
                 &format!("{mode:?}"),
                 inspector_width(|state| state.mode = mode),

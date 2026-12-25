@@ -789,7 +789,7 @@ fn header(ui: &mut egui::Ui, kind: NoticeKind, action: HeaderAction) -> bool {
 /// line with no vertical padding — so it fits the header's one heading-tall row
 /// as the ✕ does, rather than deepening the header past an option window's.
 fn cancel_button(ui: &mut egui::Ui) -> egui::Response {
-    ui.add(egui::Button::new(crate::keys::ui_notices::CANCEL).small())
+    ui.add(egui::Button::new(crate::keys::common::CANCEL).small())
 }
 
 /// A mode notice: one padded line, the message and its ✕, with no header and no

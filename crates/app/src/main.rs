@@ -907,10 +907,12 @@ impl ApplicationHandler<UserEvent> for App {
             return;
         }
         if let Some(proxy) = self.menu_proxy.take() {
-            self.menu_bar = review_shell_macos::install_menu_bar(APP_NAME, move |command| {
-                // A closed event loop means the app is already exiting.
-                let _ = proxy.send_event(UserEvent::MenuCommand(command));
-            });
+            let workspaces = review_ui::WorkspaceMode::ALL.map(review_ui::workspace_name);
+            self.menu_bar =
+                review_shell_macos::install_menu_bar(APP_NAME, workspaces, move |command| {
+                    // A closed event loop means the app is already exiting.
+                    let _ = proxy.send_event(UserEvent::MenuCommand(command));
+                });
         }
         self.suggest_cli_install();
     }
@@ -1005,8 +1007,8 @@ impl ApplicationHandler<UserEvent> for App {
             self.redraw.requested = true;
         }
 
-        // egui claims keyboard events while a widget has focus (e.g. typing in a
-        // panel's numeric field); don't let those double as viewer shortcuts.
+        // Whether the interface took this pointer event. A key goes to the
+        // shortcuts either way: they ask what the interface needs it for.
         let egui_consumed = egui_response.is_some_and(|response| response.consumed);
 
         match event {
@@ -1058,9 +1060,7 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::ModifiersChanged(modifiers) => {
                 self.modifiers = modifiers.state();
             }
-            WindowEvent::KeyboardInput { event, .. } if !egui_consumed => {
-                self.handle_keyboard_shortcut(&event);
-            }
+            WindowEvent::KeyboardInput { event, .. } => self.handle_keyboard_shortcut(&event),
             WindowEvent::DroppedFile(path) => self.handle_dropped_file(path),
             _ => {}
         }

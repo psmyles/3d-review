@@ -73,7 +73,7 @@ One `impl App` block per concern, one file each:
 | `redraw.rs` | Redraw pacing — `RedrawScheduler` and the `about_to_wait` body that drives it |
 | `frame.rs` | One frame, start to finish: the egui pass, when the next one is due, and `paint` - what the scene is drawn from (`SceneInputs`), what the workspace fills the viewport with (`ViewportContents`), and handing both to the renderer. Also the camera-animation tick and the GPU fault reports |
 | `input.rs` | Pointer / scroll / resize / pinch routing, the drag mode, the zoom sensitivities, the framing area (`sync_framing_area`, every frame from the chrome just laid out) |
-| `shortcuts.rs` | Keyboard dispatch (the help tables in `ui` mirror it) |
+| `shortcuts.rs` | Keyboard dispatch. A key press is a shortcut unless the interface needs it (`ui`'s `keyboard_use`): while a text field is typed into, none is; while another control has the focus or a menu is open, all but `Space`, `Enter` and `Esc` are |
 | `flycam.rs` | The RMB-held WASD/QE flycam: held-key direction bits, integrated once per frame |
 | `loading/` | The load funnel. `mod.rs`: every way of opening files (drop, Ctrl+O, File > Add Animations, Open Recent, double-click, CLI/file association) as a request with an intent — new session, attach, or drop — and the queue that parses one request at a time; `parse.rs`: a request's files parsed in parallel on a worker, one loading card for all of them; `classify.rs`: the pure rules deciding which file is the model and which attach to it (`docs/animation-sources-plan.md`); `session.rs`: the plan applied — a new model, attached files, the left-out card; `measure.rs`: what is measured once it is on screen (source capture, pick BVH, every clip's envelope, the stats table) |
 | `ui_intents.rs` | Applying `UiOutput` intents to the renderer (invariant 2, made concrete) |
@@ -685,7 +685,8 @@ leave, and hands the image to the renderer: `ui` owns no GPU state. Its image is
 picked in the Textures tab, and its measured properties are in the Inspector.
 
 Modules: `theme`, `state`, `assets`, `widgets`, `overlay`, `toolbar`,
-`status_bar`, `stats`, `texture_view`, `gizmo`, `dimensions`, `help`, `transport`
+`status_bar`, `stats`, `texture_view`, `gizmo`, `dimensions`, `help`, `keyboard`
+(whose a key press is), `transport`
 (the playback controls and the animation-curve toggle, drawn in the status bar's
 centre span only while a clip is selected in the 3D workspace), `notifications`, plus `panels/` (one file per tool: `anti_aliasing`,
 `bounding_box`, `camera` (the projection button's right-click: field of view and
@@ -694,6 +695,25 @@ gesture speeds), `environment`, `normals`, `gtao`, `tonemap`, `uv_checker`,
 `opt_stack` / `opt_inspector`). The Outliner is itself a directory —
 `panels/outliner/{mod,tree,rows,nav,materials,textures,animations}.rs`. Pooled-texture
 thumbnails, shared by the Textures tab and the Inspector, are `widgets/thumbnail.rs`.
+
+**The toolbar.** `toolbar/layout.rs` lays the bar out afresh each frame: which
+groups a workspace has, how wide each is (from its number of tiles,
+`widgets::icon_group_width`) and which of them fold. The five workspace buttons are
+placed first, at one x for every workspace so a click never moves the next one,
+and the tools either side fold until they fit beside them, in `FOLD_ORDER`. A
+folded group is one button, showing what is picked or on in it, that opens the same
+tiles underneath. `tests/toolbar_layout.rs` runs the real overlay from 960 pt, the
+narrowest window `app` allows, and checks that the groups clear one another, that
+each is as wide as its tiles, and that the workspace buttons stay put.
+
+**The keyboard.** `Tab` moves egui's focus from control to control and `Space`
+presses the one it is on, so a control this crate paints itself draws
+`widgets::focus_ring`, in the stroke egui gives its own buttons; a surface with
+nothing to press (the gizmo's backing, the Tex canvas) takes no focus.
+`tests/keyboard.rs` presses `Tab` all the way round the real overlay and fails on
+a control that looks the same with the focus and without. `keyboard_use` tells
+`app` what the interface needs the keyboard for, which decides whether a press is a
+shortcut.
 
 **Notifications.** `notifications.rs` is ours, drawn on plain egui —
 `egui-notify` is gone, because it slid every toast in and out with no way to stop
@@ -735,12 +755,11 @@ stack pane and the Outliner: `select_audit_focus` clears the selection and
 (invariant 12) is `review-labels`' `audit` module, shared with `review3d-cli`, and
 the chrome reaches it as `audit_labels`; `panels/outliner/issues.rs` is the Issues
 tab and `panels/aud_inspector.rs` the finding, object, summary and profile
-views. The Aud view group follows the 3D tools in the left cluster
-(`TOOLBAR_LEFT_AUD_WIDTH`; `toolbar::mode_group_left` keeps room for it in
-every workspace, so the workspace buttons never jump), and the Aud segment
-widens only while it has a count to show. Opt shows the same group less its
-Issues tile (`TOOLBAR_LEFT_OPT_WIDTH`) over the one `AudUiState::view`, and the
-density and overdraw views are drawn in both workspaces.
+views. The Aud view group follows the 3D tools in the left cluster, and the Aud
+segment widens only while it has a count to show, into room the toolbar always
+keeps for it. Opt shows the same group less its Issues tile over the one
+`AudUiState::view`, and `app` hands the renderer the density and overdraw views in
+both workspaces.
 
 **Scene look.** `state/scene_look.rs` turns the interface's state into the
 `SceneLook` the 3D views are drawn with (`UiState::scene_look`), once a frame and
