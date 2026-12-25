@@ -21,13 +21,10 @@
 //! compacted in first-use order, a glb this writer made, read and written by a
 //! no-op stack, comes out byte for byte the same.
 //!
-//! ## LOD chains
-//!
-//! As the FBX export lays them out ([`super::tree`]): one file per
-//! level puts each level's meshes on the source nodes; one file for the chain
-//! names each level's root `<name>_LOD<n>`, level 0 on the source nodes and each
-//! further level on a copy of the path from that root down to the mesh, beside
-//! the root. A generated chain replaces the file's own lower LOD levels.
+//! The nodes, and where each level of a chain goes, are planned as the FBX
+//! export's are ([`super::tree`]). The nodes an FBX import adds (its unit, a
+//! scale helper) are written with the rest: the others' transforms are relative
+//! to them, and glTF has no inherit type to say the same with.
 //!
 //! The output depends only on its input: no clock, no hash order, and JSON
 //! written from structs (field order fixed by their declaration) and
@@ -37,12 +34,14 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
 use glam::{Mat3, Mat4, Quat, Vec2, Vec3, Vec4};
-use review_model::naming::{self, LodRole};
-use review_model::{AttributeFormat, ComponentType, GltfSource, ModelData};
+use review_model::{AttributeFormat, ComponentType, GltfSource, LocalTransform, ModelData};
 use serde::Serialize;
 use serde_json::value::RawValue;
 
-use super::{ExportReport, check_cancel, dedup_notes, planned_files, written_version};
+use super::{
+    ExportReport, NodeGroup, NodeTree, TreeNode, check_cancel, dedup_notes, group_by_node,
+    planned_files, written_version,
+};
 use crate::notice::ExportNote;
 use crate::process::ProcessedLod;
 use crate::replace_file::Staged;
@@ -142,7 +141,6 @@ pub(crate) fn build_file(
     report: &mut ExportReport,
 ) -> Result<Vec<u8>, OptError> {
     let mut writer = Writer::new(source, options, generated, levels.len() > 1);
-    writer.place_source_graph();
     for lod in levels {
         writer.write_level(lod);
     }
@@ -204,7 +202,7 @@ struct Scene {
     extras: Option<Box<RawValue>>,
 }
 
-#[derive(Serialize, Clone)]
+#[derive(Serialize, Default)]
 struct Node {
     #[serde(skip_serializing_if = "String::is_empty")]
     name: String,
@@ -222,9 +220,6 @@ struct Node {
     translation: Option<[f32; 3]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     extras: Option<Box<RawValue>>,
-    /// Not written: the parent, for placing children and finding the roots.
-    #[serde(skip)]
-    parent: Option<u32>,
 }
 
 #[derive(Serialize)]
@@ -410,42 +405,26 @@ struct Writer<'a> {
     source: &'a ModelData,
     gltf: Option<&'a GltfSource>,
     options: &'a ExportOptions,
-    roles: Vec<LodRole>,
-    /// Several levels share this file: each level's root carries its suffix.
-    chain: bool,
+    tree: NodeTree<'a>,
+    /// Node of `tree` -> the mesh on it.
+    mesh_on: HashMap<usize, u32>,
     /// The rotation from the source's axes to glTF's, applied at the roots;
     /// `None` when they are glTF's already (or cannot be rotated into them).
     axis_fix: Option<Quat>,
-    nodes: Vec<Node>,
-    /// Source node -> the node written for it, when it was written.
-    placed: Vec<Option<u32>>,
-    /// (source node, level) -> its copy in that level's branch.
-    copies: HashMap<(usize, usize), u32>,
     meshes: Vec<Mesh>,
     bin: Bin,
     triangles: usize,
     notes: Vec<ExportNote>,
 }
 
-/// One node's share of a level: its triangles, grouped by material, each group
-/// in the level's triangle order, the groups in first-seen order.
-struct NodeGroup {
-    node: usize,
-    materials: Vec<(u32, Vec<usize>)>,
-}
-
 impl<'a> Writer<'a> {
+    /// `generated` and `chain` as [`NodeTree::new`] has them.
     fn new(
         source: &'a ModelData,
         options: &'a ExportOptions,
         generated: bool,
         chain: bool,
     ) -> Self {
-        let roles = if generated {
-            naming::lod_roles(source)
-        } else {
-            vec![LodRole::Plain; source.nodes.len()]
-        };
         let mut notes = Vec::new();
         let axis_fix = match source.stats.source_axes {
             Some(axes) if axes != GLTF_AXES => match axes.rotation_to(GLTF_AXES) {
@@ -457,16 +436,17 @@ impl<'a> Writer<'a> {
             },
             _ => None,
         };
+        let tree = NodeTree::new(source, options.hierarchy, chain, generated, |_| false);
+        if tree.looped() {
+            notes.push(ExportNote::ParentChainLooped);
+        }
         Self {
             source,
             gltf: source.gltf.as_deref(),
             options,
-            roles,
-            chain,
+            tree,
+            mesh_on: HashMap::new(),
             axis_fix,
-            nodes: Vec::new(),
-            placed: vec![None; source.nodes.len()],
-            copies: HashMap::new(),
             meshes: Vec::new(),
             bin: Bin::default(),
             triangles: 0,
@@ -478,205 +458,76 @@ impl<'a> Writer<'a> {
         self.options.hierarchy == HierarchyMode::Rebuild
     }
 
-    /// Add `node` under `parent` and return its index; a root takes the axis
-    /// rotation.
-    fn push_node(&mut self, mut node: Node, parent: Option<u32>) -> u32 {
-        if parent.is_none()
-            && let Some(fix) = self.axis_fix
-        {
-            match node.matrix {
-                Some(matrix) => {
-                    node.matrix = Some(
-                        (Mat4::from_quat(fix) * Mat4::from_cols_array(&matrix)).to_cols_array(),
-                    );
-                }
-                None => {
-                    let rotation = node.rotation.map_or(Quat::IDENTITY, Quat::from_array);
-                    let translation = node.translation.map_or(Vec3::ZERO, Vec3::from_array);
-                    node.rotation = Some((fix * rotation).to_array());
-                    node.translation = Some((fix * translation).to_array());
-                }
+    /// The file's nodes, and the roots among them.
+    fn nodes(&self) -> (Vec<Node>, Vec<u32>) {
+        let mut nodes: Vec<Node> = Vec::with_capacity(self.tree.nodes().len());
+        let mut roots = Vec::new();
+        for (at, planned) in self.tree.nodes().iter().enumerate() {
+            match planned.parent {
+                Some(parent) => nodes[parent].children.push(at as u32),
+                None => roots.push(at as u32),
             }
+            nodes.push(Node {
+                mesh: self.mesh_on.get(&at).copied(),
+                ..self.node(planned)
+            });
         }
-        node.parent = parent;
-        let index = self.nodes.len() as u32;
-        self.nodes.push(node);
-        if let Some(parent) = parent {
-            self.nodes[parent as usize].children.push(index);
-        }
-        index
+        (nodes, roots)
     }
 
-    /// The written form of source node `index`, named `name`, with no mesh.
-    fn node_data(&self, index: usize, name: String) -> Node {
-        let node = &self.source.nodes[index];
-        let gltf = self.gltf.and_then(|gltf| gltf.nodes.get(index));
-        let matrix = gltf.and_then(|gltf| gltf.matrix);
-        let local = node.rest_local;
-        let (rotation, scale, translation) = if matrix.is_some() {
-            (None, None, None)
-        } else {
-            (
-                (local.rotation != Quat::IDENTITY).then(|| local.rotation.to_array()),
-                (local.scale != Vec3::ONE).then(|| local.scale.to_array()),
-                (local.translation != Vec3::ZERO).then(|| local.translation.to_array()),
-            )
-        };
-        Node {
-            name,
-            children: Vec::new(),
-            mesh: None,
-            matrix,
-            rotation,
-            scale,
-            translation,
+    /// The written form of `planned`, but for its mesh and its children.
+    fn node(&self, planned: &TreeNode) -> Node {
+        let gltf = planned.source.and_then(|index| self.gltf?.nodes.get(index));
+        let mut node = Node {
+            name: planned.name.clone(),
             extras: raw(gltf.and_then(|gltf| gltf.extras.as_deref())),
-            parent: None,
-        }
-    }
-
-    /// Write the source's scene graph, every node but those of an authored
-    /// level the generated chain replaces. Rebuild only.
-    fn place_source_graph(&mut self) {
-        if !self.rebuild() {
-            return;
-        }
-        for index in 0..self.source.nodes.len() {
-            if self.roles[index] == LodRole::Replaced {
-                continue;
-            }
-            let parent = match self.source.nodes[index].parent {
-                Some(parent) => match self.placed.get(parent).copied().flatten() {
-                    Some(placed) => Some(placed),
-                    // Under a node that was not written: so is this.
-                    None => continue,
-                },
-                None => None,
-            };
-            let data = self.node_data(index, self.source.nodes[index].name.clone());
-            self.placed[index] = Some(self.push_node(data, parent));
-        }
-    }
-
-    /// The node `node`'s mesh for `level` goes on, created as the chain's
-    /// layout needs it.
-    fn target_node(&mut self, node: usize, level: usize) -> Option<u32> {
-        let name = &self.source.nodes[node].name;
-        let (root, renumber) = match self.roles.get(node) {
-            Some(LodRole::Source { root }) => (*root, true),
-            _ => (node, false),
+            ..Node::default()
         };
         if !self.rebuild() {
-            // One root node per mesh, in world space.
-            let name = if self.chain || renumber {
-                naming::with_lod(name, level)
-            } else {
-                name.clone()
-            };
-            let mut data = self.node_data(node, name);
-            data.matrix = None;
-            data.rotation = None;
-            data.scale = None;
-            data.translation = None;
-            // The axis rotation is in the geometry already.
-            let fix = self.axis_fix.take();
-            let index = self.push_node(data, None);
-            self.axis_fix = fix;
-            return Some(index);
+            // The geometry is in world space, and turned already.
+            return node;
         }
-        if !self.chain || level == 0 {
-            if (self.chain || renumber)
-                && let Some(at) = self.placed.get(root).copied().flatten()
-            {
-                self.nodes[at as usize].name =
-                    naming::with_lod(&self.source.nodes[root].name, level);
-            }
-            return self.placed.get(node).copied().flatten();
-        }
-        // A further level of a chain: a copy of the path from the level's root
-        // down to the mesh, beside the root.
-        let mut path = vec![node];
-        while *path.last()? != root {
-            if path.len() > self.source.nodes.len() {
-                path = vec![node];
-                break;
-            }
-            match self.source.nodes[*path.last()?].parent {
-                Some(parent) => path.push(parent),
-                None => {
-                    path = vec![node];
-                    break;
+        let fix = self.axis_fix.filter(|_| planned.parent.is_none());
+        if let Some(matrix) = gltf.and_then(|gltf| gltf.matrix) {
+            node.matrix = Some(match fix {
+                Some(fix) => {
+                    (Mat4::from_quat(fix) * Mat4::from_cols_array(&matrix)).to_cols_array()
                 }
-            }
+                None => matrix,
+            });
+            return node;
         }
-        path.reverse();
-        let root = path[0];
-        let mut parent = self
-            .placed
-            .get(root)
-            .copied()
-            .flatten()
-            .and_then(|at| self.nodes[at as usize].parent);
-        for &index in &path {
-            if let Some(&copy) = self.copies.get(&(index, level)) {
-                parent = Some(copy);
-                continue;
-            }
-            let name = if index == root {
-                naming::with_lod(&self.source.nodes[index].name, level)
-            } else {
-                self.source.nodes[index].name.clone()
-            };
-            let data = self.node_data(index, name);
-            let copy = self.push_node(data, parent);
-            self.copies.insert((index, level), copy);
-            parent = Some(copy);
+        let mut local = planned.source.map_or(LocalTransform::IDENTITY, |index| {
+            self.source.nodes[index].rest_local
+        });
+        if let Some(fix) = fix {
+            local.rotation = fix * local.rotation;
+            local.translation = fix * local.translation;
         }
-        parent
+        node.rotation = (local.rotation != Quat::IDENTITY).then(|| local.rotation.to_array());
+        node.scale = (local.scale != Vec3::ONE).then(|| local.scale.to_array());
+        node.translation = (local.translation != Vec3::ZERO).then(|| local.translation.to_array());
+        node
     }
 
     fn write_level(&mut self, lod: &ProcessedLod) {
-        for group in groups(&lod.model) {
-            if group.node >= self.source.nodes.len() && !self.source.nodes.is_empty() {
-                continue;
-            }
-            let Some(target) = (if self.source.nodes.is_empty() {
-                // A model with no node table: one root for its mesh.
-                let node = Node {
-                    name: self.source.name.clone(),
-                    children: Vec::new(),
-                    mesh: None,
-                    matrix: None,
-                    rotation: None,
-                    scale: None,
-                    translation: None,
-                    extras: None,
-                    parent: None,
-                };
-                Some(self.push_node(node, None))
-            } else {
-                self.target_node(group.node, lod.level)
-            }) else {
-                continue;
-            };
+        for group in group_by_node(&lod.model) {
+            let node = self.tree.mesh_node(group.source_node, lod.level);
             let mesh = self.write_mesh(lod, &group);
-            if let Some(mesh) = mesh {
-                self.nodes[target as usize].mesh = Some(mesh);
-            }
+            self.mesh_on.insert(node, mesh);
         }
     }
 
-    /// The node's world transform, which its geometry is taken back out of.
-    fn world_of(&self, node: usize) -> Mat4 {
-        self.source
-            .nodes
-            .get(node)
-            .map_or(Mat4::IDENTITY, |node| node.transform)
-    }
-
-    fn write_mesh(&mut self, lod: &ProcessedLod, group: &NodeGroup) -> Option<u32> {
+    /// `group` as a mesh of one primitive per material.
+    fn write_mesh(&mut self, lod: &ProcessedLod, group: &NodeGroup) -> u32 {
+        let node = group
+            .source_node
+            .and_then(|index| self.source.nodes.get(index));
+        let gltf = group
+            .source_node
+            .and_then(|index| self.gltf?.nodes.get(index));
         let space = if self.rebuild() {
-            let world = self.world_of(group.node);
+            let world = node.map_or(Mat4::IDENTITY, |node| node.transform);
             let inverse = world.inverse();
             if inverse.is_finite() {
                 Space::Local {
@@ -686,40 +537,27 @@ impl<'a> Writer<'a> {
                 }
             } else {
                 self.notes.push(ExportNote::NonInvertibleTransform {
-                    node: self.source.nodes[group.node].name.clone(),
+                    node: node.map(|node| node.name.clone()).unwrap_or_default(),
                 });
                 Space::World(Quat::IDENTITY)
             }
         } else {
             Space::World(self.axis_fix.unwrap_or(Quat::IDENTITY))
         };
-        let mut primitives = Vec::with_capacity(group.materials.len());
-        for (material, triangles) in &group.materials {
-            if triangles.is_empty() {
-                continue;
-            }
-            self.triangles += triangles.len();
-            primitives.push(self.write_primitive(lod, *material, triangles, &space));
-        }
-        if primitives.is_empty() {
-            return None;
-        }
-        let gltf_node = self.gltf.and_then(|gltf| gltf.nodes.get(group.node));
-        let name = gltf_node
-            .and_then(|node| node.mesh_name.clone())
-            .or_else(|| {
-                self.source
-                    .nodes
-                    .get(group.node)
-                    .map(|node| node.name.clone())
-            })
-            .filter(|name| !name.is_empty());
+        self.triangles += group.triangles.len();
+        let primitives = by_material(&lod.model, &group.triangles)
+            .into_iter()
+            .map(|(material, triangles)| self.write_primitive(lod, material, &triangles, &space))
+            .collect();
         self.meshes.push(Mesh {
-            name,
+            name: gltf
+                .and_then(|gltf| gltf.mesh_name.clone())
+                .or_else(|| node.map(|node| node.name.clone()))
+                .filter(|name| !name.is_empty()),
             primitives,
-            extras: raw(gltf_node.and_then(|node| node.mesh_extras.as_deref())),
+            extras: raw(gltf.and_then(|gltf| gltf.mesh_extras.as_deref())),
         });
-        Some((self.meshes.len() - 1) as u32)
+        (self.meshes.len() - 1) as u32
     }
 
     fn write_primitive(
@@ -1115,13 +953,7 @@ impl<'a> Writer<'a> {
             })
             .unwrap_or_default();
 
-        let roots: Vec<u32> = self
-            .nodes
-            .iter()
-            .enumerate()
-            .filter(|(_, node)| node.parent.is_none())
-            .map(|(index, _)| index as u32)
-            .collect();
+        let (nodes, roots) = self.nodes();
         self.bin.align();
         let bin = std::mem::take(&mut self.bin);
         let document = Document {
@@ -1139,7 +971,7 @@ impl<'a> Writer<'a> {
                 nodes: roots,
                 extras: raw(gltf.and_then(|gltf| gltf.scene_extras.as_deref())),
             }],
-            nodes: std::mem::take(&mut self.nodes),
+            nodes,
             meshes: std::mem::take(&mut self.meshes),
             materials,
             textures,
@@ -1297,32 +1129,21 @@ fn flip_v(uv: Vec2) -> Vec2 {
     Vec2::new(uv.x, 1.0 - uv.y)
 }
 
-/// Every node's triangles in `level`, by material — see [`NodeGroup`].
-fn groups(level: &ModelData) -> Vec<NodeGroup> {
-    let triangle_count = level.indices.len() / 3;
-    let nodes = (level.triangles.node.len() == triangle_count).then_some(&level.triangles.node);
-    let materials =
-        (level.triangles.material.len() == triangle_count).then_some(&level.triangles.material);
-    let mut groups: Vec<NodeGroup> = Vec::new();
-    let mut group_of: HashMap<u32, usize> = HashMap::new();
-    for triangle in 0..triangle_count {
-        let node = nodes.map_or(0, |nodes| nodes[triangle]);
-        let material = materials.map_or(u32::MAX, |materials| materials[triangle]);
-        let at = *group_of.entry(node).or_insert_with(|| {
-            groups.push(NodeGroup {
-                node: node as usize,
-                materials: Vec::new(),
-            });
-            groups.len() - 1
-        });
-        let group = &mut groups[at];
-        match group
-            .materials
-            .iter_mut()
-            .find(|(known, _)| *known == material)
-        {
+/// `triangles` by the material each has in `level`, the materials in the order
+/// the triangles first name them and the triangles of each in their own.
+fn by_material(level: &ModelData, triangles: &[usize]) -> Vec<(u32, Vec<usize>)> {
+    let materials = &level.triangles.material;
+    let tagged = materials.len() == level.indices.len() / 3;
+    let mut groups: Vec<(u32, Vec<usize>)> = Vec::new();
+    for &triangle in triangles {
+        let material = if tagged {
+            materials[triangle]
+        } else {
+            u32::MAX
+        };
+        match groups.iter_mut().find(|(known, _)| *known == material) {
             Some((_, triangles)) => triangles.push(triangle),
-            None => group.materials.push((material, vec![triangle])),
+            None => groups.push((material, vec![triangle])),
         }
     }
     groups

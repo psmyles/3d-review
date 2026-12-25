@@ -942,9 +942,12 @@ material, each primitive's vertices compacted in first-use order, `COLOR_0` in
 the format `GltfSource` recorded (`f32` for a colour the stack made), the custom
 attributes in their own types unless `strip_custom_attributes`, and a glTF
 source's materials, textures, samplers and images verbatim (images in the
-binary chunk are re-homed in this file's). The LOD layout is the FBX one: level
-roots renamed `<name>_LOD<n>`, further levels on copies of the root-to-mesh path
-beside the root, the authored lower levels of a generated chain left out. A
+binary chunk are re-homed in this file's). `export/tree.rs` plans the nodes of
+both kinds of file: which of the source's are written, under which parent and by
+what name, and where each level goes - level roots renamed `<name>_LOD<n>`,
+further levels on copies of the root-to-mesh path beside the root, the authored
+lower levels of a generated chain left out. The nodes ufbx adds stay in a glb,
+whose transforms are relative to them and whose format has no inherit type. A
 vertex still bit-identical to its source corner (`LevelCarry::source_corner`) is
 written with the values the file stored (`GltfVertices`); only one an operation
 changed is taken back out of world space and turned V-down. A primitive gets a UV

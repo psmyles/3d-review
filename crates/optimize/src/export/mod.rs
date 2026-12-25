@@ -1,4 +1,5 @@
-//! Writing a processed LOD chain out as FBX, through the vendored ufbx_write.
+//! Writing a processed LOD chain out: as FBX, through the vendored ufbx_write,
+//! or as glb ([`glb`]).
 //!
 //! ## Shape of the work
 //!

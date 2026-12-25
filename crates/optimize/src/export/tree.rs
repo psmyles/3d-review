@@ -4,7 +4,7 @@
 //! the nodes with no mesh of their own (groups, sockets, bones, lights, cameras)
 //! stay where they were; under [`HierarchyMode::FlatBaked`] it is one root per
 //! mesh. What a node carries besides its place is the writer's:
-//! [`super::nodes`] for FBX.
+//! [`super::nodes`] for FBX, [`super::glb`] for glb.
 //!
 //! ## A chain of levels
 //!
