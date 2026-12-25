@@ -16,10 +16,10 @@ use std::sync::{Arc, Weak};
 use crate::config::MaterialMode;
 use crate::rhi::{Bindings, GpuResult, Sampler, Texture};
 use crate::shaders::generated;
-use crate::texture::{DecodedImage, TEXTURE_SLOT_COUNT, TextureSlot, Upload};
+use crate::texture::{ChannelSelect, DecodedImage, TEXTURE_SLOT_COUNT, TextureSlot, Upload};
 
 use super::mode::unmaterialed_material;
-use super::state::{MaterialState, MaterialUniform, TextureBinding};
+use super::state::{AlphaMode, MaterialState, MaterialUniform, TextureBinding};
 
 /// How many uploads the cache keeps beyond what the *current* material table
 /// references — the same LRU bound `TexGpu` puts on the Tex viewport's cache, for
@@ -104,6 +104,55 @@ fn same_decode(held: &Weak<DecodedImage>, image: &Arc<DecodedImage>) -> bool {
     std::ptr::eq(held.as_ptr(), Arc::as_ptr(image))
 }
 
+/// What the alpha cutout takes away of one material's surface: everything
+/// `material_alpha` in `review.glsl` reads of the material.
+struct Cutout {
+    /// The entry it is the cutout of.
+    material: usize,
+    cutoff: f32,
+    /// The opacity map and which of its channels is the coverage. Held as
+    /// [`CachedTexture`] holds its image, and for the same reason.
+    opacity: Option<(ChannelSelect, Weak<DecodedImage>)>,
+}
+
+impl Cutout {
+    /// `None` for a material that is not clipped, whose whole surface is there.
+    fn of(material: usize, state: &MaterialState) -> Option<Self> {
+        // By name and in full, so that a new property is not left out unnoticed.
+        let MaterialState {
+            base_color: _,
+            metallic: _,
+            roughness: _,
+            emissive: _,
+            textures,
+            alpha_mode,
+            alpha_cutoff,
+            workflow: _,
+        } = state;
+        (*alpha_mode == AlphaMode::Clip).then(|| Self {
+            material,
+            cutoff: *alpha_cutoff,
+            opacity: textures[TextureSlot::Opacity.index()]
+                .as_ref()
+                .map(|binding| (binding.channel, Arc::downgrade(&binding.image))),
+        })
+    }
+}
+
+impl PartialEq for Cutout {
+    fn eq(&self, other: &Self) -> bool {
+        self.material == other.material
+            && self.cutoff == other.cutoff
+            && match (&self.opacity, &other.opacity) {
+                (Some((channel, image)), Some((other_channel, other_image))) => {
+                    channel == other_channel && image.ptr_eq(other_image)
+                }
+                (None, None) => true,
+                _ => false,
+            }
+    }
+}
+
 /// The editable material table. Synced from the effective material list when the
 /// material revision or [`MaterialMode`] changes; read per draw range.
 pub(crate) struct MaterialTable {
@@ -130,6 +179,9 @@ pub(crate) struct MaterialTable {
     unmaterialed_entry: MaterialEntry,
     /// What the entries were last synced to (`None` forces the first sync).
     synced: Option<MaterialKey>,
+    /// The cutouts of the clipped entries.
+    cutouts: Vec<Cutout>,
+    cutout_revision: u64,
     /// Textures the device refused, not yet handed over by [`Self::take_refused`].
     refused: Vec<PathBuf>,
 }
@@ -184,6 +236,8 @@ impl MaterialTable {
             fallback_entry,
             unmaterialed_entry,
             synced: None,
+            cutouts: Vec::new(),
+            cutout_revision: 0,
             refused: Vec::new(),
         })
     }
@@ -249,6 +303,23 @@ impl MaterialTable {
         };
         self.synced = Some(key);
         self.evict_stale(tick);
+
+        let cutouts: Vec<Cutout> = materials
+            .iter()
+            .enumerate()
+            .filter_map(|(index, material)| Cutout::of(index, material))
+            .collect();
+        if cutouts != self.cutouts {
+            self.cutouts = cutouts;
+            self.cutout_revision += 1;
+        }
+    }
+
+    /// Moves with whatever changes the surface the materials leave, and with none of
+    /// what only shades it. The ambient occlusion is worked out from the one and not
+    /// the other, and starts its average over when this moves.
+    pub(crate) fn cutout_revision(&self) -> u64 {
+        self.cutout_revision
     }
 
     /// The textures the device has refused since this was last asked, each named

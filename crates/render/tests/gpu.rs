@@ -17,9 +17,9 @@ use review_model::{
     TriangleData, Vertex,
 };
 use review_render::{
-    CameraProjection, ChannelSelect, DecodedImage, EguiRenderer, FramingArea, Gpu, GpuResult,
-    MaterialChange, MaterialEdit, MsaaSamples, OrbitCamera, Renderer, RendererConfig, SceneFrame,
-    SceneLook, ShadingMode, TextureSlot,
+    AlphaMode, CameraProjection, ChannelSelect, DecodedImage, EguiRenderer, FramingArea, Gpu,
+    GpuResult, MaterialChange, MaterialEdit, MsaaSamples, OrbitCamera, Renderer, RendererConfig,
+    SceneFrame, SceneLook, ShadingMode, TextureSlot,
 };
 use sokol::gfx as sg;
 
@@ -120,6 +120,17 @@ impl Stage {
             let _ = frame.finish(false);
         }
         self.gpu.read_back().map(Picture)
+    }
+
+    /// Draw `model` until its ambient occlusion has nothing left to average.
+    fn draw_until_settled(&mut self, model: &ModelData) {
+        for _ in 0..100 {
+            self.draw_flat(model);
+            if !self.renderer.is_ao_converging() {
+                return;
+            }
+        }
+        panic!("the ambient occlusion never settles");
     }
 
     /// Draw an interface over an empty frame, one pixel to the point, and return what
@@ -410,6 +421,61 @@ fn refused_render_targets_fail_the_frame_and_are_asked_for_again() {
     taken.into_iter().for_each(sg::dealloc_image);
     let picture = stage.draw_flat(&wall);
     assert_eq!(untextured_tiles(&picture, &wall), Vec::<usize>::new());
+}
+
+/// Ambient occlusion is averaged over a still picture and then left alone, so a
+/// material that begins to cut its surface away, or cuts it elsewhere, has to start
+/// the average over: a leaf card whose opacity map arrives late would keep the shadow
+/// of the whole card. One that is only shaded differently does not.
+#[test]
+fn the_occlusion_follows_what_a_material_cuts_away() {
+    let Some(mut stage) = Stage::new(64, 64) else {
+        return;
+    };
+    let wall = tiled_wall(2);
+    stage.look.gtao.enabled = true;
+    stage.renderer.set_model_materials(&wall.materials);
+    stage.draw_until_settled(&wall);
+
+    let param = |change| {
+        move |renderer: &mut Renderer| {
+            renderer.set_material_param(MaterialEdit { index: 1, change });
+        }
+    };
+    let map = |slot| {
+        move |renderer: &mut Renderer| {
+            renderer.set_texture_slot(1, slot, tile_path(1), flat_image([90; 3]), ChannelSelect::R);
+        }
+    };
+    let opacity = TextureSlot::Opacity.index();
+    type Edit<'a> = &'a dyn Fn(&mut Renderer);
+    let edits: [(&str, bool, Edit<'_>); 7] = [
+        ("roughness", false, &param(MaterialChange::Roughness(0.1))),
+        ("base color map", false, &map(TextureSlot::BaseColor)),
+        (
+            "alpha clip",
+            true,
+            &param(MaterialChange::AlphaMode(AlphaMode::Clip)),
+        ),
+        ("opacity map", true, &map(TextureSlot::Opacity)),
+        (
+            "opacity channel",
+            true,
+            &param(MaterialChange::Channel(opacity, ChannelSelect::G)),
+        ),
+        ("cutoff", true, &param(MaterialChange::AlphaCutoff(0.2))),
+        (
+            "metallic of a clipped one",
+            false,
+            &param(MaterialChange::Metallic(1.0)),
+        ),
+    ];
+    for (name, starts_over, edit) in edits {
+        edit(&mut stage.renderer);
+        stage.draw_flat(&wall);
+        assert_eq!(stage.renderer.is_ao_converging(), starts_over, "{name}");
+        stage.draw_until_settled(&wall);
+    }
 }
 
 /// An interface image the device refuses is left out of the picture and the rest of

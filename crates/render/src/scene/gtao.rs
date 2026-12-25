@@ -28,7 +28,7 @@ use crate::{GtaoSettings, OrbitCamera, SceneFrame};
 
 use super::gpu_types::SceneUniforms;
 
-use super::ao_accum::{AoKey, AoPlan};
+use super::ao_accum::{AoDrawn, AoKey, AoPlan};
 use super::gpu::FULLSCREEN_VERTICES;
 use super::gpu::SceneGpu;
 use super::targets::{DEPTH_MIP_LEVELS, TargetSet, TargetSetId};
@@ -68,21 +68,21 @@ impl SceneGpu {
         scene: &SceneFrame<'_>,
     ) {
         let active = self.gtao_active(scene);
-        let visibility_generation = self.active.visibility_generation;
         let slot = self.active_slot;
+        let visibility_generation = self.active.visibility_generation;
+        let cutout_revision = self.materials.cutout_revision();
         let Some(targets) = self.target_set_mut(set) else {
             return;
         };
-        let key = active.then(|| {
-            AoKey::new(
-                camera,
-                scene,
-                visibility_generation,
-                slot,
-                targets.gtao_gbuffer.size(),
-            )
-        });
-        targets.ao_plan = targets.ao.advance(key);
+        let drawn = AoDrawn {
+            slot,
+            visibility_generation,
+            cutout_revision,
+            size: targets.gtao_gbuffer.size(),
+        };
+        targets.ao_plan = targets
+            .ao
+            .advance(active.then(|| AoKey::new(camera, scene, drawn)));
     }
 
     /// The GTAO passes, in the order described at the top of this module. Hands back
