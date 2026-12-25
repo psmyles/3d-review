@@ -820,7 +820,7 @@ mod tests {
             about: _,
             log: _,
             // The Opt stack and the audit profile are saved to files by the user,
-            // and `app` keeps the last used profile itself.
+            // and `app` keeps the last used ones itself.
             opt: _,
             aud: _,
             // The model on screen, and what has been done to it.
