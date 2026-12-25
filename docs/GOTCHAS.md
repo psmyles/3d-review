@@ -246,13 +246,15 @@ rig is saved at 24 fps and its animations at 30 — so a caller-supplied rate wa
 standing invitation to number one file's clip by the other's. `ModelData::
 frame_rate` is still there, but only as the scene setting a re-export declares.
 
-### A drop of several files is several events
+### Several files opened at once are several events
 
 winit delivers a multi-file drop as one `DroppedFile` per file, back to back.
 Opening each as it arrived made every file supersede the one before it, so a
 rig and its animations dropped together loaded only the last of them. The paths
-are gathered in `LoadQueue::dropped` and opened as one request from
-`about_to_wait`, by which point the whole drop has been delivered.
+are gathered by `LoadQueue::gather` and opened as one request from
+`about_to_wait`, by which point the whole drop has been delivered. Files opened
+together from Finder (`UserEvent::OpenPath`, D14) arrive the same way and are
+gathered the same way.
 
 ### Name matching takes exact names first, across the whole file
 

@@ -950,7 +950,9 @@ impl ApplicationHandler<UserEvent> for App {
                 self.handle_imported_textures_loaded(*message);
             }
             UserEvent::DialogDone(answer) => self.handle_dialog_done(answer),
-            UserEvent::OpenPath(path) => self.open_model_from_path(&path),
+            UserEvent::OpenPath(path) => {
+                self.loads.gather(path, loading::OpenIntent::NewSession);
+            }
             UserEvent::MenuCommand(command) => self.handle_menu_command(command),
             UserEvent::UpdateChecked(result) => self.handle_update_checked(result),
             UserEvent::CliInstalled(result) => self.handle_cli_installed(result),
@@ -1080,8 +1082,9 @@ impl ApplicationHandler<UserEvent> for App {
             event_loop.exit();
             return;
         }
-        // Every file of a drop has been delivered by now, one event each.
-        self.flush_dropped_files();
+        // Every file of a drop, or of an open from Finder, has been delivered by now,
+        // one event each.
+        self.open_gathered_files();
         self.sync_menu_bar();
         self.pace_next_frame(event_loop);
     }
