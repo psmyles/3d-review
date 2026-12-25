@@ -10,12 +10,13 @@
 //! lists it, the Tex viewport shows it, and a file on disk reloads when it is
 //! saved — and is bound to every slot the materials use it for.
 //!
-//! They are part of the file rather than an edit, so binding them resets the
-//! undo history to a baseline that has them: an undo entry from the moment
-//! before they landed would otherwise hold a material table without them, and
-//! undoing a color nudged in that second would strip every texture off the
-//! model. What resets is at most a second of history, from a model the user
-//! has only just opened.
+//! They are part of the file rather than an edit, so they are written into every
+//! step of the undo history ([`App::set_file_textures`]): undoing a color nudged
+//! in the second before they landed leaves them on, and a slot the user filled or
+//! cleared in that second keeps what they chose.
+//!
+//! A model opened again after its file changed goes through here too. Until its
+//! textures land, its materials wear the previous version's.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -32,12 +33,11 @@ use crate::{App, keys, prof};
 /// The model's textures, found and decoded on a worker.
 #[derive(Debug)]
 pub(crate) struct ImportedTexturesLoaded {
-    /// The texture generation (`TextureSubsystem::generation`) the load started
-    /// under: a result for a scene since replaced is dropped.
-    generation: u64,
     textures: Vec<(ImportedTexture, Result<Arc<DecodedImage>, String>)>,
     /// The authored names of textures that were named but not found.
     missing: Vec<String>,
+    /// The card of the load, which also says which model it was for: a new one
+    /// takes the job (`TextureSubsystem::imported_job`) with it.
     activity: ActivityId,
 }
 
@@ -60,22 +60,23 @@ impl App {
         };
         let model = Arc::clone(&self.scene_model);
         if !names_textures(&model) {
+            // Which, for a model opened again, may be news.
+            self.set_file_textures(&[]);
             return;
         }
         let model_path = self.scene_files.first().cloned();
-        let generation = self.textures.generation;
         let activity = self.notifications.begin_activity(review_localization::tr(
             keys::app_notifications::LOADING_TEXTURES,
         ));
         self.gate_textures_loading();
         // A counter of this load's own, which its card's Cancel and a new model
-        // move (`cancel_imported_textures`, `reset_texture_state`).
+        // move (`cancel_imported_textures`, `supersede_imported_textures`).
         let stop = Arc::new(AtomicU64::new(0));
         let cancel = CancelToken::new(Arc::clone(&stop), 0);
         self.textures.imported_job = Some((activity, stop));
         let Some(proxy) = self.textures.proxy.clone() else {
             // No event loop to post back through (a headless run): load in place.
-            let loaded = load(&model, &extras, model_path, generation, activity, &cancel);
+            let loaded = load(&model, &extras, model_path, activity, &cancel);
             self.handle_imported_textures_loaded(loaded);
             return;
         };
@@ -83,7 +84,7 @@ impl App {
             .name("model-textures".into())
             .spawn(move || {
                 prof::thread_name("model-textures");
-                let loaded = load(&model, &extras, model_path, generation, activity, &cancel);
+                let loaded = load(&model, &extras, model_path, activity, &cancel);
                 // A send failure only means the event loop has exited.
                 let _ = proxy.send_event(UserEvent::ImportedTexturesLoaded(Box::new(loaded)));
             });
@@ -99,8 +100,9 @@ impl App {
     /// was that card.
     ///
     /// No further image starts; those already decoding finish, and the whole
-    /// result is dropped when it lands. The model keeps the materials it
-    /// arrived with, untextured, as if its textures had not been found.
+    /// result is dropped when it lands. The model keeps the materials it has:
+    /// untextured, or in the previous version's textures when it was opened
+    /// again after a change.
     pub(crate) fn cancel_imported_textures(&mut self, activity: ActivityId) -> bool {
         match &self.textures.imported_job {
             Some((card, stop)) if *card == activity => {
@@ -112,37 +114,40 @@ impl App {
         }
     }
 
+    /// The model on screen is being replaced: stop finding and decoding its
+    /// textures, and drop what lands of them.
+    pub(crate) fn supersede_imported_textures(&mut self) {
+        if let Some((_, stop)) = self.textures.imported_job.take() {
+            stop.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
     /// Pool and bind the model's textures, and say which could not be loaded.
     pub(crate) fn handle_imported_textures_loaded(&mut self, message: ImportedTexturesLoaded) {
         let ImportedTexturesLoaded {
-            generation,
             textures,
             missing,
             activity,
         } = message;
         self.notifications.end_activity(activity);
-        // Read here rather than on the worker: a Cancel clicked after the last
-        // image decoded but before this landed still means "don't".
-        let cancelled = match self
+        let Some((_, stop)) = self
             .textures
             .imported_job
             .take_if(|(card, _)| *card == activity)
-        {
-            Some((_, stop)) => stop.load(Ordering::Relaxed) != 0,
-            None => false,
+        else {
+            log::debug!("model textures superseded, dropped");
+            return;
         };
-        if cancelled {
+        // Read here rather than on the worker: a Cancel clicked after the last
+        // image decoded but before this landed still means "don't".
+        if stop.load(Ordering::Relaxed) != 0 {
             log::debug!("model textures cancelled, dropped");
             self.gate_textures_abandoned();
             return;
         }
-        if generation != self.textures.generation {
-            log::debug!("model textures superseded, dropped");
-            return;
-        }
 
         let mut unreadable = Vec::new();
-        let mut bound = 0usize;
+        let mut loaded = Vec::new();
         for (texture, image) in textures {
             let image = match image {
                 Ok(image) => image,
@@ -155,38 +160,19 @@ impl App {
                     continue;
                 }
             };
-            let key = texture.key.clone();
-            self.textures.cache.insert(key.clone(), Arc::clone(&image));
-            if !self.textures.pool.contains(&key) {
-                self.textures.pool.push(key.clone());
-            }
             if texture.source.is_embedded() {
                 // Its key names no file, so there is nothing to watch.
-                self.textures.embedded.insert(key.clone());
-            } else {
-                self.watch_texture(&key);
+                self.textures.embedded.insert(texture.key.clone());
             }
-            if let Some(renderer) = self.renderer.as_mut() {
-                for texture_use in &texture.uses {
-                    if let Some(binding) = texture_use.binding(&key, &image) {
-                        renderer.bind_imported_texture(&binding, key.clone(), Arc::clone(&image));
-                        bound += 1;
-                    }
-                }
-            }
+            loaded.push((texture, image));
         }
+        let bound = self.set_file_textures(&loaded);
         log::info!(
             "model textures: {bound} binding(s), {} not found, {} unreadable",
             missing.len(),
             unreadable.len()
         );
         self.gate_textures_bound(bound);
-        self.textures.revision = self.textures.revision.wrapping_add(1);
-        self.refresh_texture_pool();
-        self.refresh_materials();
-        // Part of the file, not an edit: the history starts again with them in
-        // it (see the module docs).
-        self.reset_undo_history();
         self.request_redraw();
         self.report_textures_not_loaded(&missing, unreadable);
     }
@@ -230,7 +216,6 @@ fn load(
     model: &ModelData,
     extras: &SourceExtras,
     model_path: Option<PathBuf>,
-    generation: u64,
     activity: ActivityId,
     cancel: &CancelToken,
 ) -> ImportedTexturesLoaded {
@@ -246,7 +231,6 @@ fn load(
         log::warn!("model texture not found: {name}");
     }
     ImportedTexturesLoaded {
-        generation,
         textures: loaded
             .planned
             .textures

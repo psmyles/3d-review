@@ -71,8 +71,11 @@ Undo covers the things you *edit*: what is selected - in the Outliner or by
 clicking in the viewport, including selections of several parts at once - which
 parts are hidden, material settings, which texture is in which slot, the texture
 pool, the list of operations in Opt, and the audit profile in Aud. Dragging a
-slider or a color picker
-counts as one step, however long you drag.
+slider or a color picker counts as one step, however long you drag.
+
+It goes back up to 128 steps. Textures you have taken out of the scene stay in
+memory so they can come back, and when that adds up to a lot the oldest steps are
+let go sooner.
 
 Undo does not touch how you are *looking* at the model: the camera, the grid,
 the shading mode, anti-aliasing, ambient occlusion, tone mapping, the

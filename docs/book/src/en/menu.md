@@ -31,13 +31,10 @@ workspace, and has four parts.
   [below](#remember-settings) for what it keeps.
 - **Reload Changed Files** is a switch, on to start with. While it is on, the
   model is opened again when its file changes on disk, so a new export from
-  your modelling program shows at once, without opening it by hand. The view
-  stays where it was, and so do the workspace and its settings: an Opt stack
-  runs again on the new model, and the audit checks it again. Animation files
-  attached to the model are attached again. The viewer waits until the file
-  has stopped changing for a moment, so an export written in several goes is
-  read once, whole. Textures reload on their own whatever this says. The
-  switch is kept between sessions, whether or not Remember Settings is on.
+  your modelling program shows at once, with everything you did to it here. See
+  [below](#reload-changed-files). Textures reload on their own whatever this
+  says. The switch is kept between sessions, whether or not Remember Settings
+  is on.
 - **Colliders...** opens the [Colliders](panels/colliders.md) options: how
   collision meshes are drawn, and the names that mark one. It is here as well
   as on the toolbar because the toolbar's button only appears once a part's
@@ -132,3 +129,32 @@ next to the file that remembers where the window was:
 
 - Windows: `%APPDATA%\3D Review\settings.cfg`
 - macOS: `~/Library/Application Support/3D Review/settings.cfg`
+
+## Reload changed files
+
+While **Reload Changed Files** is on, you can keep working on the model in your
+modelling program and export it over the same file as often as you like: the
+viewer sees the file change and opens it again. It waits until the file has
+stopped changing for a moment, so an export written in several goes is read
+once, whole. The viewer's own exports over that file are not opened again
+(see [Exporting](opt/export.md)).
+
+The view stays where it was, and so do the workspace and its settings: an Opt
+stack runs again on the new model, and the audit checks it again. Animation
+files attached to the model are attached again.
+
+What you did to the model stays as well:
+
+- material settings, and textures you picked by hand;
+- hidden parts, and what is selected;
+- each object's own settings in Opt;
+- undo, for all of these.
+
+Materials are found again by their name, and parts by their name and what they
+sit under. Anything you had not changed shows what the new file says. If
+something you changed is no longer in the file, or has a new name there, a card
+lists it.
+
+If the new file cannot be read, because an export stopped half way for example,
+the model on screen stays as it was and a card says why. The viewer keeps
+watching the file, so the next good export shows.

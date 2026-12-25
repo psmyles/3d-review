@@ -26,8 +26,11 @@ mod pick;
 mod prof;
 mod recent;
 mod redraw;
+mod rematch;
 mod settings;
 mod shortcuts;
+#[cfg(test)]
+mod test_scene;
 mod texture_manager;
 mod ui_intents;
 mod undo;
@@ -73,7 +76,7 @@ use gate::Gate;
 use input::{DragMode, startup_framing_area};
 use redraw::RedrawScheduler;
 use texture_manager::TextureSubsystem;
-use undo::UndoStack;
+use undo::{FileMaterials, UndoStack};
 use window_state::PlacementTracker;
 use window_state::{
     FirstShow, WindowBounds, default_windowed_placement, monitor_refresh_interval,
@@ -281,6 +284,9 @@ struct App {
     /// when the next frame draws.
     redraw: RedrawScheduler,
     scene_model: Arc<ModelData>,
+    /// The materials the file of [`Self::scene_model`] gives, which is how an
+    /// edit to one is told from what the file says (`undo/carry.rs`).
+    file_materials: FileMaterials,
     /// The source-property capture that accompanies [`Self::scene_model`]
     /// (`review_model::SourceExtras`): everything the file authored that the
     /// viewer does not draw with, carried so an export can write it back. `None`
@@ -299,6 +305,9 @@ struct App {
     /// after its last change event, so a save written in several goes is read
     /// once, whole (`loading::reload`).
     reload_due: Option<std::time::Instant>,
+    /// The model's file as the viewer left it, once an export has replaced it:
+    /// the change that raises is the viewer's own, and is not opened.
+    model_written: Option<paths::FileStamp>,
     /// Which nodes are collision meshes, worked out once per model and list of
     /// names (`colliders.rs`).
     colliders: colliders::ColliderCache,
@@ -522,10 +531,12 @@ impl Default for App {
             modifiers: ModifiersState::empty(),
             redraw: RedrawScheduler::default(),
             scene_model,
+            file_materials: FileMaterials::default(),
             scene_extras: None,
             scene_files: Vec::new(),
             loads: loading::LoadQueue::default(),
             reload_due: None,
+            model_written: None,
             colliders: colliders::ColliderCache::default(),
             scene_revision: 0,
             model_revision_counter: 0,

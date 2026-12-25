@@ -79,9 +79,9 @@ One `impl App` block per concern, one file each:
 | `ui_intents.rs` | Applying `UiOutput` intents to the renderer (invariant 2, made concrete) |
 | `pick.rs` | The viewport pick: the ray, the per-view geometry, the posed-pick cache |
 | `gate.rs` | The performance gate stamp (`--gate-out <file>`) |
-| `dialog.rs` | Every native file dialog |
+| `dialog.rs` | Every native file dialog, and the question asked before an export replaces a file that is open |
 | `texture_manager.rs` | Scene texture pool, off-thread decode, disk auto-reload |
-| `imported_textures.rs` | The model's own textures, once its source capture lands: planned and decoded on a worker (`render`'s `imported_textures`), pooled and bound in one message, one card listing the ones not found. Binding resets the undo history, since they are the file's, not an edit — an entry from the second before would otherwise undo the textures away |
+| `imported_textures.rs` | The model's own textures, once its source capture lands: planned and decoded on a worker (`render`'s `imported_textures`), pooled and bound in one message, one card listing the ones not found. They are the file's, not an edit, so they are written into every undo step (`undo/carry.rs`) rather than recorded as one |
 | `animation.rs` | The animation clock and pose evaluation, and the selected clip's motion paths while the transport's animation-curve toggle is on (sampled after the egui pass, so a click draws in its own frame; freed when the toggle goes off) |
 | `window_state.rs` | Window position/size restore (saved on exit, never in a gate run), the startup window's first show, monitor validation, refresh-rate query |
 | `settings.rs` | The per-user `settings.cfg`: the locale, **Remember settings** and the option values it keeps, the recent-files list. A read error other than "not found" skips the next save rather than overwriting lines the viewer does not own |
@@ -89,7 +89,9 @@ One `impl App` block per concern, one file each:
 | `update.rs` | Help > Check for Updates, over the OS `curl` on a worker (not on Windows, which updates itself: `review-update`) |
 | `logging.rs` | The log from `app`'s side: where the day's file lives, the session header, the handover into the Log window |
 | `docs_dir.rs` | Where the manual's images live on this install |
-| `undo.rs` | The unified undo/redo snapshot stack |
+| `paths.rs` | Whether two paths name one file, and whether anybody has written one since (`FileStamp`). Where the viewer's own files live (settings, window placement, the remembered audit profile), and writing one whole; a test gets no folder, so none reaches the user's |
+| `undo.rs` | The unified undo/redo snapshot stack, bounded in steps and in the memory they keep beside the state on screen. `undo/carry.rs`: what the user did, carried over to the next version of the file — a changed model, its textures landing, or a texture saved again — in every step of the history, and the card naming what had nowhere to go |
+| `rematch.rs` | Which part and which material of a model opened again is which, by path in the hierarchy and by name |
 | `opt/` | The Opt workspace: `mod.rs` (`OptSubsystem`, its state and the latest-request-wins rules), `process.rs` (scheduling runs, the worker, folding progress / previews / results back), `export.rs`, `preset.rs` |
 | `audit/` | The Aud workspace: `mod.rs` (`AuditSubsystem` — when a run starts, coalescing, the `model-audit` worker, folding the report back), `highlight.rs` (the focused finding resolved into the triangle / edge / dot lists the renderer draws, framing-if-off-screen, offender picking, the density and overdraw views' parameters), `profile.rs` (the last-used profile in the config dir, Save / Load profile), `report.rs` (Save report) |
 
@@ -111,8 +113,10 @@ the serialized preset), so the answer acts on what the user was looking at when
 they asked rather than on whatever the state has since become. On Windows the
 picker is owned by the main window (`set_parent` reads the handle on the main
 thread; the dialog still opens on the worker), so it cannot fall behind it — the
-window takes no input while it is up. A request made while a dialog is already
-open is dropped with a notice rather than silently.
+window takes no input while it is up. A message box is owned by it on every OS:
+on macOS that makes it a sheet, where rfd's unowned alert holds the main thread
+until it is answered. A request made while a dialog is already open is dropped
+with a notice rather than silently.
 
 **Model loading is staged.** The worker publishes the model as soon as it is
 *drawable* and keeps measuring against the `Arc` it just sent, posting each result
@@ -160,7 +164,7 @@ the card down whoever claims it. What stopping means is each owner's call:
 | Opt run | bumping the generation, as an edit does, but owing no rerun | the last finished result; nothing reruns until the stack changes |
 | Opt export | `export_cancellable`, checked before each file and before the first replace | no file replaced (staging files drop); a run that had already replaced everything lands as a success |
 | Audit | bumping the generation, owing no rerun | no new report until the model or profile changes |
-| The model's textures | `imported_textures::load_cancellable` starts no further decode | the materials untextured, as if not found |
+| The model's textures | `imported_textures::load_cancellable` starts no further decode | the materials untextured, as if not found; after a reload, still in the previous version's |
 | A texture decode or reload | marking it; a decode is one call, so its result is dropped on landing | the pool as it was |
 
 A job that was cancelled must not raise its card again: the Opt run and the audit

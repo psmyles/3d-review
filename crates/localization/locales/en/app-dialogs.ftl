@@ -35,5 +35,20 @@ app-dialogs-preset-file-name = optimization-preset.json
 app-dialogs-audit-profile-file-name = audit-profile.json
 # The suffix after the model's name in the audit report's default file name.
 app-dialogs-audit-report-file-name = { $model }-audit.json
-# The export dialog's default file name when the model has no name of its own.
+# The export dialog's default file name, without its extension: after the model's
+# name, so the export does not take the model's own place.
+app-dialogs-export-file-name-for = { $model }_opt
+# The same when the model has no name of its own.
 app-dialogs-export-file-name = optimized
+
+# Asked before an export replaces a file that is open in the viewer. Windows' own
+# message box labels its buttons OK and Cancel, so the text names Cancel only.
+app-dialogs-replace-open-file = Replace the file you have open?
+app-dialogs-replace-open-file-detail =
+    { $file } is open in the viewer. Exporting here replaces it with the optimized
+    model, and the original file is gone.
+app-dialogs-replace-open-file-advice =
+    The viewer goes on showing the original until you open the file again. To keep
+    both, choose Cancel and export under another name.
+app-dialogs-replace-open-file-go = Replace
+app-dialogs-replace-open-file-cancel = Cancel

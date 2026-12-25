@@ -12,6 +12,11 @@ app-notifications-loading-files = Loading { $count } files...
 app-notifications-loaded = Loaded { $file } in { $seconds }s
 app-notifications-reloaded = Reloaded { $file } in { $seconds }s, as it changed on disk
 app-notifications-couldnt-load = Couldn't load { $file }: { $detail }
+# The model's file changed on disk (Reload Changed Files), and what is in it now is
+# not a model.
+app-notifications-couldnt-reload =
+    { $file } changed, but the new version could not be read. The model on screen is
+    still the one from before. { $detail }
 
 # Animation files attached to the model on screen, so their clips play on it.
 app-notifications-attached = { $clips ->
@@ -32,6 +37,17 @@ app-notifications-not-loaded-second-model =
     { $file } is a second model. Only one model is shown at a time, so open it on its own
     to look at it.
 app-notifications-not-loaded-no-match = Nothing in { $file } matches { $model }.
+# A model exported again while it is open keeps what the user did to it here. The
+# title of a card listing what could not be kept, one line per part or material.
+app-notifications-changes-dropped =
+    Some of your changes could not be kept. { $file } no longer has these, or has them
+    under another name:
+app-notifications-changes-dropped-material = Material { $name }: your edits and textures
+app-notifications-changes-dropped-opt = { $name }: its optimize settings
+app-notifications-changes-dropped-hidden = { $name }: was hidden
+app-notifications-changes-dropped-selected = { $name }: was selected
+# A part the file gives no name, as the Outliner calls it.
+app-notifications-unnamed-node = Node { $index }
 # The model itself is fine and already on screen; what failed is the capture the
 # exporter writes back, so the notice has to say that rather than read as a load
 # failure.

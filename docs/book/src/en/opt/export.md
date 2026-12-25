@@ -1,7 +1,13 @@
 # Exporting
 
 Nothing is saved until you ask. Exporting writes the processed model, and its
-chain of levels if there is one, to a new FBX or glb file.
+chain of levels if there is one, to a new FBX or glb file. The name it suggests
+is the model's own with `_opt` added, so the original stays as it is.
+
+You can also export over the file you have open. The viewer asks first, because
+the original is then gone from the disk. It goes on showing the original, so you
+can carry on from it and export again. It shows the new file once you open it,
+or once your modelling program writes that file again.
 
 ## Settings
 

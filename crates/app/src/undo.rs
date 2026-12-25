@@ -36,14 +36,24 @@ use review_render::{DecodedImage, MaterialState, Selection};
 
 use crate::App;
 
+mod carry;
+
+pub(crate) use carry::FileMaterials;
+
 /// Cap on each of the undo / redo stacks, so a long editing session can't grow
 /// them unbounded. Older entries fall off the bottom once the cap is reached.
 const UNDO_LIMIT: usize = 128;
 
+/// The memory the undo steps may keep beside the state on screen: about six 4K
+/// textures with their mips. A texture taken out of the pool stays in every step
+/// from before, or Undo could not bring it back, so a count of steps bounds
+/// nothing.
+const UNDO_BYTES: usize = 512 << 20;
+
 /// The app-side texture pool captured in a snapshot: the ordered pool membership
 /// plus the decoded-image cache. Images are shared by `Arc`, so cloning this for a
 /// snapshot bumps refcounts rather than copying pixels.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct TexturePool {
     pub pool: Vec<PathBuf>,
     pub cache: HashMap<PathBuf, Arc<DecodedImage>>,
@@ -137,6 +147,8 @@ pub(crate) struct UndoStack {
     /// The pre-drag baseline while a continuous drag is in progress: captured once
     /// at drag start, committed as a single entry when the drag ends.
     drag_open: Option<EditSnapshot>,
+    /// How much memory the undo steps may keep ([`UNDO_BYTES`]).
+    budget: usize,
 }
 
 impl UndoStack {
@@ -146,10 +158,11 @@ impl UndoStack {
             redo: Vec::new(),
             baseline: EditSnapshot::empty(),
             drag_open: None,
+            budget: UNDO_BYTES,
         }
     }
 
-    /// Drop all history and adopt a fresh baseline (a new model loaded / reset):
+    /// Drop all history and adopt a fresh baseline (another model opened, or none):
     /// the stored snapshots reference the previous model's indices / materials.
     fn reset(&mut self, baseline: EditSnapshot) {
         self.undo.clear();
@@ -181,23 +194,60 @@ impl UndoStack {
             self.baseline = live;
             return;
         }
-        if let Some(pre) = self.drag_open.take() {
-            // The drag just ended: commit it as a single step if it changed
-            // anything net.
-            if pre.differs(&live) {
-                self.push_undo_entry(pre);
-                self.redo.clear();
-            }
-            self.baseline = live;
-            return;
-        }
-        // A discrete edit: record the prior state and clear the redo branch.
-        if self.baseline.differs(&live) {
-            let pre = self.baseline.clone();
-            self.push_undo_entry(pre);
+        // A drag that just ended is a single step, from the state before it, if it
+        // changed anything net; any other edit is one from the last state. Either
+        // way the redo branch is gone.
+        let before_drag = self.drag_open.take();
+        if before_drag
+            .as_ref()
+            .unwrap_or(&self.baseline)
+            .differs(&live)
+        {
+            let before = before_drag.unwrap_or_else(|| self.baseline.clone());
+            self.push_undo_entry(before);
             self.redo.clear();
             self.baseline = live;
+            self.trim();
+        } else {
+            self.baseline = live;
         }
+    }
+
+    /// Let the oldest steps go until the rest keep within the budget. The newest
+    /// stays whatever it holds, so the last edit can always be undone.
+    ///
+    /// Only a new edit comes here. Undo and redo move between states that were on
+    /// screen, and a step gone from under a redo would be one that never comes
+    /// back.
+    fn trim(&mut self) {
+        while self.undo.len() > 1 && self.held_bytes() > self.budget {
+            self.undo.remove(0);
+        }
+    }
+
+    /// The memory the undo steps keep beside the state on screen: each decoded
+    /// texture and each material table once, however many steps share it.
+    fn held_bytes(&self) -> usize {
+        let mut tables = HashSet::from([Arc::as_ptr(&self.baseline.materials)]);
+        let mut images: HashSet<*const DecodedImage> = bound_images(&self.baseline.materials)
+            .chain(self.baseline.textures.cache.values())
+            .map(Arc::as_ptr)
+            .collect();
+        let mut bytes = 0;
+        for step in &self.undo {
+            let bound = if tables.insert(Arc::as_ptr(&step.materials)) {
+                bytes += size_of_val(step.materials.as_slice());
+                step.materials.as_slice()
+            } else {
+                &[]
+            };
+            for image in bound_images(bound).chain(step.textures.cache.values()) {
+                if images.insert(Arc::as_ptr(image)) {
+                    bytes += image.byte_size();
+                }
+            }
+        }
+        bytes
     }
 
     /// Pop the most recent undo step, banking `current` for redo. Returns the
@@ -228,6 +278,12 @@ impl UndoStack {
         }
         self.redo.push(snapshot);
     }
+}
+
+/// The decoded texture in every filled slot of `table`.
+fn bound_images(table: &[MaterialState]) -> impl Iterator<Item = &Arc<DecodedImage>> {
+    let slots = table.iter().flat_map(|state| state.textures.iter());
+    slots.flatten().map(|binding| &binding.image)
 }
 
 impl App {
@@ -332,13 +388,23 @@ impl App {
     }
 
     /// Drop all undo/redo history and rebaseline to the current state. Called after
-    /// a model load / reset has cleared selection / materials / the texture pool,
-    /// so the stored snapshots (old model's indices) can't be restored.
+    /// another model has replaced the one on screen and cleared selection /
+    /// materials / the texture pool, so the stored snapshots (old model's indices)
+    /// can't be restored. The same model opened again keeps its history
+    /// ([`Self::carry_review`]).
     pub(crate) fn reset_undo_history(&mut self) {
         self.frame_showing_selection = false;
         self.drag_in_progress = false;
         let baseline = self.capture_edit_state();
         self.undo.reset(baseline);
+    }
+
+    /// Take the state on screen as the one the next edit is compared with, once
+    /// something other than an edit has changed it (the last step of an undo).
+    /// Without it the next observation would record that change as an edit.
+    pub(crate) fn rebaseline(&mut self) {
+        let baseline = self.capture_edit_state();
+        self.undo.set_baseline(baseline);
     }
 
     /// Record any edit committed since the last frame into the undo history. Run
@@ -375,10 +441,7 @@ impl App {
             return;
         };
         self.restore_edit_state(&target);
-        // Restoring bumped the material / texture revisions; resync the baseline to
-        // the real post-restore state so the next observation doesn't re-record it.
-        let baseline = self.capture_edit_state();
-        self.undo.set_baseline(baseline);
+        self.rebaseline();
     }
 
     /// Redo the most recently undone edit (`Ctrl+Y` / `Ctrl+Shift+Z`).
@@ -389,8 +452,7 @@ impl App {
             return;
         };
         self.restore_edit_state(&target);
-        let baseline = self.capture_edit_state();
-        self.undo.set_baseline(baseline);
+        self.rebaseline();
     }
 }
 
@@ -532,6 +594,77 @@ mod tests {
         app.undo();
         assert_eq!(*app.ui.aud.profile, restored);
         assert!(app.undo.undo.is_empty() && app.undo.redo.is_empty());
+    }
+
+    /// A state with one texture in it, of `bytes`, tagged `revision`.
+    fn showing(bytes: usize, revision: u64) -> EditSnapshot {
+        let image = DecodedImage {
+            width: 1,
+            height: 1,
+            rgba: vec![0; bytes],
+            rgba_linear: None,
+            source_channels: 4,
+            source_bit_depth: 8,
+            source_format: "test",
+            mips: Default::default(),
+        };
+        let path = PathBuf::from("texture.png");
+        EditSnapshot {
+            textures: Arc::new(TexturePool {
+                pool: vec![path.clone()],
+                cache: HashMap::from([(path, Arc::new(image))]),
+            }),
+            ..snap(Selection::None, 0, revision)
+        }
+    }
+
+    /// Every texture replaced by hand stays in the steps before, so an afternoon
+    /// of trying them out would keep them all. The oldest steps go first, and the
+    /// last edit can be undone whatever it takes.
+    #[test]
+    fn the_oldest_steps_go_when_they_hold_too_much() {
+        let mut stack = UndoStack::new();
+        stack.budget = 250;
+        stack.reset(showing(100, 0));
+        stack.observe(showing(100, 1), false);
+        stack.observe(showing(100, 2), false);
+        assert_eq!((stack.undo.len(), stack.held_bytes()), (2, 200));
+
+        stack.observe(showing(100, 3), false);
+        assert_eq!((stack.undo.len(), stack.held_bytes()), (2, 200));
+        assert_eq!(stack.undo[0].texture_revision, 1, "the oldest went");
+
+        stack.observe(showing(1000, 4), false);
+        stack.observe(showing(1, 5), false);
+        assert_eq!((stack.undo.len(), stack.held_bytes()), (1, 1000));
+    }
+
+    /// What is on screen is in memory anyway, and what several steps share is
+    /// there once. A material edit costs the table it changed.
+    #[test]
+    fn the_history_holds_only_what_it_keeps_alive() {
+        let mut stack = UndoStack::new();
+        let start = EditSnapshot {
+            materials: Arc::new(vec![MaterialState::default(); 3]),
+            ..showing(100, 0)
+        };
+        stack.reset(start.clone());
+        for node in 1..4 {
+            let selected = EditSnapshot {
+                selection: Selection::Node(node),
+                ..start.clone()
+            };
+            stack.observe(selected, false);
+        }
+        assert_eq!((stack.undo.len(), stack.held_bytes()), (3, 0));
+
+        let edited = EditSnapshot {
+            materials: Arc::new(vec![MaterialState::default(); 3]),
+            material_revision: 1,
+            ..start
+        };
+        stack.observe(edited, false);
+        assert_eq!(stack.held_bytes(), 3 * size_of::<MaterialState>());
     }
 
     #[test]

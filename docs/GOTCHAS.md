@@ -1606,11 +1606,73 @@ closed from the taskbar reopens normal.
 
 Any reset that bumps a revision the undo snapshot compares — clearing the Opt
 overrides on a load, restoring the saved audit profile at launch — must run
-before `reset_undo_history`. Otherwise the next frame records the bump as an
-edit, and Ctrl+Z restores the previous model's per-object overrides onto whatever
-nodes sit at those indices now, or the default audit profile, which the
-settled-profile save then writes over the user's on disk. Both load paths go
-through `App::replace_scene_model`, which ends with the rebaseline.
+before the baseline is taken (`reset_undo_history`, or `rebaseline` where the
+history is kept). Otherwise the next frame records the bump as an edit, and
+Ctrl+Z restores the previous model's per-object overrides onto whatever nodes sit
+at those indices now, or the default audit profile, which the settled-profile
+save then writes over the user's on disk. Every load goes through
+`App::replace_scene_model`, which ends with it.
+
+### What comes from a file is never an undo step
+
+A model opened again because its file changed keeps its review and its undo
+history, a model's own textures land a moment after it, and a texture is read
+again each time it is saved. None of these is an edit, but a step holds whole
+tables — every material, the whole texture pool — so one recorded before them
+would bring the old file back with it: the previous version's colours on
+materials nobody touched, no textures at all, or pixels painted over since. So
+nothing is recorded, and **every step is written over onto the file as it is
+now** (`app/undo/carry.rs`), the state on screen included. Undo then always lands
+on a state of the model on screen, and never on something of a version that is
+gone.
+
+- **An edit is what differs from the file.** `App::file_materials` is the table
+  the file gives on its own. A value equal to it was never edited and becomes
+  what the file says now; any other is the user's and stays. There is no record
+  of which values were edited, and none is needed.
+- **An index means nothing on the next version.** Parts are found again by their
+  path in the hierarchy and then by a name that is there exactly once in both
+  versions, materials by name (`app/rematch.rs`): the rule a preset's per-object
+  settings are attached by. Never match by position, however alike the two look.
+- **What has nowhere to go leaves every step**, and what it was is named on one
+  card. A step that then changes nothing goes too, or Undo would seem broken.
+- **A texture's pixels are the file's; that it is in the pool is the user's.**
+  So an import is a step and its pixels are not, and there is one decode of a
+  file in the whole history. A texture taken out of the scene is still in the
+  steps before that, so the watcher answers for those too
+  (`UndoStack::texture_paths`), or Undo would bring it back as it was.
+- **Bound the history by what it keeps alive, not by steps.** Thirty 4K textures
+  tried on and taken off again are 2.5 GB in thirty steps. `UNDO_BYTES` counts
+  every image and material table once, leaving out what is on screen anyway.
+- A new field of `EditSnapshot` that indexes the model has to be moved in
+  `carry_to_model`. `same_state` takes the snapshot apart field by field, so the
+  compiler stops at a new one.
+
+### A reload is the one open nobody asked for
+
+**Reload Changed Files** opens the session's files again on its own, which makes
+it unlike every other open in two ways. It waits: a new session supersedes the
+parse in flight, so a model saved while the user was opening another one used to
+cancel what they had asked for (`LoadQueue::free_for_reload`). And when the model
+itself can't be read, it changes nothing: a half-written export still leaves the
+attached animation files readable, and deciding on those alone put an
+animation's bare skeleton where the model had been and moved the watch to it.
+The model is the request's first file, and stays the model whatever the others
+look like (`classify`).
+
+### The viewer's own export is not a change to the model
+
+Exporting over the open model raises the same file event an artist's export
+does. Taken for one, the optimized mesh became the source and the stack ran on
+it a second time: a 50% reduction came out at 25%. So the export's worker notes
+each file as it left it (`paths::FileStamp`: length and time), and a change that
+finds the model's file still exactly so is dropped (`App::reload_if_due`).
+
+- The stamp is taken on the worker, right after the file is in place. Taken when
+  the result reaches the main thread, it would cover an artist's export that
+  landed in between, and that one would never show.
+- The event can come first, so a change waits while an export that writes the
+  model is still running (`App::exporting_over`).
 
 ### Two load generations, not one
 

@@ -285,6 +285,16 @@ impl DecodedImage {
         })
     }
 
+    /// The memory the image takes, the chains built so far included.
+    pub fn byte_size(&self) -> usize {
+        let chains = self.mips.0.iter().filter_map(OnceLock::get).flatten();
+        let pixels = [Some(&self.rgba), self.rgba_linear.as_ref()];
+        chains
+            .chain(pixels.into_iter().flatten())
+            .map(Vec::len)
+            .sum()
+    }
+
     /// Build `uploads`' chains now, on the calling thread: a decode worker, for the uploads it
     /// knows the image will get.
     pub fn prepare_mips(&self, uploads: impl IntoIterator<Item = Upload>) {
@@ -567,6 +577,24 @@ mod tests {
             suggested_channel(Path::new("t_MRAO.tga"), TextureSlot::Ao),
             ChannelSelect::B
         );
+    }
+
+    /// A chain is built the first time it is asked for, and is a third on top.
+    #[test]
+    fn an_images_size_counts_the_chains_it_has() {
+        let image = DecodedImage {
+            width: 4,
+            height: 4,
+            rgba: vec![0; 64],
+            rgba_linear: None,
+            source_channels: 4,
+            source_bit_depth: 8,
+            source_format: "test",
+            mips: MipChains::default(),
+        };
+        assert_eq!(image.byte_size(), 64);
+        image.prepare_mips([Upload::Colour]);
+        assert_eq!(image.byte_size(), 64 + 16 + 4);
     }
 
     #[test]

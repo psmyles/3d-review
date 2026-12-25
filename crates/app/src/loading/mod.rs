@@ -28,7 +28,9 @@
 //! being read waits for it, and is then decided against what that one put on
 //! screen — so animation files dropped while their rig is still loading attach to
 //! it rather than replacing it. Opening a new session is the exception: it
-//! supersedes whatever is in flight, as opening a file always has.
+//! supersedes whatever is in flight, as opening a file always has. Opening the
+//! model again because its file changed is the one open nobody asked for just
+//! then, so it waits for all of them ([`App::reload_if_due`]).
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -43,6 +45,7 @@ use review_render::Renderer;
 use review_ui::ActivityId;
 
 use crate::dialog::Dialog;
+use crate::paths::{FileStamp, same_file};
 use crate::{APP_NAME, App, keys};
 
 mod classify;
@@ -52,7 +55,11 @@ mod session;
 
 /// How long the model's file has to stay unchanged before it is opened again:
 /// an exporter writes a file in several goes, and each raises its own change.
-const RELOAD_SETTLE: Duration = Duration::from_millis(400);
+pub(crate) const RELOAD_SETTLE: Duration = Duration::from_millis(400);
+
+/// The notice slot of a changed model that could not be read, so a broken file
+/// saved over and over rewrites one card.
+const RELOAD_FAILED_NOTICE: &str = "reload-failed";
 
 pub(crate) use measure::{ModelMeasured, SourceExtrasReady};
 use parse::ParsedFile;
@@ -77,7 +84,8 @@ pub(crate) enum OpenIntent {
     Drop,
     /// Open the session's files again, because the model's file changed on disk
     /// (**Reload Changed Files**): a new session, as [`Self::NewSession`] is,
-    /// that keeps the view where it was.
+    /// that keeps the view where it was and what the user did to the model
+    /// (`undo/carry.rs`).
     Reload,
 }
 
@@ -91,8 +99,9 @@ pub(crate) struct LoadRequest {
 /// The requests waiting their turn, and the one being parsed.
 #[derive(Debug, Default)]
 pub(crate) struct LoadQueue {
-    /// The id of the request whose files are being parsed, if any.
-    parsing: Option<u64>,
+    /// The request whose files are being parsed, if any: its id, and what
+    /// opening them means.
+    parsing: Option<(u64, OpenIntent)>,
     /// The id the next request gets.
     next_id: u64,
     waiting: VecDeque<LoadRequest>,
@@ -106,6 +115,19 @@ pub(crate) struct LoadQueue {
     /// several files arrives as one event per file, so they are gathered here and
     /// opened together once the loop goes idle ([`App::flush_dropped_files`]).
     dropped: Vec<PathBuf>,
+}
+
+impl LoadQueue {
+    /// Whether the model's changed file may be read now. Not while other files
+    /// are being opened, or are waiting to be: a reload would take their place,
+    /// and what was asked for would never open. Another reload it does take the
+    /// place of, since that one is reading a version already gone.
+    fn free_for_reload(&self) -> bool {
+        self.waiting.is_empty()
+            && self
+                .parsing
+                .is_none_or(|(_, intent)| intent == OpenIntent::Reload)
+    }
 }
 
 /// Whether `path`'s extension is one the texture pool accepts (case-insensitive).
@@ -147,24 +169,49 @@ impl App {
         let Some(model) = self.scene_files.first() else {
             return;
         };
-        if crate::paths::same_file(model, changed) {
+        if same_file(model, changed) {
             self.reload_due = Some(Instant::now() + RELOAD_SETTLE);
         }
     }
 
+    /// The viewer has written `file`, and left it as `stamp` says. When that is
+    /// the model on screen, the change it raises is not one to open it for.
+    pub(crate) fn wrote_file(&mut self, file: &Path, stamp: FileStamp) {
+        if self
+            .scene_files
+            .first()
+            .is_some_and(|model| same_file(model, file))
+        {
+            self.model_written = Some(stamp);
+        }
+    }
+
     /// Open the session's files again if a change has settled (from the event
-    /// loop's idle step), and say when to look next otherwise.
+    /// loop's idle step), and say when to look next otherwise. A change that has
+    /// settled while other files are being opened, or while an export is still
+    /// writing the model, stays due and is looked at again when they land, which
+    /// turns the loop.
+    ///
+    /// The viewer's own export over the model is no such change. It is told apart
+    /// by the file, which is still exactly as the export left it, so one the
+    /// artist makes a moment later is opened as ever.
     pub(crate) fn reload_if_due(&mut self, now: Instant) -> Option<Instant> {
         let due = self.reload_due?;
         if now < due {
             return Some(due);
         }
+        let Some(model) = self.scene_files.first() else {
+            self.reload_due = None;
+            return None;
+        };
+        if !self.loads.free_for_reload() || self.exporting_over(model) {
+            return None;
+        }
         self.reload_due = None;
-        if self.ui.reload_changed_files && !self.scene_files.is_empty() {
-            log::info!(
-                "{} changed on disk; reloading",
-                self.scene_files[0].display()
-            );
+        if self.model_written.is_some() && self.model_written == FileStamp::of(model) {
+            log::info!("{} is as the viewer exported it", model.display());
+        } else if self.ui.reload_changed_files {
+            log::info!("{} changed on disk; reloading", model.display());
             self.open_files(self.scene_files.clone(), OpenIntent::Reload);
         }
         None
@@ -197,10 +244,7 @@ impl App {
         let mut seen: Vec<PathBuf> = Vec::with_capacity(paths.len());
         paths.retain(|path| {
             let absolute = std::path::absolute(path).unwrap_or_else(|_| path.clone());
-            if seen
-                .iter()
-                .any(|other| crate::paths::same_file(other, &absolute))
-            {
+            if seen.iter().any(|other| same_file(other, &absolute)) {
                 return false;
             }
             seen.push(absolute);
@@ -228,7 +272,7 @@ impl App {
     fn start_request_now(&mut self, request: LoadRequest) {
         let id = self.loads.next_id;
         self.loads.next_id = id.wrapping_add(1);
-        self.loads.parsing = Some(id);
+        self.loads.parsing = Some((id, request.intent));
         self.spawn_parse(id, request);
     }
 
@@ -236,9 +280,7 @@ impl App {
     /// request is started by [`Self::start_next_request`] once its result is on
     /// screen.
     fn finish_request(&mut self, id: u64) {
-        if self.loads.parsing == Some(id) {
-            self.loads.parsing = None;
-        }
+        self.loads.parsing.take_if(|(parsing, _)| *parsing == id);
     }
 
     /// Start the next waiting request, if nothing is being parsed.
@@ -346,8 +388,13 @@ impl App {
             return;
         }
 
+        // The model comes first in a reload. When its new version can't be read,
+        // the one on screen stays, with the files attached to it and the watch on
+        // its file: the next change opens it again.
+        let model_lost =
+            intent == OpenIntent::Reload && files.first().is_none_or(|model| model.result.is_err());
         let mut parsed = Vec::with_capacity(files.len());
-        for ParsedFile { path, result } in files {
+        for (index, ParsedFile { path, result }) in files.into_iter().enumerate() {
             match result {
                 Ok(staged) => parsed.push((path, staged)),
                 // Not a failure: the parse stopped because something newer
@@ -356,15 +403,18 @@ impl App {
                     log::debug!("model load cancelled mid-parse: {}", path.display());
                 }
                 Err(error) => {
-                    // Surface the cause, not just the file name.
-                    self.notifications.error(
-                        keys::app_notifications::CouldntLoad {
-                            file: file_label(&path),
-                            detail: explain_import_error(&error),
-                        }
-                        .text(),
-                    );
                     log::error!("model load failed: {} ({error})", path.display());
+                    // Surface the cause, not just the file name.
+                    let (file, detail) = (file_label(&path), explain_import_error(&error));
+                    if model_lost && index == 0 {
+                        self.notifications.error_keyed(
+                            RELOAD_FAILED_NOTICE,
+                            keys::app_notifications::CouldntReload { file, detail }.text(),
+                        );
+                    } else {
+                        self.notifications
+                            .error(keys::app_notifications::CouldntLoad { file, detail }.text());
+                    }
                     // A reload can catch a file between an exporter's writes: it
                     // has not gone, and the next change opens it again.
                     if intent != OpenIntent::Reload {
@@ -374,7 +424,10 @@ impl App {
             }
         }
 
-        match self.apply_parsed(intent, parsed, started, activity) {
+        let measure = (!model_lost)
+            .then(|| self.apply_parsed(intent, parsed, started, activity))
+            .flatten();
+        match measure {
             Some(job) => self.spawn_measure(job),
             None => self.notifications.end_activity(activity),
         }
@@ -424,20 +477,11 @@ impl App {
         self.supersede_loads();
         self.loads.waiting.clear();
 
-        let empty = Arc::new(ModelData::default());
-
-        let material_revision = if let Some(renderer) = self.renderer.as_mut() {
+        if let Some(renderer) = self.renderer.as_mut() {
             renderer.animate_camera_to_home();
             renderer.reset_uv_camera();
-            // Drop the previous model's editable materials.
-            renderer.set_model_materials(&[]);
-            renderer.material_revision()
-        } else {
-            0
-        };
-        self.ui.materials_snapshot = Vec::new();
-        self.ui.material_revision = material_revision;
-        self.replace_scene_model(empty, Vec::new());
+        }
+        self.replace_scene_model(Arc::new(ModelData::default()), Vec::new(), false);
         self.set_window_title(None);
 
         log::info!("reset to start state");
@@ -451,40 +495,60 @@ impl App {
     /// strands the UI on indices, watches or history that describe a model no
     /// longer on screen. Returns the generation the new model is measured under.
     ///
-    /// Call it with the *new* materials already in the renderer and in
-    /// [`UiState::materials_snapshot`]: the undo rebaseline at the end snapshots
-    /// what everything before it has set.
-    ///
-    /// [`UiState::materials_snapshot`]: review_ui::UiState::materials_snapshot
-    fn replace_scene_model(&mut self, model: Arc<ModelData>, files: Vec<PathBuf>) -> u64 {
-        self.reset_ui_for_new_model(&model);
+    /// A `reload` is the model on screen opened again after its file changed:
+    /// everything the user did to it is carried over to the new version rather
+    /// than reset ([`Self::carry_review`]).
+    fn replace_scene_model(
+        &mut self,
+        model: Arc<ModelData>,
+        files: Vec<PathBuf>,
+        reload: bool,
+    ) -> u64 {
+        // First, while the model all of it was done to is still the one on screen.
+        let moved = reload.then(|| self.carry_review(&model));
+        if !reload {
+            self.start_materials(&model);
+            // A change seen to the file that was open says nothing about this one.
+            self.reload_due = None;
+        }
+        self.reset_ui_for_new_model(&model, reload);
         // The outgoing model's measuring describes a model about to leave the
         // screen; its results would be dropped on landing anyway.
         let generation = self.supersede_measuring();
         self.scene_model = model;
         self.scene_files = files;
+        self.model_written = None;
         // The capture describing this model arrives on its own event a moment
         // later; the previous model's must not stand in for it.
         self.scene_extras = None;
         self.scene_revision = self.next_model_revision();
-        // Any Opt result (and every per-object override) describes the previous
-        // model, so drop both before the new one is drawn.
-        self.reset_opt_for_new_model();
-        self.reset_audit_for_new_model();
-        // The undo history references the old model's indices / materials / pool;
-        // drop it and rebaseline to this state. Last, because the resets above
-        // bump revisions the snapshot compares (clearing the Opt overrides is a
-        // stack edit): a baseline taken before them would read their bumps as an
-        // edit on the next frame, and the first Ctrl+Z would put the outgoing
-        // model's per-object overrides onto this one.
-        self.reset_undo_history();
+        if reload {
+            // The stack is the one it was, so the row picked in it still is too.
+            let stack_row = self.ui.opt.selected;
+            self.restore_newest_state();
+            self.ui.opt.selected = stack_row;
+        }
+        // Any Opt result describes the previous model, so drop it before the new
+        // one is drawn.
+        self.reset_opt_for_new_model(reload);
+        self.reset_audit_for_new_model(moved.as_ref());
+        // Last, because the resets above bump revisions the undo snapshot compares
+        // (clearing the Opt overrides is a stack edit): a baseline taken before
+        // them would read their bumps as an edit on the next frame, and the first
+        // Ctrl+Z would put the outgoing model's per-object overrides onto this
+        // one.
+        if reload {
+            self.rebaseline();
+        } else {
+            self.reset_undo_history();
+        }
         generation
     }
 
     /// Re-point every piece of UI state that belongs to the *outgoing* model at
     /// `model`, the one about to be shown. Part of [`Self::replace_scene_model`],
-    /// which is the only caller.
-    fn reset_ui_for_new_model(&mut self, model: &ModelData) {
+    /// which is the only caller, and which puts back what a `reload` keeps.
+    fn reset_ui_for_new_model(&mut self, model: &ModelData, reload: bool) {
         // Indexes the outgoing model's triangles; the worker rebuilds it for the
         // incoming one a moment after it is drawn.
         self.scene_bvh = None;
@@ -497,13 +561,19 @@ impl App {
         // The Outliner selection, solo and hidden sets are node / material indices
         // into the old model; the skeleton state likewise. Through the one helper
         // `Esc` uses, so a texture inspected in the Textures tab is let go with
-        // the rest — the pool it was in is cleared below. The audit profile is
+        // the rest — the pool it was in is cleared too. The audit profile is
         // the exception: it describes no model, so a load leaves it open.
-        let profile_open = self.ui.aud.profile_open;
-        self.ui.clear_selection();
-        self.ui.aud.profile_open = profile_open;
-        self.ui.solo = false;
-        self.ui.hidden_meshes.clear();
+        if !reload {
+            let profile_open = self.ui.aud.profile_open;
+            self.ui.clear_selection();
+            self.ui.aud.profile_open = profile_open;
+            self.ui.solo = false;
+            self.ui.hidden_meshes.clear();
+            // Its texture watches / decode cache do not apply to another model.
+            self.reset_texture_state();
+        }
+        // Its own textures stop decoding, rather than finish only to be dropped.
+        self.supersede_imported_textures();
         self.ui.reset_skeletal_state(model);
         // The clip selection, the playback clock and the attached animation files
         // all index the old session's clips, and so do their measured envelopes —
@@ -518,16 +588,19 @@ impl App {
 
         self.ui.stats = model.stats;
         self.ui.bounds = model.bounds;
-        // Every UV picker resets to channel 0 so none points past the new model's
-        // UV-set count; the view's dropdown labels come with it.
-        self.ui.uv_checker.uv_channel = 0;
-        self.ui.uv_seams.uv_channel = 0;
+        // Every UV picker starts on channel 0, and none may point past the UV sets
+        // the model has; the view's dropdown labels come with them.
         self.ui.uv_sets = model.uv_set_labels();
-        self.ui.uv_view_channel = 0;
-
-        // The previous model's texture watches / decode cache no longer apply
-        // (the fresh materials carry no slots).
-        self.reset_texture_state();
+        let sets = self.ui.uv_sets.len() as u32;
+        for channel in [
+            &mut self.ui.uv_checker.uv_channel,
+            &mut self.ui.uv_seams.uv_channel,
+            &mut self.ui.uv_view_channel,
+        ] {
+            if !reload || *channel >= sets {
+                *channel = 0;
+            }
+        }
     }
 
     pub(crate) fn should_open_on_double_click(&self) -> bool {
@@ -583,6 +656,93 @@ fn format_load_time(elapsed: Duration) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_scene::{Paint, Part, TestScene, part, viewer};
+
+    const PAINT: [Paint; 1] = [Paint("Wood", [0.5; 3], None)];
+
+    fn named(name: &'static str) -> Part {
+        Part(name, None, "Wood")
+    }
+
+    /// An exporter that dies half way leaves a file that is no model. The one on
+    /// screen stays - not an animation attached to it, which does read - and goes
+    /// on being watched, so the next good export shows.
+    #[test]
+    fn a_changed_model_that_cannot_be_read_leaves_the_one_on_screen() {
+        let scene = TestScene::new("reload_broken");
+        let attached = TestScene::new("reload_broken_attached");
+        attached.export(&[named("Bone")], &PAINT);
+        scene.export(&[named("Body")], &PAINT);
+        let mut app = viewer();
+        scene.open_in(&mut app);
+        // An attached file is one more of the session's files.
+        app.scene_files.push(attached.model());
+        let before = Arc::clone(&app.scene_model);
+        let settled = Instant::now() + 2 * RELOAD_SETTLE;
+
+        std::fs::write(scene.model(), "half of a").expect("write the broken file");
+        app.model_file_changed(&scene.model());
+        app.reload_if_due(settled);
+        assert!(Arc::ptr_eq(&app.scene_model, &before));
+        assert_eq!(app.scene_files, [scene.model(), attached.model()]);
+
+        scene.export(&[named("Body"), named("Door")], &PAINT);
+        app.model_file_changed(&scene.model());
+        app.reload_if_due(settled);
+        part(&app, "Door");
+    }
+
+    /// While another file is being opened, a change to the model on screen waits:
+    /// reading it would take the other's place, and what the user asked for would
+    /// never open. It is not forgotten either, should the other not open.
+    #[test]
+    fn a_changed_model_waits_for_the_file_being_opened() {
+        let scene = TestScene::new("reload_waits");
+        scene.export(&[named("Body")], &PAINT);
+        let mut app = viewer();
+        scene.open_in(&mut app);
+        let before = Arc::clone(&app.scene_model);
+        let settled = Instant::now() + 2 * RELOAD_SETTLE;
+        // Another file, being read on its worker.
+        let generation = app.supersede_loads();
+        app.loads.parsing = Some((7, OpenIntent::NewSession));
+
+        scene.export(&[named("Body"), named("Door")], &PAINT);
+        app.model_file_changed(&scene.model());
+        app.reload_if_due(settled);
+        assert_eq!(app.model_load_generation(), generation, "still being read");
+        assert!(Arc::ptr_eq(&app.scene_model, &before));
+
+        let activity = app.notifications.begin_activity("");
+        app.handle_files_parsed(FilesParsed {
+            request: 7,
+            generation,
+            intent: OpenIntent::NewSession,
+            started: Instant::now(),
+            activity,
+            files: vec![ParsedFile {
+                path: scene.file("Other.fbx"),
+                result: Err(ImportError::Empty),
+            }],
+        });
+        app.reload_if_due(settled);
+        part(&app, "Door");
+    }
+
+    /// The change was to a file that is no longer open.
+    #[test]
+    fn opening_another_model_forgets_the_change_to_the_last_one() {
+        let scene = TestScene::new("reload_other");
+        let other = TestScene::new("reload_other_next");
+        scene.export(&[named("Body")], &PAINT);
+        other.export(&[named("Door")], &PAINT);
+        let mut app = viewer();
+        scene.open_in(&mut app);
+        app.model_file_changed(&scene.model());
+        assert!(app.reload_due.is_some());
+        other.open_in(&mut app);
+        assert_eq!(app.reload_due, None);
+    }
 
     /// A request supersedes the parses in flight the moment it is made, but
     /// not the measuring of the model on screen: if every file of it fails, that

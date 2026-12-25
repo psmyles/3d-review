@@ -6,7 +6,7 @@
 //! It is written whenever the revision has settled (not on every frame of a
 //! drag) and on exit.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use review_audit::AuditProfile;
@@ -15,16 +15,10 @@ use review_audit::profile::envelope;
 use crate::App;
 use crate::dialog::Dialog;
 use crate::keys;
+use crate::paths::{config_file, write_config_file};
 
-/// The file's name inside `<config dir>/<app name>/`.
+/// The file's name in the config directory.
 const PROFILE_FILE: &str = "audit-profile.json";
-
-fn saved_profile_file() -> Option<PathBuf> {
-    let mut path = dirs::config_dir()?;
-    path.push(crate::APP_NAME);
-    path.push(PROFILE_FILE);
-    Some(path)
-}
 
 /// The profile name a file stands for: its name without the extension.
 fn profile_name_from(path: &Path) -> Option<String> {
@@ -63,19 +57,14 @@ fn read_saved(path: &Path) -> Saved {
 /// Write `profile` to `path`, creating its directory.
 fn write_saved(path: &Path, profile: &review_audit::AuditProfile) -> Result<(), String> {
     let json = envelope::to_json(profile).map_err(|error| error.to_string())?;
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|error| format!("config dir unavailable {}: {error}", parent.display()))?;
-    }
-    review_optimize::write_bytes_replacing(path, &json)
-        .map_err(|error| format!("{}: {error}", path.display()))
+    write_config_file(path, &json)
 }
 
 /// Restore the last-used profile into `app` at launch. A missing file is the
 /// first launch and keeps the default; an unreadable one is reported once and
 /// replaced by the default on the next save.
 pub(crate) fn restore_saved_profile(app: &mut App) {
-    let Some(path) = saved_profile_file() else {
+    let Some(path) = config_file(PROFILE_FILE) else {
         return;
     };
     match read_saved(&path) {
@@ -113,7 +102,7 @@ impl App {
             return;
         }
         self.audit.saved_revision = self.ui.aud.profile_revision;
-        let Some(path) = saved_profile_file() else {
+        let Some(path) = config_file(PROFILE_FILE) else {
             return;
         };
         if let Err(error) = write_saved(&path, &self.ui.aud.profile) {
