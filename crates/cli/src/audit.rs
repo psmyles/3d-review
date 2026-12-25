@@ -51,7 +51,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::args::ModelCommand;
-use crate::args::options::{Options, nothing, options, output, value, word, word_or};
+use crate::args::options::{Line, Options, nothing, options, output, value, word, word_or};
 use crate::args::values::path;
 use crate::generator;
 use crate::keys::cli as k;
@@ -142,7 +142,7 @@ impl ModelCommand for Check {
         self.0.staged
     }
 
-    fn check(&self, models: bool) -> Result<(), String> {
+    fn check(&self, _: &Line, models: bool) -> Result<(), String> {
         if self.0.staged && models {
             return Err(tr(k::USAGE_STAGED_AND_MODELS).into_owned());
         }
@@ -300,7 +300,6 @@ impl Check {
                     return false;
                 }
             };
-            run.expect(staged.models.len());
             let subjects = staged
                 .models
                 .into_iter()

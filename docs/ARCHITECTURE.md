@@ -445,7 +445,7 @@ holds it to.
 | Host | Where its look is decided |
 | --- | --- |
 | Viewer | `UiState::scene_look`, in `ui`'s `state/scene_look.rs` |
-| Render engine | `Look::scene`, in `snapshot`'s `look.rs`: one `match` over what `--look` accepts |
+| Render engine | `look::scene`, in `snapshot`: one `match` over what `--look` accepts |
 | Previews | `preview_look`, in `preview`'s `viewport.rs`: the default, less the grid and the background |
 
 So a new setting is a field of `SceneLook`, or of a group in it, with the viewer's
@@ -1090,7 +1090,8 @@ id is prefixed with its file's stem: that is what keeps ids unique inside the on
 flat bundle, what the generated const name drops, and what lets one catalog serve
 several crates without handing each of them the others' keys (`ui` takes
 `common-` and `ui-`, `app` takes `app-`, `shell-macos` takes `menu-`, `labels`
-takes `labels-`, `batch` takes `batch-`, `cli` takes `cli-`).
+takes `labels-`, `batch` takes `batch-`, `snapshot` takes `snapshot-`, `cli` takes
+`cli-`).
 
 ### `labels` — `review-labels`
 
@@ -1279,37 +1280,49 @@ Builds `review3d-render`, the engine `review3d-cli render` runs (D31); not part
 of the viewer. It renders models, their `_LOD<n>` levels, or an Opt stack's output
 to PNG through the real `Renderer` on `Gpu::headless`, so nothing opens a window,
 takes focus or reads input — a change can be looked at from a script while the
-machine is in use. `cli.rs` is the
-command line (`--help` documents it), `inputs.rs` turns `file.fbx[@stack][#level]` (or `.glb`, `.gltf`)
-into subjects (a model plus the nodes hidden from it), `look.rs` says what each
-`--look` draws (the viewer's settings it stands for), `capture.rs` drives the
-frame loop (drawing until ambient occlusion converges, as the viewer does),
-`sheet.rs` lays views out as a labelled contact sheet. Two modes measure rather
-than show: `--compare` renders every subject's interpolated vertex normals from
-the same cameras and reports each one's per-pixel angle and silhouette mismatch
-against the first subject, with a heat-map sheet (`compare.rs`); `--inspect`
-reports how a simplified mesh's vertices relate to its source's — kept or moved,
-normals copied or refit (`inspect.rs`). The two are how the simplifier's shading
-was matched against a commercial tool's output, and they are the way to check a
-change to it: e.g. `review3d-cli render --look matte --compare src.fbx src.fbx@lods`.
+machine is in use.
+
+It has no command line. The CLI reads the options, finds the models and settles
+what is written where; the engine gets one job on its standard input and answers with
+events on its standard output, one JSON line each. Both are the types of
+`review_batch::render`, whose module text is the protocol, with a version so that an
+engine from another install is told apart from a fault.
+
+- `subjects.rs` — what the job asks of a file, loaded and optimized through `batch` as
+  every other command does it: a subject is a model plus the nodes hidden from it, and
+  is a row of a sheet.
+- `animation.rs` — each in the pose it rests in, as the viewer opens it
+  (`anim::rest_deform`), or on a frame of a clip and framed on the whole motion, with
+  the curves the viewer's own `selected_paths` rule shows.
+- `look.rs` — the settings each look stands for. The looks are one table,
+  `review_batch::render::Look`: a new one is an entry there (its name, and its line
+  for `--help`) and the arm of `look::scene` the compiler then asks for.
+- `capture.rs` — the frame loop, drawing until ambient occlusion converges as the
+  viewer does. The grid, the bones, the collision parts' edges and what is selected go
+  over the pictures and never over what `compare.rs` measures. `sheet.rs` lays views out as a labelled contact sheet.
+- `compare.rs` and `inspect.rs` measure rather than show: how far each subject's
+  shading normals are from the first's, pixel by pixel from the same cameras, and how
+  its vertices relate to the first's — kept or moved, normals copied or refit. The two
+  are how the simplifier's shading was matched against a commercial tool's output, and
+  they are the way to check a change to it: e.g. `review3d-cli render --look matte
+  --compare --out out src.fbx src.fbx@lods`.
+- `draw.rs` — the run. Views framed on more than one model need every model read
+  first; otherwise each is read, drawn and let go in turn. A model's rows go on the
+  sheets once all its pictures are made, so one that fails leaves nothing behind.
+
 `--chrome l,t,r,b` frames each view into what the viewer's panels and bars would
 leave, at their pixel sizes, and dims the covered bands. That is how framing is
-checked against a real model without the window. A subject is drawn in the pose it
-rests in, as the viewer opens it (`anim::rest_deform`); `--clip n[:frame]` poses it
-on one frame of a clip instead and frames on the whole motion, and `--curves`,
-`--skeleton` and `--select names` draw the animation curves, the skeleton and a
-selection over it (`animation.rs`, through the same `selected_paths` rule the
-viewer uses): e.g. `review3d-cli render --clip 4:6 --curves --skeleton dog.fbx`.
-`--curve-style straight:3:0.5:6` draws them as the Animation Curves window would,
-and `--attach file.fbx` attaches an animation file first, printing its binding
-report's coverage and any mismatch.
+checked against a real model without the window.
+
+Its messages are `snapshot.ftl`, and the localization gate scans it.
+`#![forbid(unsafe_code)]`.
 
 ### `batch` — `review-batch`
 
 What the command line tools share: a run over models, from the files and folders
 named to the report written. Every `review3d-cli` command that works on models is
-built on it, so the contract in `docs/cli.md` is kept in one place. It links no
-GPU, for the reason in D31.
+built on it, and so is the render engine's loading, so the contract in `docs/cli.md`
+is kept in one place. It links no GPU, for the reason in D31.
 
 - `inputs.rs` — files, folders and `--files-from` lists into models, each with
   its place below the argument that named it (what an output keeps).
@@ -1323,6 +1336,9 @@ GPU, for the reason in D31.
 - `outputs.rs` — which model writes which file. Settled before any model loads,
   so `--if-exists` costs nothing and no model can write over another, or over a
   model being read (`--replace-models` lets a model replace itself).
+- `render/` — what `render` asks of the render engine and hears back: the job, the
+  events, and the table of looks (`render/look.rs`) that `--look` and `--help` read and
+  the engine draws.
 - `run.rs` — the run itself. Every model is worked on by a thread of its own, up
   to six at once and as many as their files' sizes leave memory for; each one's
   lines are held until its turn, so the output, the report and the results are the
@@ -1341,8 +1357,8 @@ Its messages are `batch.ftl`, and the localization gate scans it as it does
 The console tool shipped beside the viewer as `review3d-cli` (`docs/cli.md` is
 its reference; the package keeps the name `review-cli`, since a Cargo package
 name cannot start with a digit, and was the binary's name up to 0.8.0):
-`optimize`, `check` and `info` over any mix of models and folders, for scripts,
-pipelines and Launcher. It links the libraries the viewer's Opt and Aud
+`optimize`, `check`, `info` and `render` over any mix of models and folders, for
+scripts, pipelines and Launcher. It links the libraries the viewer's Opt and Aud
 workspaces call — `import`, `optimize`, `audit`, `labels` — and nothing that
 draws, so a run measures and writes exactly what the viewer would, with no GPU.
 What a run does around its models is [`batch`](#batch--review-batch); a command
@@ -1365,7 +1381,8 @@ Aud workspace edits its own profiles.
   (`help.rs`, wrapped for an 80-column terminal) and every refusal, down to which
   command an option belongs to, come from those two, and an option nothing reads
   does not build. `values.rs` reads what is more than a word. Parsing is all or
-  nothing: anything wrong is exit status 2 and nothing runs. An empty value is the
+  nothing: anything wrong is exit status 2 and nothing runs, and so is an option that
+  would do nothing with the others (`Line::has_use_for`). An empty value is the
   option left out and a list is one comma-separated value, which is how a
   form-filled command line arrives.
 - `optimize.rs` — the preset with `--lods` / `--reduce` / the export options laid
@@ -1393,6 +1410,10 @@ Aud workspace edits its own profiles.
   reads the Models category against the catalog), `rules catalog`, and the
   repository context matching reads.
 - `info.rs` — the stats card's counts.
+- `render/` — `render`: its options, what may stand behind a model's name
+  (`ending.rs`, `@<stack>#<level>`), and the engine started, given its job and listened
+  to (`engine.rs`). An option is its entry here, a field of the job, and what the
+  engine does with it.
 
 Its messages are `cli.ftl`, and the localization gate scans it with print macros
 and `console::say` / `console::warn` as text sinks: the terminal is its screen.
@@ -1858,7 +1879,7 @@ one settled.
 | D28 | The renderer on Linux is sokol_gfx's **Vulkan** backend (1.3, plus `VK_EXT_descriptor_buffer`), on a third leaf, `rhi/backend/vulkan.rs` (over `ash`), twin of the other two — not GL. Its SPIR-V is compiled by glslang inside sokol-shdc when `scripts/gen-shaders` runs, into a reflection of its own (`generated/review_vk.rs`, the only one Linux compiles, so no other OS carries it), which keeps D4/D5's promises — a broken shader fails before the build and nothing compiles one at run time — with no blob for `build.rs` to make. The vendored sokol-rust's build script gains the backend (vendor/NOTICE.txt), since upstream's has none. A device is picked the way D3D11 falls back to WARP: discrete GPU, integrated, then a software rasterizer such as Mesa's lavapipe, which is also what renders on a machine with no GPU at all. sokol names no native image here, so the IBL bake's readback (D19) is unavailable and the bake stays a Windows job; the windowless backbuffer is an image of the leaf's own. HEIC / HEIF / AVIF decode only where fire-decode vendors libheif (Windows, macOS), and are reported unsupported on Linux until it vendors a Linux stack. |
 | D29 | **glTF is a first-class format, read in safe Rust** (`gltf` crate, `import/src/gltf/`) beside ufbx, into the same `ModelData`. Its application attributes (names starting `_`, any component type) are carried exactly as raw 32-bit words (`ModelData::custom_attributes`), never blended: the optimizer keeps them as a fixed-width table on every `Submesh` and in `row_ids`, so vertices that differ in one are never merged and the line between them is a seam the simplifier keeps; Remesh and Shrinkwrap give each new face the words of the source triangle nearest its centre, as they do its material. What glTF says that `ModelData` has no field for - `COLOR_0`'s stored type, extras, materials with their textures, each vertex as stored - is kept verbatim in `GltfSource` as text and numbers (invariant 10), for the glb writer to write back unchanged. The writer (`export/glb.rs`) writes an untouched vertex with the values the file stored rather than undoing the world bake and the V flip, neither of which is exact in floating point; so a glb through a stack that changes nothing reproduces itself byte for byte (`optimize/tests/glb_export.rs`), and CAD parts Blender wrote come back with every triangle, attribute, transform and extra as they were. |
 | D30 | **UV unwrapping is our own pipeline; xatlas only packs.** Seams, seam placement, flattening (LSCM, then as-rigid-as-possible) and the tiled layout are ours, in safe Rust, deterministic in `f64`; xatlas (MIT) packs the finished charts through its UV-mesh API. It is compiled single-threaded with `XA_DEBUG=0` and `NDEBUG` in every profile, its four transcendentals redirected to `libm` (patch P1) so its bytes are the same on every OS. P5 makes the packer's 90-degree option a rotation: it was a transpose, which mirrored a chart, and a mirrored chart flips its tangent space and paints backwards. P2 (an orthogonal projection kept only when all but exact) and P4 (OpenNL's row comparator, which never returned a negative value, so MSVC's `qsort` left rows unsorted and Windows wrote different UVs) sit on xatlas's own charting and LSCM, which the Unwrap no longer calls; P3, which let that charting grow whole islands, is withdrawn. xatlas's segmentation was the slow part and the poor one: 324 s on a 614,000-triangle scan, and 148 charts on the Suzanne test model, 95 of them slivers; merged back within a stretch limit from our own atoms, Suzanne was 28 islands at the default settings with seams wherever the merging stopped, and 14-16 triangles stretched across the atlas by a seam inside a quad; with seams placed top-down (cheapest where they show least, branches only from cone-like points, a split only where branching stalls, no seam inside a polygon) it is 14 at the default limit of 1.2, none of them crossing. On scans with doubled faces and saddles everywhere it splits more than the merge did (the Triceratops fossil 445 islands to about 900); see GOTCHAS. On a kit of CAD parts (`common::cad_kit`, kept outside this repository; those tests are ignored by default), against Blender's minimum-stretch baseline, cut into CAD regions (`cad_islands("_CAD_REGION")`: faces joined across straight tangent edges, decided by the CAD exporter on the exact surfaces): stretch p95 1.000 on every mechanical part's levels and 1.18-1.31 on a doubly curved shell (Blender 1.26-1.33; xatlas's own islands were 1.16-1.25), density spread narrower everywhere, and on a filleted part 41 islands where one per CAD face gave 56; `optimize/tests/unwrap.rs` holds it. |
-| D31 | **`review3d-cli render` runs a separate render engine** (`crates/snapshot`, which builds `review3d-render`) found beside the CLI - beside the binary itself, since the Mac app and the Linux install put a link to it on the PATH and macOS gives `current_exe()` as the link - passing its arguments through. Linking the renderer into the CLI would make every command load the GPU stack - on Linux, the Vulkan loader - so `optimize` on a headless build machine would need a library it never uses. The engine's messages are its own, in English, as the developer tool's always were; moving them into the CLI's catalog is the price of making it the CLI's own process, not yet paid. |
+| D31 | **`review3d-cli render` runs a separate render engine** (`crates/snapshot`, which builds `review3d-render`) found beside the CLI - beside the binary itself, since the Mac app and the Linux install put a link to it on the PATH and macOS gives `current_exe()` as the link - and hands it one job, with every option read and every model found by the CLI as for its other commands (`review_batch::render` is what the two say to each other). Linking the renderer into the CLI would make every command load the GPU stack - on Linux, the Vulkan loader - so `optimize` on a headless build machine would need a library it never uses. |
 | D32 | **On Linux, `cargo xtask register` installs a checkout's release build for the current user**, and `cargo xtask unregister` removes it; Windows and macOS keep Setup and the .dmg. It needs no root, and everything goes under `~/.local`. The folder the tarball holds (D26), laid out by `scripts/build-linux.sh --stage` so an install and the tarball cannot differ, goes to `~/.local/lib/3d-review`. It replaces the previous install by a rename, so a running viewer keeps its files. `3d-review` and `review3d-cli` are symlinks to it from `~/.local/bin`, rather than copies, because the viewer finds the manual's pictures beside its executable and the CLI finds its engine beside its own (D31), and `current_exe()` resolves the link. Under `$XDG_DATA_HOME` it adds `3d-review.desktop` (named after the window's Wayland app id, so the desktop matches the window to the entry), hicolor icons scaled from the logo, and the FBX file type: shared-mime-info has none, so the install declares `application/vnd.fbx`, the name F3D uses, so that the two share one type rather than competing over `*.fbx`. glb and glTF are shared-mime-info's `model/gltf-binary` and `model/gltf+json`. All three are made the default through `xdg-mime`, and register checks that each one took. `unregister` removes only what register wrote: a PATH link only if it points into the install, the folder only if it holds both binaries, and the entry's id from every `mimeapps.list`, so each type falls back to the desktop's next choice. The settings and logs (D26) stay. The tool is an xtask rather than a script because it scales the icons and edits `mimeapps.list`. |
 | D33 | **What a release ships is one list**, `programs` in `product.json`: the cargo package, the program's name and, for one that ships on a single system, `on`. The packaging scripts of all three systems, `scripts/dev-app.sh` and the Windows installer build, check, sign and pack from it (`scripts/programs.sh` reads it for the shell scripts). Each program is built in a cargo run of its own: built in one, they share every feature any of them turns on, and the console tool would link the interface library only the viewer needs. `xtask/tests/shipped_programs.rs` fails on a program the workspace builds that is neither listed nor named there as one that never ships. Every script used to keep its own list, and the macOS app went out without the render engine (D31). |
 

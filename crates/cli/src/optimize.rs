@@ -33,7 +33,7 @@ use review_optimize::{
 use serde_json::{Value, json};
 
 use crate::args::ModelCommand;
-use crate::args::options::{Options, nothing, options, value, word, word_or};
+use crate::args::options::{Line, Options, nothing, options, value, word, word_or};
 use crate::args::values::{
     NONE, distance_limit, error_limit, levels, path, plain, simplify_flags, target, volume_limit,
 };
@@ -177,7 +177,7 @@ impl ModelCommand for Optimize {
         self.run.jobs.is_some()
     }
 
-    fn check(&self, models: bool) -> Result<(), String> {
+    fn check(&self, _: &Line, models: bool) -> Result<(), String> {
         if self.each.out.as_os_str().is_empty() {
             return Err(tr(k::USAGE_NEEDS_OUT).into_owned());
         }
@@ -238,7 +238,6 @@ impl Optimize {
                 Err(problem) => run.unusable(&path.display().to_string(), problem),
             }
         }
-        run.expect(models.len() + run.count(Status::Failed));
         if models.is_empty() {
             return Ok(());
         }
@@ -696,6 +695,7 @@ mod tests {
             let model = Model {
                 relative: PathBuf::from(model),
                 path: Path::new("in").join(model),
+                ending: String::new(),
             };
             let stack = stack_for(&model, &options, &stack);
             destination(&model, &options, stack.export.file_type)

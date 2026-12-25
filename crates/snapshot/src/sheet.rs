@@ -8,12 +8,21 @@ const LABEL_HEIGHT: u32 = 26;
 const LABEL_PX: f32 = 16.0;
 const GAP: u32 = 4;
 const SHEET_BG: Rgba<u8> = Rgba([12, 12, 12, 255]);
+/// The tallest a sheet gets. More than this and some viewers and browsers, and every
+/// GPU, no longer show it.
+const MAX_HEIGHT: u32 = 16384;
 const LABEL_FG: [f32; 3] = [235.0, 235.0, 235.0];
 
 /// One row: its label and its images, left to right.
 pub struct Row {
     pub label: String,
     pub cells: Vec<RgbaImage>,
+}
+
+/// How many rows of cells `cell_height` tall go on one sheet: one at least.
+pub fn rows_on_one(cell_height: u32) -> usize {
+    let row = LABEL_HEIGHT + cell_height + GAP;
+    ((MAX_HEIGHT - LABEL_HEIGHT - GAP) / row).max(1) as usize
 }
 
 /// Compose `rows` under a header naming each column.

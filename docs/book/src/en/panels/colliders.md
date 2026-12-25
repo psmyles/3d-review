@@ -48,8 +48,9 @@ question about the model in front of you.
 The names are what make the toolbar's Colliders button appear, so the button
 shows up the moment a name you add matches a part.
 
-`review3d-cli render --colliders "*_hull,UCX_*"` draws them the same way in a
-render. [Thumbnails and previews](../explorer.md) in File Explorer and Finder draw
-their edges too, by the names this list starts with.
+`review3d-cli render` draws them the same way, by the names this list starts
+with; `--colliders "*_hull,UCX_*"` names your own, and `--colliders none` draws
+them like any other part. [Thumbnails and previews](../explorer.md) in File Explorer and Finder draw
+their edges too, by the same names.
 
 See also [Wireframe](wireframe.md).

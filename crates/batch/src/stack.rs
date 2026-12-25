@@ -11,6 +11,8 @@ use review_optimize::{
     RebindReport, ReduceParams, TargetMode, preset, process_with_progress,
 };
 
+use serde::{Deserialize, Serialize};
+
 use crate::keys::batch as k;
 use crate::load::Loaded;
 use crate::notices::opt_warnings;
@@ -47,7 +49,7 @@ pub fn for_model(stack: &OptStack, model: &ModelData) -> (OptStack, Option<Rebin
 /// One triangle target, as `--lods` and `--reduce` take it: a share of the
 /// triangles (`0.5`, `50%`) or a number of them (`1500t`), which is how a game
 /// states a budget. Either is measured against the mesh the operation starts from.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum Target {
     Share(f32),
     Triangles(u32),

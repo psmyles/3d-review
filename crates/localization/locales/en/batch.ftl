@@ -10,6 +10,8 @@
 
 batch-no-models = Found no models to work on.
 batch-not-there = { $file } isn't there.
+# A model with something behind its name that can't be followed: `$problem` says why.
+batch-ending-of = { $file }: { $problem }
 batch-folder-unreadable = Couldn't look in { $folder }: { $reason }
 batch-files-from-unreadable = Couldn't read the list { $file }: { $reason }
 batch-preset-unreadable = Couldn't read the preset { $file }: { $reason }
@@ -38,3 +40,18 @@ batch-is-a-model = { $file } is one of the models being optimized. Choose anothe
 batch-is-this-model = { $file } is one of the models being optimized: this one. Choose another --out folder, add a --suffix, or replace it with --replace-models.
 batch-written-twice = { $file } is also where { $other } goes. Give the two models different names, or optimize them into different --out folders.
 batch-report-failed = Couldn't write the report { $file }: { $reason }
+
+## The looks `review3d-cli render` draws a model in, as `--help` lists them
+
+batch-look-shaded = As the viewer opens it: its own materials, lit.
+batch-look-matte = Lit, in one plain grey: the shape and the shading alone.
+batch-look-normals = The direction the surface faces, as a color, with no lighting, always on black.
+batch-look-wire = Its edges alone (wireframe works too).
+batch-look-shaded-wire = Its edges over plain grey (shaded-wireframe works too).
+batch-look-checker = A checker over its texture layout: stretched squares are stretched textures. See --checker-square.
+batch-look-texel-density = Each face by how many texture pixels it gets: green at --uv-density, blue below it, red above.
+batch-look-uv-stretch = Each face by how much its texture layout stretches it.
+batch-look-palette = A vertex color channel read as colors of a palette, magenta where a value is none. See --index.
+batch-look-red = The red channel of its vertex colors alone, as grey, as a bake into it reads.
+batch-look-green = The green channel alone, as grey.
+batch-look-blue = The blue channel alone, as grey.
