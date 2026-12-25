@@ -42,6 +42,12 @@ pub(super) fn format(accessor: &Accessor<'_>) -> Result<AttributeFormat, Unreada
     })
 }
 
+/// The most elements an accessor with no data behind it may claim. The rest of
+/// them are bounded by the bytes they read; this kind is all zeros but for its
+/// sparse values, so nothing in the file says its count is real, and a damaged one
+/// must not be what decides how much memory to ask for.
+const MOST_WITHOUT_DATA: usize = 1 << 24;
+
 /// Every component of every element as its raw word: an `f32`'s bits, an
 /// unsigned integer as itself, a signed one sign-extended. `count * components`
 /// long.
@@ -49,27 +55,25 @@ pub(super) fn words(accessor: &Accessor<'_>, buffers: &Buffers) -> Result<Vec<u3
     let format = format(accessor)?;
     let width = usize::from(format.components);
     let count = accessor.count();
-    let mut out = vec![0u32; count * width];
+    let named = |reason: String| format!("accessor {} {reason}", accessor.index());
 
-    if let Some(view) = accessor.view() {
-        let bytes = view_bytes(&view, buffers)?;
-        let element = format.size();
-        let stride = view.stride().unwrap_or(element);
-        let offset = accessor.offset();
-        read_elements(
-            bytes,
-            offset,
-            stride,
+    let mut out = match accessor.view() {
+        Some(view) => read_elements(
+            view_bytes(&view, buffers)?,
+            accessor.offset(),
+            view.stride().unwrap_or(format.size()),
             count,
             format,
-            &mut out,
-            accessor.index(),
-        )?;
-    }
+        )
+        .map_err(named)?,
+        None if count > MOST_WITHOUT_DATA => {
+            return Err(named(format!("claims {count} elements and holds none")));
+        }
+        None => vec![0; count * width],
+    };
 
     if let Some(sparse) = accessor.sparse() {
         let indices = sparse.indices();
-        let index_bytes = view_bytes(&indices.view(), buffers)?;
         let index_format = AttributeFormat {
             component: match indices.index_type() {
                 gltf::accessor::sparse::IndexType::U8 => ComponentType::U8,
@@ -79,39 +83,29 @@ pub(super) fn words(accessor: &Accessor<'_>, buffers: &Buffers) -> Result<Vec<u3
             components: 1,
             normalized: false,
         };
-        let sparse_count = sparse.count();
-        let mut targets = vec![0u32; sparse_count];
-        read_elements(
-            index_bytes,
+        let targets = read_elements(
+            view_bytes(&indices.view(), buffers)?,
             indices.offset(),
             index_format.size(),
-            sparse_count,
+            sparse.count(),
             index_format,
-            &mut targets,
-            accessor.index(),
-        )?;
+        )
+        .map_err(named)?;
         let values = sparse.values();
-        let value_bytes = view_bytes(&values.view(), buffers)?;
-        let mut replaced = vec![0u32; sparse_count * width];
-        read_elements(
-            value_bytes,
+        let replaced = read_elements(
+            view_bytes(&values.view(), buffers)?,
             values.offset(),
             format.size(),
-            sparse_count,
+            sparse.count(),
             format,
-            &mut replaced,
-            accessor.index(),
-        )?;
-        for (slot, &target) in targets.iter().enumerate() {
+        )
+        .map_err(named)?;
+        for (&target, value) in targets.iter().zip(replaced.chunks_exact(width)) {
             let target = target as usize;
             if target >= count {
-                return Err(format!(
-                    "accessor {}'s sparse index {target} is past its {count} elements",
-                    accessor.index()
-                ));
+                return Err(named(format!("replaces element {target} of its {count}")));
             }
-            out[target * width..(target + 1) * width]
-                .copy_from_slice(&replaced[slot * width..(slot + 1) * width]);
+            out[target * width..(target + 1) * width].copy_from_slice(value);
         }
     }
     Ok(out)
@@ -145,15 +139,18 @@ pub(super) fn to_float(word: u32, format: AttributeFormat) -> f32 {
     }
 }
 
-fn view_bytes<'b>(
+/// The bytes `view` names, which a damaged file can put past the end of its
+/// buffer.
+pub(super) fn view_bytes<'b>(
     view: &gltf::buffer::View<'_>,
     buffers: &'b Buffers,
 ) -> Result<&'b [u8], Unreadable> {
     let buffer = buffers
         .get(view.buffer().index())
         .ok_or_else(|| format!("buffer {} was not loaded", view.buffer().index()))?;
-    buffer
-        .get(view.offset()..view.offset() + view.length())
+    view.offset()
+        .checked_add(view.length())
+        .and_then(|end| buffer.get(view.offset()..end))
         .ok_or_else(|| {
             format!(
                 "buffer view {} runs past the end of buffer {} ({} bytes)",
@@ -164,35 +161,45 @@ fn view_bytes<'b>(
         })
 }
 
-/// Decode `count` elements of `format` starting at `offset`, `stride` bytes
-/// apart, into `out` (`count * components` words).
+/// Decode `count` elements of `format` starting at `offset`, `stride` bytes apart:
+/// `count * components` words. That they are all inside `bytes` is checked before
+/// anything is allocated for them, so a count from a damaged file is a reason to
+/// refuse it rather than a request for memory.
 fn read_elements(
     bytes: &[u8],
     offset: usize,
     stride: usize,
     count: usize,
     format: AttributeFormat,
-    out: &mut [u32],
-    accessor: usize,
-) -> Result<(), Unreadable> {
+) -> Result<Vec<u32>, Unreadable> {
     if count == 0 {
-        return Ok(());
+        return Ok(Vec::new());
     }
-    let width = usize::from(format.components);
-    let size = format.component.size();
-    let last = offset + stride * (count - 1) + format.size();
-    if last > bytes.len() {
+    if stride < format.size() {
         return Err(format!(
-            "accessor {accessor} reads {last} bytes of a {}-byte buffer view",
+            "has {}-byte elements only {stride} bytes apart",
+            format.size()
+        ));
+    }
+    let end = (count - 1)
+        .checked_mul(stride)
+        .and_then(|last| last.checked_add(offset))
+        .and_then(|last| last.checked_add(format.size()));
+    if end.is_none_or(|end| end > bytes.len()) {
+        return Err(format!(
+            "claims {count} elements, more than its {}-byte buffer view holds",
             bytes.len()
         ));
     }
+    let width = usize::from(format.components);
+    let size = format.component.size();
+    let mut out = Vec::with_capacity(count * width);
     for element in 0..count {
         let start = offset + stride * element;
         for component in 0..width {
             let at = start + component * size;
             let raw = &bytes[at..at + size];
-            out[element * width + component] = match format.component {
+            out.push(match format.component {
                 ComponentType::I8 => raw[0] as i8 as i32 as u32,
                 ComponentType::U8 => u32::from(raw[0]),
                 ComponentType::I16 => i16::from_le_bytes([raw[0], raw[1]]) as i32 as u32,
@@ -200,10 +207,10 @@ fn read_elements(
                 ComponentType::U32 | ComponentType::F32 => {
                     u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]])
                 }
-            };
+            });
         }
     }
-    Ok(())
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -248,9 +255,37 @@ mod tests {
             components: 2,
             normalized: false,
         };
-        let mut out = [0u32; 4];
-        read_elements(&bytes, 2, 8, 2, format, &mut out, 0).unwrap();
-        assert_eq!(out, [1, 2, 3, 4]);
-        assert!(read_elements(&bytes, 2, 8, 3, format, &mut [0; 6], 0).is_err());
+        assert_eq!(
+            read_elements(&bytes, 2, 8, 2, format).unwrap(),
+            [1, 2, 3, 4]
+        );
+        assert!(read_elements(&bytes, 2, 8, 3, format).is_err());
+    }
+
+    /// What a damaged count or stride asks for is refused by arithmetic: none of
+    /// these could be allocated, and some do not fit in a `usize`.
+    #[test]
+    fn a_count_past_the_bytes_is_refused_before_anything_is_allocated() {
+        let format = AttributeFormat {
+            component: ComponentType::F32,
+            components: 3,
+            normalized: false,
+        };
+        let bytes = [0u8; 24];
+        assert_eq!(read_elements(&bytes, 0, 12, 2, format).unwrap().len(), 6);
+        for (offset, stride, count) in [
+            (0, 12, 3),
+            (0, 12, usize::MAX),
+            (0, usize::MAX, 2),
+            (usize::MAX, 12, 1),
+            // Every element in the same place would make any count fit.
+            (0, 0, 1 << 40),
+            (0, 4, 4),
+        ] {
+            assert!(
+                read_elements(&bytes, offset, stride, count, format).is_err(),
+                "{count} elements {stride} apart from {offset}"
+            );
+        }
     }
 }

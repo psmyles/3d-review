@@ -1,9 +1,6 @@
 //! The vendored-ufbx side of the importer: the C bridge, and the marshalling
 //! that turns what it writes into `review_model` types.
 //!
-//! The whole module is `#[cfg(has_ufbx)]` — without `third_party/ufbx` the crate
-//! still builds and import reports [`crate::ImportError::UfbxUnavailable`].
-//!
 //! Layered so the `unsafe` is a leaf rather than a theme (invariant 9):
 //!
 //! * [`raw_scene`] / [`raw_extras`] — the `#[repr(C)]` mirrors. Data only.
@@ -23,4 +20,4 @@ mod raw;
 mod raw_extras;
 mod raw_scene;
 
-pub(crate) use bridge::{ExtrasHandle, FbxInput, load_fbx};
+pub(crate) use bridge::{ExtrasHandle, load_fbx};

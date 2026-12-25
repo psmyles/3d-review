@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use review_import::ImportError;
+use review_import::{Import, ImportError};
 use review_model::{AnimContext, Bounds, DeformPose, ModelData, Pose, anim};
 use review_render::{LoadedTextures, imported_textures};
 
@@ -55,16 +55,27 @@ impl PreviewScene {
     /// for a 4K map, and halving it on the CPU is cheaper than uploading and
     /// mipping the levels it will never sample.
     pub fn load(source: SceneSource<'_>, max_texture_side: Option<u32>) -> Result<Self, LoadError> {
-        let (model, extras, model_path) = match source {
+        let (staged, model_path) = match source {
             SceneSource::Path(path) => {
-                let (model, extras) = review_import::load_model_full(path)?;
-                (model, extras, Some(path))
+                let staged = review_import::load_model_staged(path, &|_| {})?;
+                (staged, Some(path))
             }
             SceneSource::Bytes { bytes, name } => {
-                let (model, extras) = review_import::load_model_full_from_bytes(bytes, name)?;
-                (model, extras, name.is_absolute().then_some(name))
+                let staged = review_import::load_model_staged_from_bytes(bytes, name)?;
+                (staged, name.is_absolute().then_some(name))
             }
         };
+        let Import {
+            model,
+            extras,
+            warnings,
+        } = staged.finish();
+        for warning in &warnings {
+            log::warn!(
+                "{}: loaded without part of the file: {warning:?}",
+                model.name
+            );
+        }
         if model.vertices.is_empty() || model.indices.is_empty() {
             return Err(LoadError::NothingToDraw);
         }

@@ -181,7 +181,10 @@ pure-Rust sine and power behind `exact`, which round the same on every OS - D27.
   table carrying each (mesh node, bone) bind matrix), `MorphData` (blend-shape
   channels / keyframes / per-logical-vertex offset CSR), `AnimationClip` (baked
   `NodeTrack`s and `MorphTrack`s and the stack's time range), and
-  `ModelData::validate_deform` (the funnel guard for all of it). `SkinCluster`
+  `ModelData::validate_deform` (the guard for all of it, and part of
+  `ModelData::validate`, which checks every table of the model against the others:
+  both importers and the optimizer hand a model through it before anything reads
+  one). `SkinCluster`
   also carries the authored `mesh_node_to_bone` / `bind_to_world` matrices and
   the cluster name, for the export.
 - `extras.rs` — `SourceExtras`, the source-property capture the exporter gives
@@ -229,11 +232,21 @@ is on screen and lives in `UiState::clip_bounds` — see
 
 ### `import` — `review-import`
 
-`load_model` / `load_model_with_progress` / `load_fbx`, `ImportError`, the unsafe
-FFI (`repr(C)` mirror structs, `checked_slice`, `model_from_bridge_scene`), the
-vendored ufbx C plus the bridge, and `build.rs` (`cc`, `cfg(has_ufbx)`). Beside
-it, the glTF reader (`src/gltf/`), dispatched by extension (`gltf`, `glb`) or, for
-bytes, by content (`gltf::sniff`).
+The `load_model*` entry points, `ImportError` and `ImportWarning`, the unsafe FFI
+(`repr(C)` mirror structs, `checked_slice`, `model_from_bridge_scene`), the
+vendored ufbx C plus the bridge, and `build.rs` (`cc`). Beside it, the glTF reader
+(`src/gltf/`), dispatched by extension (`gltf`, `glb`) or, for bytes, by content
+(`gltf::sniff`).
+
+Whatever is in a file, a load ends in a model or in an `ImportError`. A part that
+cannot be read costs that part and one `ImportWarning`, typed so `review-labels` can
+word it (`labels/src/import.rs`) for the viewer's notices, `review3d-cli` and the
+render engine alike; the errors a person can do something about - a Git LFS
+pointer, a compressed glTF, a file of another type - are typed for the same reason,
+and only a parser's own diagnostic is a string. `src/guard.rs` runs every reader
+with a panic in it caught and turned into that file's error, so a crafted file
+never ends a batch or the viewer; `in_import()` is how the viewer's panic hook
+knows not to end the process for one (D24).
 
 `src/gltf/mod.rs` walks the default scene parents first and bakes each triangle
 primitive into world space one vertex per corner, as the FBX path does, with
@@ -249,16 +262,23 @@ not, sparse or not. Custom attributes (`_`-prefixed) land in
 and images as JSON text, and each vertex's values *as stored* go in
 `ModelData::gltf` (`GltfSource`) for the glb writer. Buffers are resolved by
 hand (`src/gltf/buffers.rs`: the GLB chunk, `data:` URIs, files beside a
-`.gltf`), since the crate's own resolver also decodes every image. Then the same
-funnel checks as `model_from_bridge_scene`. Skins, animations, morph targets and
-colour sets past `COLOR_0` are not read yet, each said in a warning.
+`.gltf`), since the crate's own resolver also decodes every image. An accessor is
+checked against the bytes behind it before anything is allocated for it, since its
+count is only a number in the file. `src/gltf/document.rs` parses, runs the crate's
+structural check, and decides itself which *required* extensions a file can be read
+under: the crate refuses all but the few it has types for, a quantized or an unlit
+model among them. Skins, animations, morph targets, textures, instanced copies and
+colour sets past `COLOR_0` are not read yet, and a warning says which of them a file
+has.
 
 Files: `src/lib.rs` (the public API — errors, the progress and stage types,
-the four `load_model*` entry points, `measure_clip_bounds`), `src/startup.rs`
+the `load_model*` entry points over one `open`, `measure_clip_bounds`),
+`src/warning.rs` (`ImportWarning`), `src/funnel.rs` (where both readers end:
+`repair.rs`, then `ModelData::validate`, then the bounds, the missing tangents and
+the draw count), `src/startup.rs`
 (the Windows `STARTUPINFO` launch hint and the one-step show of the startup window
-it asks for, which are FFI but not FBX), and the
-`#[cfg(has_ufbx)]` `src/ffi/`, layered so the `unsafe` is a leaf rather than a
-theme: `ffi/raw_scene.rs` and `ffi/raw_extras.rs` are the `#[repr(C)]` mirrors
+it asks for, which are FFI but not FBX), and `src/ffi/`, layered so the `unsafe` is
+a leaf rather than a theme: `ffi/raw_scene.rs` and `ffi/raw_extras.rs` are the `#[repr(C)]` mirrors
 (data only), `ffi/bridge.rs` the one call into C plus the `Drop` handles that
 own the scene and the capture, `ffi/raw.rs` the unsafe pointer-to-slice and
 pointer-to-string helpers and the safe accessor built on each — one method per
@@ -268,7 +288,7 @@ whose constructor is `unsafe`, so no safe code can change a pointer or a count
 and then read through it. `ffi/marshal_model.rs` + `ffi/marshal_extras.rs` are the
 majority of the crate by line count, which `deny(unsafe_code)` and read only
 through those accessors, so no raw pointer reaches them at all. `src/repair.rs`
-runs just before `validate_deform` and drops a malformed key, shape or binding on
+runs just before the guard and drops a malformed key, shape or binding on
 its own rather than failing the file, recording one warning per repair on
 `PendingExtras::warnings` for the caller to show. Plus `src/ufbx_bridge.c`, `src/ufbx_bridge.h`,
 `src/ufbx_extras.c`, `src/ufbx_extras.h`, `build.rs`. Fixture-driven checks of
@@ -283,7 +303,7 @@ pre-rotated into baked world orientation); and every animation stack baked with
 `ufbx_bake_anim` (file frame rate, no key reduction; `DeformPercent` element
 tracks become morph channels) — each with the same two-pass count→fill
 discipline. The Rust side sorts the morph entries into a CSR, repairs and then
-validates through `validate_deform`, synthesizes a tangent for each vertex the
+validates the model, synthesizes a tangent for each vertex the
 file gave none (`generate_missing_tangents`, keeping authored ones), and measures
 `bounds` at the rest pose.
 
@@ -296,7 +316,7 @@ shading model's own property names, as an index into the capture's texture table
 which is where the file names and embedded bytes are. A classic Lambert/Phong's
 `ShininessExponent` texture is recorded as glossiness, not roughness, unless
 Blender wrote the file (GOTCHAS: *A classic material's shininess texture is a
-gloss map*). `load_model_full_from_bytes` is the same import over a file already
+gloss map*). `load_model_staged_from_bytes` is the same import over a file already
 in memory — one walk, only the ufbx load call differs — for the shell extensions,
 which are handed a stream rather than a path.
 
@@ -380,8 +400,9 @@ plus a `PendingExtras`, `app` runs `marshal` on the import worker
 `UserEvent::SourceExtrasReady`, which lands in `App::scene_extras` and travels
 with every Opt run and export request. `validate` drops a malformed capture with
 a toast rather than publishing it. Measured cost: ≤3 % of time-to-mesh on the
-largest fixtures, so the C entry was not split. `load_model_full` returns
-`(ModelData, Option<SourceExtras>)` for tests and batch callers.
+largest fixtures, so the C entry was not split. A caller with no screen to put the
+model on first takes it all at once with `StagedImport::finish`, where a capture
+that cannot be read is one more warning.
 
 ### `render` — `review-render`
 
@@ -1697,7 +1718,7 @@ one settled.
 | D21 | `vendor/sokol-rust` is a pinned upstream checkout, `exclude`d in the root manifest so `-D warnings` does not lint it. `--exclude` on the command line is not enough: cargo lints every path dependency inside the workspace directory as local. |
 | D22 | Textures decode through fire-decode, a git dependency (fire-decode plan, step 4). psd_sdk still compiles from source, inside it; the HEIF stack (libheif, libde265, dav1d) arrives as prebuilt static libraries committed in its tree, built `/MT` on Windows and for macOS 11. They are the first LGPL code in the binaries (libheif, libde265), statically linked under the relink terms in `docs/THIRD-PARTY-NOTICES.md`. |
 | D23 | Explorer integration is a COM DLL over a shared, safe core (`crates/preview`) that the macOS Quick Look extensions call too, through a C-ABI dylib (`crates/shell-quicklook`) and two Swift app extensions. The thumbnail provider is **stream-initialized and isolated** in Explorer's COM Surrogate, and accepts that a stream has no directory: textures beside the model reach the preview pane, not the thumbnail (measured alternatives in GOTCHAS). The preview handler gets a `prevhost.exe` of its own AppID and a window thread of its own. Both render offscreen and read back. |
-| D24 | Every binary unwinds on panic. The shell DLL and dylib build with the `release-shell` profile, so `guard::guarded` answers a panic with an `HRESULT` (or a fallback) instead of aborting a surrogate Explorer shares with other vendors' handlers. The viewer's `release` profile unwinds too, so fire-decode can turn a decode's panic into an error (its FD7); the hook `review-log` installs in a release viewer (`install_aborting`) still aborts on every other panic. `review3d-cli` installs no hook, so a panic there exits with code 101. |
+| D24 | Every binary unwinds on panic. The shell DLL and dylib build with the `release-shell` profile, so `guard::guarded` answers a panic with an `HRESULT` (or a fallback) instead of aborting a surrogate Explorer shares with other vendors' handlers. The viewer's `release` profile unwinds too, so fire-decode can turn a decode's panic into an error (its FD7) and `review-import` one of a model reader's; the hook `review-log` installs in a release viewer (`install_aborting`) still aborts on every other panic. `review3d-cli` installs no hook, so a panic there exits with code 101. |
 | D25 | Every Windows binary links the C and C++ runtimes statically (`-C target-feature=+crt-static` for `x86_64-pc-windows-msvc` in the committed `.cargo/config.toml`; FD20 in fire-decode's plan). The vendored C++ made the viewer import `MSVCP140.dll`, and no installer ships the redistributable, so a clean machine could not start it; the shell DLL also must not pick up whatever `msvcp140.dll` another vendor's handler loaded into the shared surrogate. Everything `cc` builds follows the flag (`/MT`), and the one prebuilt set, fire-decode's HEIF libraries, is built `/MT` for it (its `heif-sys` refuses a Windows build without `crt-static`). The gate is the import tables of `3d-review.exe`, `review3d-cli.exe` and `review_shell.dll`: no `MSVCP140`, `VCRUNTIME140*` or `api-ms-win-crt-*` entry. A `RUSTFLAGS` environment variable replaces the config's list, so it must repeat the flag. |
 | D26 | Linux (x86_64) is a third host, added beside Windows and macOS and never in place of either: Windows stays first (D13), and every change still builds and passes there. The console tool builds on Linux unchanged, since the Windows-only code on its path was already behind `cfg` for macOS. `scripts/build-linux.sh` packages it and the viewer as a tarball with no installer (unpack anywhere; both binaries are at the folder's top, and the manual's pictures, once it has any, in `docs/` beside them), reproducible to the byte. glibc and `libstdc++` are the system's, so the binary runs on distributions at least as new as the build machine's (the script prints the glibc floor); a build for older ones is made on an older one. The viewer runs on a Vulkan leaf beside `d3d11.rs` and `metal.rs` (D28). Its settings are under `~/.config/3D Review` and its logs under `~/.local/share/3D Review/logs`, where `dirs` puts them. |
 | D27 | The same input and settings write the same bytes: on every run, at any thread count and on every OS. Nothing written may depend on the clock (the FBX export pins every date to the Unix epoch), on `HashMap` order, or on how work fell across threads (`parallel.rs`'s fixed chunks), and nothing on the platform's maths library: a sine, arccosine, power or logarithm whose value reaches a file or a report goes through `review_model::exact` (the pure-Rust `libm` crate) rather than `f32::sin` and its kin, which call glibc, the Windows CRT or Apple's libm, free to round the last bit differently. The vendored C and C++ (ufbx, ufbx_write, meshoptimizer) build with `-ffp-contract=off` (MSVC: `/fp:precise`), so no compiler fuses `a * b + c` into one FMA - Clang's default on Apple Silicon - where another does not. Rust never fuses on its own. `review-cli`'s `tests/determinism.rs` runs `optimize` over the fixtures and checks every file's SHA-256 against `tests/determinism.sha256`, recorded on one OS and checked on the others; a mismatch there is a rounding difference between two compilers or maths libraries, to be found and removed, not re-recorded. The one thing that differs between versions is the version the files carry; the test pins it with `REVIEW_WRITTEN_VERSION`, so a release changes no hash. |

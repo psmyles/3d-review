@@ -101,11 +101,6 @@ cli-usage-rules-explain-no-files = Give at least one file for rules explain to e
 cli-no-models = Found no FBX models to work on.
 cli-not-there = { $file } isn't there.
 cli-folder-unreadable = Couldn't look in { $folder }: { $reason }
-cli-lfs-pointer = It is a Git LFS pointer, not the model itself. Run git lfs pull to get the model.
-cli-properties-dropped = The model's source properties couldn't be read, so not everything about it carries over: { $reason }
-# Part of a file the importer could not read and loaded the model without - a
-# malformed animation key, blend shape or skin binding - in the importer's words.
-cli-part-left-out = Part of the file couldn't be read and was left out: { $detail }
 cli-warning = Warning: { $text }
 cli-note = Note: { $text }
 cli-report-failed = Couldn't write the report { $file }: { $reason }

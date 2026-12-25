@@ -8,8 +8,6 @@
 //! quarter about X to stand the chain up +Z, every offset in metres. It lifts
 //! the root 10 cm and bends the middle bone a quarter turn about its own Z.
 
-#![cfg(has_ufbx)]
-
 use std::path::PathBuf;
 
 use glam::Vec3;

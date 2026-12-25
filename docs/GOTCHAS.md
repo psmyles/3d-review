@@ -760,13 +760,15 @@ mis-assigns every subsequent material.
 ### One bad key, shape or binding must not cost the artist the model
 
 The bridge copies animation keys, blend-shape values, bind matrices and stack
-ranges as the file has them, and `validate_deform` — the funnel's last guard —
-rejects any non-finite value or reversed range. Left at that, one NaN key failed
+ranges as the file has them, and the funnel's last guard (`ModelData::validate`)
+rejects any non-finite value or reversed range in the deform data. Left at that, one NaN key failed
 the whole load. `import::repair` runs just before the guard and drops only the bad
 piece (a key, a channel, a shape's offsets, a cluster) or plays an unusable clip
 range over its keys, renumbering nothing, and says what it did:
 `PendingExtras::warnings`, which the viewer shows as one card per file and the
-CLI as warnings. An optional capture layer that cannot be read (a second colour
+CLI as warnings. A vertex whose *position* is not a number is another matter: it
+stays, since a mesh minus some of its vertices is a different mesh, and it is
+counted, warned about, kept out of the bounds and reported by the audit. An optional capture layer that cannot be read (a second colour
 set, a vertex crease) is skipped the same way rather than dropping the whole
 capture, and each embedded image is stored once however many textures share it.
 

@@ -3361,6 +3361,7 @@ name = "review-labels"
 version = "0.1.0"
 dependencies = [
  "review-audit",
+ "review-import",
  "review-localization",
  "review-localization-build",
  "review-optimize",
@@ -3517,6 +3518,7 @@ dependencies = [
  "image",
  "log",
  "review-import",
+ "review-labels",
  "review-model",
  "review-optimize",
  "review-render",

@@ -5,12 +5,10 @@
 //! under nodes whose transform is the thing under test: a centimetre unit, a
 //! non-uniform scale, a mirror.
 
-#![cfg(has_ufbx)]
-
 use std::path::PathBuf;
 
 use glam::Vec3;
-use review_import::{ImportError, load_model, load_model_full, load_model_staged};
+use review_import::{ImportWarning, load_model, load_model_full, load_model_staged};
 use review_model::ModelData;
 
 /// One second in FBX time units.
@@ -575,11 +573,15 @@ fn a_value_that_is_not_a_number_costs_its_piece_not_the_model() {
     let staged = staged.unwrap_or_else(|error| panic!("the model must still load: {error}"));
     let warnings = staged.warnings();
     assert!(
-        warnings.iter().any(|line| line.contains("Slide")),
+        warnings.iter().any(
+            |warning| matches!(warning, ImportWarning::ClipKeys { clip, .. } if clip == "Slide")
+        ),
         "the clip's dropped key is reported: {warnings:?}"
     );
     assert!(
-        warnings.iter().any(|line| line.contains("Broken")),
+        warnings
+            .iter()
+            .any(|warning| matches!(warning, ImportWarning::BlendShape { shape } if shape.contains("Broken"))),
         "the dropped shape is reported: {warnings:?}"
     );
     let model = &staged.model;
@@ -639,7 +641,6 @@ fn embedded_content_is_stored_once_on_its_video() {
     let (_, extras) = match loaded {
         Ok((model, Some(extras))) => (model, extras),
         Ok((_, None)) => panic!("the capture is present"),
-        Err(ImportError::UfbxUnavailable) => return,
         Err(error) => panic!("the scene must import: {error}"),
     };
     assert_eq!(extras.videos.len(), 1);

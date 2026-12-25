@@ -18,6 +18,7 @@ image.workspace = true
 # Warnings and errors to stderr (`main.rs`): sokol's validation, and Vulkan's.
 log.workspace = true
 review-import = { path = "../import" }
+review-labels.workspace = true
 review-model = { path = "../model" }
 review-optimize = { path = "../optimize" }
 review-render = { path = "../render", features = ["headless"] }

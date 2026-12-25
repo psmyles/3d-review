@@ -63,10 +63,6 @@ fn load(name: &str) -> Option<(ModelData, SourceExtras)> {
             skipping(format!("{name}: no capture in this build"));
             None
         }
-        Err(review_import::ImportError::UfbxUnavailable) => {
-            skipping("FBX import is unavailable");
-            None
-        }
         Err(error) => panic!("{name} is present but failed to load: {error}"),
     }
 }

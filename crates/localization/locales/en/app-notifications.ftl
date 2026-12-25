@@ -42,10 +42,9 @@ app-notifications-couldnt-read-properties =
     lost.
 # A file that loaded with parts the importer could not read left out - a malformed
 # animation key, blend shape or skin binding is dropped on its own rather than
-# failing the file. Each line under it is the importer's own description of one.
+# failing the file. Each line under it says what one of them was (labels-import).
 app-notifications-loaded-with-repairs =
     { $file } loaded, but some of it could not be read and was left out.
-app-notifications-import-repair-line = { $detail }
 
 # Import stages, shown on the loading card as the worker moves through them.
 # `import` keeps its own English `label()` for the profiling channel; these are

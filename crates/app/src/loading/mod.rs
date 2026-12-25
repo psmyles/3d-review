@@ -37,6 +37,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use review_import::ImportError;
+use review_labels::import::explain_import_error;
 use review_model::ModelData;
 use review_render::Renderer;
 use review_ui::ActivityId;
@@ -359,7 +360,7 @@ impl App {
                     self.notifications.error(
                         keys::app_notifications::CouldntLoad {
                             file: file_label(&path),
-                            detail: error.to_string(),
+                            detail: explain_import_error(&error),
                         }
                         .text(),
                     );

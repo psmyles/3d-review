@@ -1,50 +1,72 @@
-//! FBX import: the vendored-ufbx bridge behind a small, safe API.
+//! Model import: FBX through the vendored-ufbx bridge and glTF through our own
+//! reader, behind one small, safe API and one funnel (invariant 7).
 //!
 //! [`load_model`] is the whole of it for a batch caller; the viewer uses
 //! [`load_model_staged`] so the mesh reaches the screen before the measurements
 //! that do not affect it (each clip's motion envelope, the per-draw-group table)
 //! have been made, and [`load_model_with_progress`] to report a stage as it goes.
 //!
-//! Everything that touches C lives in the `#[cfg(has_ufbx)]` `ffi` module, which
-//! layers the `unsafe` into two small files and keeps the ~1500 lines of
-//! marshalling above them provably safe (invariant 9). Without
-//! `third_party/ufbx` the crate still builds and every load reports
-//! [`ImportError::UfbxUnavailable`].
+//! Everything that touches C lives in the `ffi` module, which layers the `unsafe`
+//! into two small files and keeps the ~1500 lines of marshalling above them
+//! provably safe (invariant 9).
+//!
+//! A file is somebody else's: whatever is in it, a load ends in a model or in an
+//! [`ImportError`], never in a panic the caller has to know about (`guard`).
 
 // Invariant 9, enforced: `unsafe` is refused crate-wide, and each leaf that
-// needs it — the bridge call, the pointer leaves, the Windows launch hint and
-// the Tracy allocator — opts in with a module-level `allow` that says why.
+// needs it - the bridge call, the pointer leaves, the Windows launch hint and
+// the Tracy allocator - opts in with a module-level `allow` that says why.
 #![deny(unsafe_code)]
 
+use std::io::Read;
 use std::path::Path;
 
 use review_model::{AnimContext, ModelData, SourceExtras};
 use thiserror::Error;
 
-#[cfg(has_ufbx)]
 mod ffi;
+mod funnel;
 pub mod gltf;
+mod guard;
 mod prof;
-// The funnel's repair step is ordinary safe Rust over `ModelData`, so it builds
-// (and its tests run) without the vendored ufbx; only `ffi` calls it.
-#[cfg_attr(not(has_ufbx), allow(dead_code))]
 mod repair;
 mod startup;
 mod tracy_alloc;
+mod warning;
 
+pub use guard::in_import;
 pub use startup::{StartupShow, startup_show};
 #[cfg(windows)]
 pub use startup::{show_window_maximized, show_window_minimized};
 pub use tracy_alloc::TracyAllocator;
+pub use warning::{GltfPart, ImportWarning};
 
+/// Why a file did not load. The variants a reader can do something about say
+/// which situation it is, for `review-labels` to put in words; `LoadFailed` is the
+/// parser's own diagnostic.
 #[derive(Debug, Error)]
 pub enum ImportError {
-    #[error("FBX import is unavailable until third_party/ufbx contains ufbx.c and ufbx.h")]
-    UfbxUnavailable,
-    #[error("unsupported file extension: {0}")]
+    /// A file of a type nothing here reads: its extension, empty when it has none.
+    #[error("unsupported file extension: {0:?}")]
     UnsupportedExtension(String),
+    /// What Git leaves in place of a large file it has not fetched.
+    #[error("the file is a Git LFS pointer, not the model")]
+    LfsPointer,
+    /// The file's meshes are packed with this glTF extension.
+    #[error("the file's meshes are compressed with {0}")]
+    GltfCompressed(String),
+    /// The file says it cannot be read without this glTF extension.
+    #[error("the file requires the glTF extension {0}")]
+    GltfExtension(String),
+    /// The file was read and has nothing in it: no mesh, no bone, no node at all.
+    #[error("there is nothing in the file")]
+    Empty,
     #[error("failed to load model: {0}")]
     LoadFailed(String),
+    /// The source-property capture could not be read; the model it was taken with
+    /// stands without it.
+    #[error("{0}")]
+    SourceProperties(String),
     #[error("the import was cancelled")]
     Cancelled,
 }
@@ -134,6 +156,89 @@ impl ImportProgress {
 /// be cheap and must not block: `app` throttles and forwards to the event loop.
 pub type ProgressSink<'a> = &'a dyn Fn(ImportProgress);
 
+/// What a load reads: a file on disk, or a file's bytes already in memory.
+#[derive(Clone, Copy)]
+pub(crate) enum Source<'a> {
+    Path(&'a Path),
+    /// `name` is the file's own path when it is known, or just its name: what the
+    /// model is named after, and what the files it names (textures, a `.gltf`'s
+    /// buffers) are found beside.
+    Bytes {
+        bytes: &'a [u8],
+        name: &'a Path,
+    },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Format {
+    Fbx,
+    Gltf,
+}
+
+impl<'a> Source<'a> {
+    /// The file's path, or the name its bytes came with.
+    pub(crate) fn name(self) -> &'a Path {
+        match self {
+            Self::Path(path) | Self::Bytes { name: path, .. } => path,
+        }
+    }
+
+    /// A file is what its extension says; bytes have none to trust, and are glTF
+    /// when they look it (a GLB header, or JSON) and FBX otherwise.
+    fn format(self) -> Result<Format, ImportError> {
+        match self {
+            Self::Path(path) => {
+                let extension = path
+                    .extension()
+                    .map(|extension| extension.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                if extension.eq_ignore_ascii_case("fbx") {
+                    Ok(Format::Fbx)
+                } else if is_gltf_extension(&extension) {
+                    Ok(Format::Gltf)
+                } else {
+                    Err(ImportError::UnsupportedExtension(extension))
+                }
+            }
+            Self::Bytes { bytes, .. } if gltf::sniff(bytes) => Ok(Format::Gltf),
+            Self::Bytes { .. } => Ok(Format::Fbx),
+        }
+    }
+
+    /// Whether this is the text Git leaves in place of a file it keeps in LFS and
+    /// has not fetched: the usual reason a model in a fresh checkout is not one.
+    fn is_lfs_pointer(self) -> bool {
+        const HEAD: &[u8] = b"version https://git-lfs.github.com/spec/";
+        match self {
+            Self::Path(path) => {
+                let mut head = [0u8; HEAD.len()];
+                std::fs::File::open(path)
+                    .and_then(|mut file| file.read_exact(&mut head))
+                    .is_ok_and(|()| head == HEAD)
+            }
+            Self::Bytes { bytes, .. } => bytes.starts_with(HEAD),
+        }
+    }
+}
+
+/// The one way in, whatever the format and wherever the bytes are.
+fn open(
+    source: Source<'_>,
+    progress: ProgressSink<'_>,
+    capture_extras: bool,
+    cancel: Option<&CancelToken>,
+) -> Result<StagedImport, ImportError> {
+    let format = source.format()?;
+    guard::guarded(|| match format {
+        Format::Fbx => ffi::load_fbx(source, progress, capture_extras, cancel),
+        Format::Gltf => gltf::load(source, progress, cancel),
+    })
+    .map_err(|error| match error {
+        ImportError::LoadFailed(_) if source.is_lfs_pointer() => ImportError::LfsPointer,
+        error => error,
+    })
+}
+
 /// Import `path` completely, reporting nothing: the drawable model plus every
 /// measurement [`load_model_with_progress`] leaves for the caller. What a test or
 /// a batch tool wants; the viewer takes the staged path instead, so it can put
@@ -144,9 +249,9 @@ pub fn load_model(path: impl AsRef<Path>) -> Result<ModelData, ImportError> {
     Ok(model)
 }
 
-/// [`load_model`] plus the source-property capture: the complete import, for
-/// tests, batch callers and anything that will re-export. `None` extras means
-/// the capture was unavailable, never that the file had nothing to capture.
+/// [`load_model`] plus the source-property capture, for tests: one that cannot
+/// be read fails here, where [`StagedImport::finish`] only says so. `None` extras
+/// means the format has no capture (glTF).
 pub fn load_model_full(
     path: impl AsRef<Path>,
 ) -> Result<(ModelData, Option<SourceExtras>), ImportError> {
@@ -158,16 +263,45 @@ pub fn load_model_full(
 
 /// A drawable model plus the source-property capture still waiting to be
 /// marshaled. See [`load_model_staged`].
+#[derive(Debug)]
 pub struct StagedImport {
     pub model: ModelData,
     pub extras: PendingExtras,
 }
 
+/// A model read whole: see [`StagedImport::finish`].
+#[derive(Debug)]
+pub struct Import {
+    pub model: ModelData,
+    pub extras: Option<SourceExtras>,
+    pub warnings: Vec<ImportWarning>,
+}
+
 impl StagedImport {
     /// What the import had to leave out to load the model at all — see
     /// [`PendingExtras::warnings`].
-    pub fn warnings(&self) -> &[String] {
+    pub fn warnings(&self) -> &[ImportWarning] {
         self.extras.warnings()
+    }
+
+    /// The rest of the import, at once: what a caller with no screen to put the
+    /// model on first wants. A source-property capture that cannot be read costs
+    /// the model nothing; it is one more warning.
+    pub fn finish(self) -> Import {
+        let Self { mut model, extras } = self;
+        model.stats.gpu_vertex_count = model.count_gpu_vertices();
+        let mut warnings = extras.warnings().to_vec();
+        let extras = extras.marshal(&model).unwrap_or_else(|error| {
+            warnings.push(ImportWarning::SourceProperties {
+                reason: error.to_string(),
+            });
+            None
+        });
+        Import {
+            model,
+            extras,
+            warnings,
+        }
     }
 }
 
@@ -177,38 +311,23 @@ impl StagedImport {
 /// `app` does *after* it has published the model, so the viewport shows the
 /// mesh first and the properties stream in behind it. The C buffers are freed
 /// when this is marshaled or dropped, on every path.
+#[derive(Default)]
 pub struct PendingExtras {
-    #[cfg(has_ufbx)]
     handle: Option<ffi::ExtrasHandle>,
     /// Why the bridge dropped the capture, when it did: the model loaded, and
     /// `marshal` reports this rather than publishing nothing in silence.
-    #[cfg(has_ufbx)]
     dropped: Option<String>,
-    /// What the import left out so the model could load at all: an animation
-    /// key, a blend shape or a skin binding whose values were not numbers, an
-    /// optional mesh layer whose values could not be read. One sentence each.
-    warnings: Vec<String>,
+    /// What the import left out so the model could load at all.
+    warnings: Vec<ImportWarning>,
 }
 
 impl PendingExtras {
     /// Nothing captured, but these warnings to pass on: a glTF import, which
     /// has no FBX property capture and keeps what it needs on the model.
-    pub fn with_warnings(warnings: Vec<String>) -> Self {
+    pub fn with_warnings(warnings: Vec<ImportWarning>) -> Self {
         Self {
             warnings,
-            ..Self::none()
-        }
-    }
-
-    /// Nothing captured (a build without vendored ufbx, or a caller that
-    /// declined the capture).
-    pub fn none() -> Self {
-        Self {
-            #[cfg(has_ufbx)]
-            handle: None,
-            #[cfg(has_ufbx)]
-            dropped: None,
-            warnings: Vec::new(),
+            ..Self::default()
         }
     }
 
@@ -216,9 +335,7 @@ impl PendingExtras {
     /// load it at all — a malformed animation key, blend shape or skin binding is
     /// dropped on its own rather than failing the whole file, and this is the
     /// record of it, for the caller to show. Empty for a file that loaded whole.
-    /// English diagnostics, like [`ImportError`]'s: a caller showing them passes
-    /// each through as a message variable.
-    pub fn warnings(&self) -> &[String] {
+    pub fn warnings(&self) -> &[ImportWarning] {
         &self.warnings
     }
 
@@ -228,24 +345,13 @@ impl PendingExtras {
     /// bridge had to drop it (out of memory, a count past its limits), in which
     /// case nothing is published and the model stands without it.
     pub fn marshal(self, model: &ModelData) -> Result<Option<SourceExtras>, ImportError> {
-        #[cfg(has_ufbx)]
-        {
-            let _z = crate::prof::zone!("Marshal Extras");
-            if let Some(reason) = self.dropped {
-                return Err(ImportError::LoadFailed(format!(
-                    "source properties: {reason}"
-                )));
-            }
-            match self.handle {
-                Some(handle) => handle.marshal(model).map(Some),
-                None => Ok(None),
-            }
+        let _z = crate::prof::zone!("Marshal Extras");
+        if let Some(reason) = self.dropped {
+            return Err(ImportError::SourceProperties(reason));
         }
-        #[cfg(not(has_ufbx))]
-        {
-            let _ = model;
-            Ok(None)
-        }
+        self.handle
+            .map(|handle| guard::guarded(|| handle.marshal(model)))
+            .transpose()
     }
 }
 
@@ -276,21 +382,18 @@ pub fn load_model_staged_cancellable(
     progress: ProgressSink<'_>,
     cancel: Option<&CancelToken>,
 ) -> Result<StagedImport, ImportError> {
-    let path = path.as_ref();
-    match path.extension().and_then(|extension| extension.to_str()) {
-        Some(extension) if extension.eq_ignore_ascii_case("fbx") => {
-            load_fbx_staged(path, progress, cancel)
-        }
-        Some(extension) if is_gltf_extension(extension) => {
-            let (model, warnings) = gltf::load_path(path, progress, cancel)?;
-            Ok(StagedImport {
-                model,
-                extras: PendingExtras::with_warnings(warnings),
-            })
-        }
-        Some(extension) => Err(ImportError::UnsupportedExtension(extension.to_owned())),
-        None => Err(ImportError::UnsupportedExtension("<none>".to_owned())),
-    }
+    open(Source::Path(path.as_ref()), progress, true, cancel)
+}
+
+/// [`load_model_staged`] over a file already in memory — what a shell extension
+/// is handed, which gets the file's bytes as a stream rather than its path.
+/// `name` is the file's own path when the caller knows it, or just its name: the
+/// model is named after it, and the files it names are found beside it.
+pub fn load_model_staged_from_bytes(
+    bytes: &[u8],
+    name: &Path,
+) -> Result<StagedImport, ImportError> {
+    open(Source::Bytes { bytes, name }, &|_| {}, true, None)
 }
 
 /// Import `path` as far as *drawable*, reporting each stage to `progress` as it
@@ -316,49 +419,7 @@ pub fn load_model_with_progress(
     path: impl AsRef<Path>,
     progress: ProgressSink<'_>,
 ) -> Result<ModelData, ImportError> {
-    let path = path.as_ref();
-    match path.extension().and_then(|extension| extension.to_str()) {
-        Some(extension) if extension.eq_ignore_ascii_case("fbx") => load_fbx(path, progress),
-        Some(extension) if is_gltf_extension(extension) => {
-            gltf::load_path(path, progress, None).map(|(model, _)| model)
-        }
-        Some(extension) => Err(ImportError::UnsupportedExtension(extension.to_owned())),
-        None => Err(ImportError::UnsupportedExtension("<none>".to_owned())),
-    }
-}
-
-/// [`load_model_full`] over a file already in memory — what a shell extension
-/// is handed, which gets the file's bytes as a stream rather than its path.
-/// `name` is the file's own path when the caller knows it, or just its name:
-/// the model is named after it, and relative texture paths resolve against
-/// its directory. The bytes are glTF when they look it (a GLB header, or JSON),
-/// and FBX otherwise; there is no extension to trust.
-pub fn load_model_full_from_bytes(
-    bytes: &[u8],
-    name: &Path,
-) -> Result<(ModelData, Option<SourceExtras>), ImportError> {
-    if gltf::sniff(bytes) {
-        let directory = name
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty());
-        let (mut model, _) = gltf::load_bytes(bytes, name, directory, &|_| {}, None)?;
-        model.stats.gpu_vertex_count = model.count_gpu_vertices();
-        return Ok((model, None));
-    }
-    #[cfg(has_ufbx)]
-    {
-        let StagedImport { mut model, extras } =
-            ffi::load_fbx(ffi::FbxInput::Bytes { bytes, name }, &|_| {}, true, None)?;
-        model.stats.gpu_vertex_count = model.count_gpu_vertices();
-        let extras = extras.marshal(&model)?;
-        Ok((model, extras))
-    }
-
-    #[cfg(not(has_ufbx))]
-    {
-        let _ = (bytes, name);
-        Err(ImportError::UfbxUnavailable)
-    }
+    open(Source::Path(path.as_ref()), progress, false, None).map(|staged| staged.model)
 }
 
 /// Whether `extension` names a format this crate reads: `fbx`, `gltf` or
@@ -370,34 +431,6 @@ pub fn is_supported_extension(extension: &str) -> bool {
 /// `gltf` or `glb`, in any case.
 pub fn is_gltf_extension(extension: &str) -> bool {
     extension.eq_ignore_ascii_case("gltf") || extension.eq_ignore_ascii_case("glb")
-}
-
-pub fn load_fbx(_path: &Path, _progress: ProgressSink<'_>) -> Result<ModelData, ImportError> {
-    #[cfg(has_ufbx)]
-    {
-        ffi::load_fbx(ffi::FbxInput::Path(_path), _progress, false, None).map(|staged| staged.model)
-    }
-
-    #[cfg(not(has_ufbx))]
-    {
-        Err(ImportError::UfbxUnavailable)
-    }
-}
-
-fn load_fbx_staged(
-    _path: &Path,
-    _progress: ProgressSink<'_>,
-    _cancel: Option<&CancelToken>,
-) -> Result<StagedImport, ImportError> {
-    #[cfg(has_ufbx)]
-    {
-        ffi::load_fbx(ffi::FbxInput::Path(_path), _progress, true, _cancel)
-    }
-
-    #[cfg(not(has_ufbx))]
-    {
-        Err(ImportError::UfbxUnavailable)
-    }
 }
 
 /// Each clip's motion envelope — the union of the posed mesh's bounds over every

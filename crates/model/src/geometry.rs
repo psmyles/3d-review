@@ -46,9 +46,14 @@ impl Bounds {
         max: Vec3::splat(f32::NEG_INFINITY),
     };
 
+    /// Grow to hold `point`. One that is not a number, or is infinite, is no
+    /// place at all and is passed over: taken in, a single one in a mesh of a
+    /// million would leave nothing to frame.
     pub fn include_point(&mut self, point: Vec3) {
-        self.min = self.min.min(point);
-        self.max = self.max.max(point);
+        if point.is_finite() {
+            self.min = self.min.min(point);
+            self.max = self.max.max(point);
+        }
     }
 
     pub fn center(self) -> Vec3 {

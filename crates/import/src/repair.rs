@@ -8,8 +8,8 @@
 //! word, but refusing the *file* for it contradicts the policy the bridge already
 //! follows for skin weights and for a stack ufbx cannot bake: one broken piece
 //! costs that piece, not the model. So before the guard runs, each piece the
-//! guard would refuse is taken out on its own, and a sentence saying so is handed
-//! back for the caller to show:
+//! guard would refuse is taken out on its own, and an [`ImportWarning`] saying so
+//! is handed back for the caller to show:
 //!
 //! * an animation key whose time or value is not a number is dropped (its
 //!   neighbours still hold the channel), and a channel whose keys still run
@@ -34,10 +34,12 @@
 use glam::{Mat4, Quat, Vec3};
 use review_model::{AnimationClip, Key, ModelData, MorphData, SkinData};
 
+use crate::ImportWarning;
+
 /// Repair every piece of `model`'s deform data [`ModelData::validate_deform`]
-/// would refuse for a value the file got wrong, returning one sentence per
+/// would refuse for a value the file got wrong, returning one warning per
 /// repair. Empty for a file that needed none.
-pub(crate) fn repair_deform(model: &mut ModelData) -> Vec<String> {
+pub(crate) fn repair_deform(model: &mut ModelData) -> Vec<ImportWarning> {
     let mut warnings = Vec::new();
     for clip in &mut model.animations {
         repair_clip(clip, &mut warnings);
@@ -62,7 +64,7 @@ fn keep_finite_keys<T>(keys: &mut Vec<Key<T>>, finite: impl Fn(&T) -> bool) -> u
     before - keys.len()
 }
 
-fn repair_clip(clip: &mut AnimationClip, warnings: &mut Vec<String>) {
+fn repair_clip(clip: &mut AnimationClip, warnings: &mut Vec<ImportWarning>) {
     let mut dropped = 0usize;
     for track in &mut clip.tracks {
         dropped += keep_finite_keys(&mut track.translation, |value: &Vec3| value.is_finite());
@@ -73,10 +75,10 @@ fn repair_clip(clip: &mut AnimationClip, warnings: &mut Vec<String>) {
         dropped += keep_finite_keys(&mut track.keys, |value: &f32| value.is_finite());
     }
     if dropped > 0 {
-        warnings.push(format!(
-            "clip '{}': {dropped} animation key(s) whose time or value was not a number were left out",
-            clip.name
-        ));
+        warnings.push(ImportWarning::ClipKeys {
+            clip: clip.name.clone(),
+            keys: dropped,
+        });
     }
 
     let declared = (clip.time_begin, clip.time_end);
@@ -86,11 +88,9 @@ fn repair_clip(clip: &mut AnimationClip, warnings: &mut Vec<String>) {
         let (begin, end) = key_range(clip).unwrap_or((0.0, 0.0));
         clip.time_begin = begin;
         clip.time_end = end;
-        warnings.push(format!(
-            "clip '{}': its declared time range {}..{} is not a range, so it plays over its keys \
-             ({begin}..{end}) instead",
-            clip.name, declared.0, declared.1
-        ));
+        warnings.push(ImportWarning::ClipRange {
+            clip: clip.name.clone(),
+        });
     }
 }
 
@@ -118,7 +118,7 @@ fn key_range(clip: &AnimationClip) -> Option<(f64, f64)> {
     })
 }
 
-fn repair_morph(morph: &mut MorphData, warnings: &mut Vec<String>) {
+fn repair_morph(morph: &mut MorphData, warnings: &mut Vec<ImportWarning>) {
     // A shape with any offset that is not a number: every offset of it goes.
     let mut broken = vec![false; morph.shapes.len()];
     for (index, &shape) in morph.shape.iter().enumerate() {
@@ -164,10 +164,9 @@ fn repair_morph(morph: &mut MorphData, warnings: &mut Vec<String>) {
             morph.position = position;
             morph.normal = normal;
             for (index, _) in broken.iter().enumerate().filter(|(_, flag)| **flag) {
-                warnings.push(format!(
-                    "blend shape '{}': offsets that were not numbers, so the shape was left out",
-                    morph.shapes[index].name
-                ));
+                warnings.push(ImportWarning::BlendShape {
+                    shape: morph.shapes[index].name.clone(),
+                });
             }
         }
     }
@@ -175,27 +174,24 @@ fn repair_morph(morph: &mut MorphData, warnings: &mut Vec<String>) {
     for channel in &mut morph.channels {
         if !channel.rest_weight.is_finite() {
             channel.rest_weight = 0.0;
-            warnings.push(format!(
-                "blend-shape channel '{}': its weight was not a number and rests at 0",
-                channel.name
-            ));
+            warnings.push(ImportWarning::BlendWeight {
+                channel: channel.name.clone(),
+            });
         }
         let before = channel.keyframes.len();
         channel
             .keyframes
             .retain(|keyframe| keyframe.target_weight.is_finite());
         if channel.keyframes.len() < before {
-            warnings.push(format!(
-                "blend-shape channel '{}': {} in-between target(s) whose weight was not a number \
-                 were left out",
-                channel.name,
-                before - channel.keyframes.len()
-            ));
+            warnings.push(ImportWarning::InBetweens {
+                channel: channel.name.clone(),
+                targets: before - channel.keyframes.len(),
+            });
         }
     }
 }
 
-fn repair_skin(skin: &mut SkinData, warnings: &mut Vec<String>) {
+fn repair_skin(skin: &mut SkinData, warnings: &mut Vec<ImportWarning>) {
     let broken: Vec<bool> = skin
         .clusters
         .iter()
@@ -238,11 +234,9 @@ fn repair_skin(skin: &mut SkinData, warnings: &mut Vec<String>) {
         .filter(|(_, flag)| **flag)
     {
         cluster.world_to_bone_bind = Mat4::IDENTITY;
-        warnings.push(format!(
-            "skin cluster '{}': its bind matrix was not a number, so its bone no longer moves \
-             the mesh",
-            cluster.name
-        ));
+        warnings.push(ImportWarning::BindMatrix {
+            bone: cluster.name.clone(),
+        });
     }
 }
 
@@ -294,8 +288,13 @@ mod tests {
         let warnings = repair_deform(&mut model);
         assert_eq!(model.validate_deform(), Ok(()));
         assert_eq!(model.animations[0].tracks[0].translation.len(), 2);
-        assert_eq!(warnings.len(), 1, "{warnings:?}");
-        assert!(warnings[0].contains("Walk") && warnings[0].contains('2'));
+        assert_eq!(
+            warnings,
+            [ImportWarning::ClipKeys {
+                clip: "Walk".to_owned(),
+                keys: 2
+            }]
+        );
     }
 
     #[test]
@@ -323,7 +322,10 @@ mod tests {
             (0.0, 1.0),
             "a sound range is left alone"
         );
-        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        let range = ImportWarning::ClipRange {
+            clip: "Take".to_owned(),
+        };
+        assert_eq!(warnings, [range.clone(), range]);
     }
 
     #[test]
@@ -388,7 +390,21 @@ mod tests {
         assert_eq!(morph.position, vec![Vec3::X]);
         assert_eq!(morph.channels[0].rest_weight, 0.0);
         assert_eq!(morph.channels[1].keyframes.len(), 1);
-        assert_eq!(warnings.len(), 3, "{warnings:?}");
+        assert_eq!(
+            warnings,
+            [
+                ImportWarning::BlendShape {
+                    shape: "frown".to_owned()
+                },
+                ImportWarning::BlendWeight {
+                    channel: "smile".to_owned()
+                },
+                ImportWarning::InBetweens {
+                    channel: "frown".to_owned(),
+                    targets: 1
+                },
+            ]
+        );
     }
 
     #[test]
@@ -428,8 +444,12 @@ mod tests {
         assert_eq!(skin.bones, vec![1]);
         assert_eq!(skin.influence_cluster, vec![0]);
         assert_eq!(skin.clusters[1].world_to_bone_bind, Mat4::IDENTITY);
-        assert_eq!(warnings.len(), 1, "{warnings:?}");
-        assert!(warnings[0].contains("bone2"));
+        assert_eq!(
+            warnings,
+            [ImportWarning::BindMatrix {
+                bone: "bone2".to_owned()
+            }]
+        );
     }
 
     #[test]
