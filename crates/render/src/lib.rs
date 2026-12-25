@@ -559,7 +559,8 @@ impl Renderer {
     /// that advanced it, or a single-event redraw would report the state from before
     /// its own reset and the average would stall at one sample.
     ///
-    /// False whenever AO is off, the view is one of the flat data-inspection ones or an
+    /// False whenever AO is off, no shaded surface is drawn (Unlit or Wireframe shading,
+    /// every part hidden), the view is one of the flat data-inspection ones or an
     /// overdraw view, the frame drew no 3D view at all (the UV and Tex viewports), or
     /// the result has already converged — whatever an earlier frame was doing, since
     /// every render entry point idles the averages before deciding which of them run.

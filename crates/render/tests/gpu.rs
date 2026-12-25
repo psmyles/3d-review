@@ -579,6 +579,7 @@ fn the_occlusion_follows_what_a_material_cuts_away() {
     };
     let wall = tiled_wall(2);
     stage.look.gtao.enabled = true;
+    stage.look.debug.shading_mode = ShadingMode::Shaded;
     stage.renderer.set_model_materials(&wall.materials);
     stage.draw_until_settled(&wall);
 
@@ -620,6 +621,41 @@ fn the_occlusion_follows_what_a_material_cuts_away() {
         stage.draw_flat(&wall);
         assert_eq!(stage.renderer.is_ao_converging(), starts_over, "{name}");
         stage.draw_until_settled(&wall);
+    }
+}
+
+/// Only the ambient light of a shaded surface is darkened, so a view without one has no
+/// occlusion to work out, and none to go on drawing frames for.
+#[test]
+fn the_occlusion_is_worked_out_only_for_a_shaded_surface() {
+    let Some(mut stage) = Stage::new(64, 64) else {
+        return;
+    };
+    let wall = tiled_wall(2);
+    stage.look.gtao.enabled = true;
+    stage.renderer.set_model_materials(&wall.materials);
+    for (view, shading_mode, hidden, darkens) in [
+        ("shaded", ShadingMode::Shaded, &[][..], true),
+        ("all of it hidden", ShadingMode::Shaded, &[0], false),
+        ("unlit", ShadingMode::Unlit, &[], false),
+        ("wireframe", ShadingMode::Wireframe, &[], false),
+    ] {
+        stage.look.debug.shading_mode = shading_mode;
+        // Its first frame starts the average over, so one that is still being worked
+        // out cannot have settled.
+        stage.look.gtao.radius += 0.1;
+        stage
+            .draw(|renderer, frame, look| {
+                renderer.render_scene(
+                    frame,
+                    &SceneFrame {
+                        hidden_meshes: hidden,
+                        ..SceneFrame::new(&wall, 1, look)
+                    },
+                )
+            })
+            .expect("the scene draws");
+        assert_eq!(stage.renderer.is_ao_converging(), darkens, "{view}");
     }
 }
 

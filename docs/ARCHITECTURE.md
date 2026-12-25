@@ -787,8 +787,8 @@ overlay is drawn stays in its panel's settings, so no value is kept twice.
 **View rules.** `state/view_rules.rs` is the one table of which view settings
 the view on screen overrides: an overdraw count replaces the frame, Wireframe
 Only draws no surface, the flat views (Buffers, Skin Weights, the density maps)
-skip lighting, tone mapping and occlusion, Unlit skips lighting, and the skybox
-(drawn only with IBL on, `EnvironmentSettings::draws_skybox`) covers the
+skip lighting, tone mapping and occlusion, Unlit skips lighting and occlusion, and
+the skybox (drawn only with IBL on, `EnvironmentSettings::draws_skybox`) covers the
 background colour. `UiState::overridden(ViewControl)` answers it; the
 toolbar and status bar draw an overridden tile dimmed and unlit through
 `widgets::view_toggle` / `option_toggle` (left click withheld, right-click still
