@@ -73,7 +73,7 @@ One `impl App` block per concern, one file each:
 | `jobs.rs` | The work with a Working card: starting it, its card, its Cancel |
 | `redraw.rs` | Redraw pacing — `RedrawScheduler` and the `about_to_wait` body that drives it |
 | `frame.rs` | One frame, start to finish: the egui pass, when the next one is due, and `paint` - what the scene is drawn from (`SceneInputs`), what the workspace fills the viewport with (`ViewportContents`), and handing both to the renderer. Also the camera-animation tick and the GPU fault reports |
-| `input.rs` | Pointer / scroll / resize / pinch routing, the camera each gesture moves (`camera_at`, the view it was made in), the framing area (`sync_framing_area`, every frame from the chrome just laid out) |
+| `input.rs` | Pointer / scroll (a wheel zooms, two fingers pan) / resize / pinch routing, the camera each gesture moves (`camera_at`, the view it was made in), the framing area (`sync_framing_area`, every frame from the chrome just laid out) |
 | `pointer.rs` | What the pointer is doing: where it is, and the button held on it as a click, a double-click or a `Drag`, which keeps the camera it was started on |
 | `shortcuts.rs` | Keyboard dispatch. The keys that work alone are `ui`'s `shortcut` constants, which the tooltips name too. A key press is a shortcut unless the interface needs it (`ui`'s `keyboard_use`): while a text field is typed into, none is; while another control has the focus or a menu is open, all but `Space`, `Enter` and `Esc` are |
 | `flycam.rs` | The RMB-held WASD/QE flycam: held-key direction bits, integrated once per frame |
@@ -1923,7 +1923,7 @@ one settled.
 | D13 | Windows first, then macOS: the shared code and the gate risk were in the Windows migration, and the Mac is leaves plus packaging. |
 | D14 | A model opened from Finder arrives as an Apple event, not `argv[1]`; without the open hook the file association does nothing. |
 | D15 | The macOS menu bar is a second door onto the existing commands, never a second implementation; its items route through the event loop rather than acting in the callback. |
-| D16 | Trackpad pinch zooms the camera. A pinch delta is a scale *fraction*, so its constant is what a whole gesture is worth, not a per-notch step. |
+| D16 | Trackpad pinch zooms the camera. A pinch delta is a scale *fraction*, so its constant is what a whole gesture is worth, not a per-notch step. Two fingers sliding pan it, in every viewport of the viewer; a wheel zooms. `Pointer::scrolled_by_fingers` tells them apart, by the beginning and end only fingers have (GOTCHAS, The chrome). |
 | D17 | Window placement is saved under the OS config directory (`%APPDATA%\3D Review`, `~/Library/Application Support/3D Review`). |
 | D18 | GPU timing is a per-OS leaf beside the device (timestamp and disjoint queries), since sokol has no notion of it. |
 | D19 | The IBL precompute is offline only, behind the `bake` feature, on a headless sokol device; image readback is another per-OS leaf. |

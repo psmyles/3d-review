@@ -10,16 +10,18 @@ labels on screen show whichever one applies to you.
 looks around, and while you hold it you can fly with `W` `A` `S` `D` and `Q`
 `E`; the wheel changes the flying speed. Middle-drag slides the view, and so
 does Shift with right-drag. The wheel zooms, and so does Alt with right-drag.
-Double-clicking the empty view opens a file.
+Double-clicking an empty spot frames the model, as `F` does. Before a model is
+open, it opens a file.
 
 In [Select mode](selection.md) a left **click** - a press and release that does
 not move - picks whatever is under the pointer, while left-**drag** still turns
 the camera. Primary-click adds or removes a part, and Shift-click adds one.
 
 **UV and Texture viewports** - left-drag slides, right-drag zooms, and the
-wheel zooms.
+wheel zooms. Double-clicking fits the layout or the image to the view.
 
-Pinching on a trackpad zooms in all three.
+**Trackpad** - on a Mac, sliding two fingers slides the view and pinching zooms, in
+all three. On Windows, two fingers do what the mouse wheel does.
 
 **Outliner** - Primary-click adds a row to the selection or takes it out, and
 Shift-click takes every row up to the one you click. Primary-click on a part's eye

@@ -12,6 +12,9 @@ mouse.
 - **The mouse wheel** moves closer or further away. Alt plus right-drag does the
   same. This is called zooming.
 
+On a Mac's trackpad, one finger pressed down and dragged orbits, two fingers
+sliding pan, and a pinch zooms, so you don't need a mouse.
+
 Camera moves glide over about a third of a second instead of jumping, so it
 always stays clear which way the model turned.
 
@@ -39,6 +42,7 @@ Framing means moving the camera so the thing you care about fills the view.
 
 - `F` frames the whole model. If you have selected a part, it frames that part
   instead; press `F` again to go back to the whole model.
+- **Double-clicking an empty spot**, anywhere the model isn't, does the same as `F`.
 - `R` returns the camera to where it started.
 
 The model is framed in the part of the viewport the panels and bars leave

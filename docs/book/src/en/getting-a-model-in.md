@@ -19,7 +19,7 @@ There are four ways to open a file:
 - Press the open shortcut (see [Keyboard and mouse](keyboard.md)), or choose
   **Open File...** from [the menu](menu.md), to get a file dialog. You can
   pick more than one file in it.
-- Double-click the empty view.
+- Double-click the view before any model is open.
 - Open the file from your desktop. On Windows the installer teaches the system
   that 3D Review opens `.fbx`, `.glb` and `.gltf` files; on macOS the app offers
   itself in Finder's Open With menu. You can also give the file path on the command

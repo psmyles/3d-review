@@ -206,21 +206,16 @@ impl App {
         // apply; only F / R, which reframe the 2D UV view.
         if self.ui.mode == WorkspaceMode::Uv {
             if event.state == ElementState::Pressed && refits(&key) {
-                if let Some(renderer) = self.renderer.as_mut() {
-                    renderer.reset_uv_camera();
-                }
-                self.redraw.requested = true;
+                self.frame_view();
             }
             return;
         }
 
         // The Tex workspace is a pure-egui 2D viewer; only F / R apply, refitting
-        // the image. The request makes the texture view ease to the fitted view on
-        // its next paint (the animated counterpart of the zoom-readout toggle).
+        // the image.
         if self.ui.mode == WorkspaceMode::Texture {
             if event.state == ElementState::Pressed && refits(&key) {
-                self.ui.texture_view.request = Some(TexViewRequest::Fit);
-                self.redraw.requested = true;
+                self.frame_view();
             }
             return;
         }
@@ -280,15 +275,7 @@ impl App {
                     self.set_hover(None);
                 }
             }
-            shortcut::FRAME => {
-                // In Aud with a finding focused, F frames its offenders.
-                let framed = self.ui.mode == WorkspaceMode::Aud
-                    && !self.audit.highlight.is_empty()
-                    && self.frame_audit_focus();
-                if !framed {
-                    self.frame_camera_on_key();
-                }
-            }
+            shortcut::FRAME => self.frame_view(),
             // Single-frame stepping through the selected clip (pauses playback).
             shortcut::PREVIOUS_FRAME | shortcut::NEXT_FRAME => {
                 if !self.ui.mode.shows_pose() || self.ui.animation.selected_clip.is_none() {
@@ -308,17 +295,44 @@ impl App {
         self.redraw.requested = true;
     }
 
-    /// Frame the camera on `F`.
-    fn frame_camera_on_key(&mut self) {
+    /// The frame command: `F`, and a double-click on an empty spot. What it frames
+    /// is the workspace's own.
+    pub(crate) fn frame_view(&mut self) {
+        match self.ui.mode {
+            WorkspaceMode::Uv => {
+                if let Some(renderer) = self.renderer.as_mut() {
+                    renderer.reset_uv_camera();
+                }
+            }
+            // The request makes the texture view ease to the fitted view on its next
+            // paint (the animated counterpart of the zoom-readout toggle).
+            WorkspaceMode::Texture => {
+                self.ui.texture_view.request = Some(TexViewRequest::Fit);
+            }
+            WorkspaceMode::ThreeD | WorkspaceMode::Opt | WorkspaceMode::Aud => {
+                // In Aud with a finding focused, its offenders are framed.
+                let framed = self.ui.mode == WorkspaceMode::Aud
+                    && !self.audit.highlight.is_empty()
+                    && self.frame_audit_focus();
+                if !framed {
+                    self.frame_scene();
+                }
+            }
+        }
+        self.redraw.requested = true;
+    }
+
+    /// Frame the scene's camera on the selected parts or the whole model.
+    fn frame_scene(&mut self) {
         let target = self.next_framing();
         if let (Some(renderer), Some(bounds)) = (self.renderer.as_mut(), target) {
             renderer.animate_camera_to_bounds(bounds);
         }
     }
 
-    /// What the next `F` frames. With a mesh part (a node) selected, successive
-    /// presses alternate between just that part and the whole model; otherwise
-    /// (nothing, or a material, selected) it is always the whole model.
+    /// What the next frame command frames. With a mesh part (a node) selected,
+    /// successive ones alternate between just that part and the whole model;
+    /// otherwise (nothing, or a material, selected) it is always the whole model.
     fn next_framing(&mut self) -> Option<Bounds> {
         // `ui.bounds` is the selected clip's motion envelope while a clip is
         // selected, else the model's own bounds — so F frames the whole motion

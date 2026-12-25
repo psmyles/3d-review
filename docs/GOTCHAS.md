@@ -1655,6 +1655,22 @@ neither maximized nor not - winit's flag reads false - so the saved placement
 keeps the maximized state last sampled outside a minimize, or a maximized window
 closed from the taskbar reopens normal.
 
+### A pixel scroll delta is not proof of a trackpad
+
+winit's `MouseScrollDelta::PixelDelta` reads as "a trackpad", and on macOS a mouse
+with a smooth-scrolling wheel sends it too. Panning on every pixel delta would take
+the zoom away from those mice. What only fingers have is a beginning and an end
+(`TouchPhase::Started` / `Ended`, and a second pair for the momentum after they
+lift); a wheel's events are all `Moved`. `Pointer::scrolled_by_fingers`
+(`app/pointer.rs`) keeps track, and has to see every scroll event, the ones egui
+consumed included, or it misses the beginning. A Magic Mouse's surface counts as
+fingers.
+
+On Windows nothing in the event helps: winit 0.30 turns `WM_MOUSEWHEEL` into a
+`LineDelta` that is always `Moved`, from a touchpad as from a wheel, and a touchpad's
+pinch into the same with Ctrl held. So there two fingers zoom, and Shift with
+right-drag is the pan a touchpad has.
+
 ## Loading, undo and the Opt run
 
 ### The undo baseline is taken last

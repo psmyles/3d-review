@@ -9,7 +9,7 @@
 use std::time::{Duration, Instant};
 
 use glam::Vec2;
-use winit::event::MouseButton;
+use winit::event::{MouseButton, MouseScrollDelta, TouchPhase};
 use winit::keyboard::ModifiersState;
 
 /// How far the pointer may move between press and release and still count as a
@@ -85,6 +85,14 @@ pub(crate) struct Drag {
     pub(crate) camera: ViewCamera,
 }
 
+/// The left button down in the viewport, while a click could still come of it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Press {
+    pub(crate) position: Vec2,
+    /// Whether it is the second of a double-click.
+    pub(crate) double: bool,
+}
+
 /// The pointer, as the window's events have it so far. Positions are physical
 /// pixels from the window's top left corner.
 #[derive(Debug, Default)]
@@ -104,13 +112,17 @@ pub(crate) struct Pointer {
     /// Dropped as soon as the pointer moves far enough to be a drag, which is what
     /// lets the same button orbit and select without either taking the other's
     /// gesture.
-    pub(crate) press: Option<Vec2>,
-    /// When and where the left button last went down.
+    pub(crate) press: Option<Press>,
+    /// When and where the left button last went down, unless that finished a
+    /// double-click: a third press starts over.
     last_press: Option<(Instant, Vec2)>,
     /// A position whose hover has not been resolved yet. `CursorMoved` can fire many
     /// times between frames and only the last position matters, so the cast is
     /// deferred to once per event batch.
     pub(crate) hover: Option<Vec2>,
+    /// Whether a two-finger scroll is under way on a trackpad, or still gliding
+    /// after the fingers left it. See [`Self::scrolled_by_fingers`].
+    finger_scroll: bool,
 }
 
 impl Pointer {
@@ -119,20 +131,16 @@ impl Pointer {
         self.drag.is_some() || self.proposed.is_some()
     }
 
-    /// The left button went down at `position`; a click could come of it when
-    /// `clickable`.
-    pub(crate) fn pressed(&mut self, position: Vec2, clickable: bool, now: Instant) {
-        self.last_press = Some((now, position));
-        self.press = clickable.then_some(position);
-    }
-
-    /// Whether a left press `now` would be the second of a double-click.
-    pub(crate) fn is_double_click(&self, now: Instant) -> bool {
-        let (Some((at, first)), Some(position)) = (self.last_press, self.position) else {
-            return false;
-        };
-        now.duration_since(at) <= DOUBLE_CLICK_MAX_INTERVAL
-            && position.distance(first) <= DOUBLE_CLICK_MAX_DISTANCE_PX
+    /// The left button went down at `position`. Answers whether that is the second
+    /// press of a double-click.
+    pub(crate) fn pressed(&mut self, position: Vec2, now: Instant) -> bool {
+        let double = self.last_press.is_some_and(|(at, first)| {
+            now.duration_since(at) <= DOUBLE_CLICK_MAX_INTERVAL
+                && position.distance(first) <= DOUBLE_CLICK_MAX_DISTANCE_PX
+        });
+        self.last_press = (!double).then_some((now, position));
+        self.press = Some(Press { position, double });
+        double
     }
 
     /// Move to `position`, and answer where it was. Past a few pixels a press is a
@@ -140,7 +148,7 @@ impl Pointer {
     /// button comes up. That is what lets one button do both without a modifier.
     pub(crate) fn move_to(&mut self, position: Vec2) -> Option<Vec2> {
         self.press
-            .take_if(|press| press.distance(position) > CLICK_MAX_DISTANCE_PX);
+            .take_if(|press| press.position.distance(position) > CLICK_MAX_DISTANCE_PX);
         self.position.replace(position)
     }
 
@@ -155,6 +163,27 @@ impl Pointer {
         }
     }
 
+    /// Whether a scroll event is two fingers moving on a trackpad rather than a
+    /// wheel turning. Every scroll event has to come through here, whoever ends up
+    /// using it: only the first of a gesture says that one has begun.
+    ///
+    /// Pixel deltas alone do not tell the two apart, because macOS sends them for a
+    /// smooth-scrolling mouse wheel as well. Only fingers begin and end, though: a
+    /// wheel's events are all `Moved`.
+    pub(crate) fn scrolled_by_fingers(
+        &mut self,
+        delta: MouseScrollDelta,
+        phase: TouchPhase,
+    ) -> bool {
+        let under_way = self.finger_scroll;
+        self.finger_scroll = match phase {
+            TouchPhase::Started => true,
+            TouchPhase::Moved => under_way,
+            TouchPhase::Ended | TouchPhase::Cancelled => false,
+        };
+        matches!(delta, MouseScrollDelta::PixelDelta(_)) && (under_way || self.finger_scroll)
+    }
+
     /// Let go of the camera.
     pub(crate) fn end_drag(&mut self) {
         self.drag = None;
@@ -164,6 +193,8 @@ impl Pointer {
 
 #[cfg(test)]
 mod tests {
+    use winit::dpi::PhysicalPosition;
+
     use super::*;
 
     const HERE: Vec2 = Vec2::new(400.0, 300.0);
@@ -173,27 +204,57 @@ mod tests {
     #[test]
     fn a_press_stays_a_click_until_the_pointer_moves_off() {
         let mut pointer = Pointer::default();
-        pointer.pressed(HERE, true, Instant::now());
+        pointer.pressed(HERE, Instant::now());
         pointer.move_to(HERE + Vec2::new(CLICK_MAX_DISTANCE_PX, 0.0));
-        assert_eq!(pointer.press, Some(HERE));
+        assert!(pointer.press.is_some());
         pointer.move_to(HERE + Vec2::new(40.0, 0.0));
         pointer.move_to(HERE);
-        assert_eq!(pointer.press, None);
+        assert!(pointer.press.is_none());
     }
 
     /// Two presses in one place, close together.
     #[test]
     fn a_double_click_is_quick_and_in_one_place() {
-        let mut pointer = Pointer::default();
         let first = Instant::now();
         let soon = first + DOUBLE_CLICK_MAX_INTERVAL / 2;
-        pointer.move_to(HERE);
-        assert!(!pointer.is_double_click(first), "nothing was pressed yet");
-        pointer.pressed(HERE, false, first);
-        assert!(pointer.is_double_click(soon));
-        assert!(!pointer.is_double_click(first + 2 * DOUBLE_CLICK_MAX_INTERVAL));
-        pointer.move_to(HERE + Vec2::new(20.0, 0.0));
-        assert!(!pointer.is_double_click(soon));
+        let second = |position, at| {
+            let mut pointer = Pointer::default();
+            assert!(!pointer.pressed(HERE, first), "nothing was pressed yet");
+            pointer.pressed(position, at)
+        };
+        assert!(second(HERE, soon));
+        assert!(!second(HERE, first + 2 * DOUBLE_CLICK_MAX_INTERVAL));
+        assert!(!second(HERE + Vec2::new(20.0, 0.0), soon));
+    }
+
+    /// Three quick presses are a double-click and one more, not two double-clicks,
+    /// which would frame twice.
+    #[test]
+    fn a_third_press_starts_over() {
+        let mut pointer = Pointer::default();
+        let now = Instant::now();
+        assert!(!pointer.pressed(HERE, now));
+        assert!(pointer.pressed(HERE, now));
+        assert!(!pointer.pressed(HERE, now));
+        assert!(pointer.pressed(HERE, now));
+    }
+
+    /// Fingers begin and end a scroll, momentum included; a wheel does neither, and a
+    /// smooth-scrolling one must go on zooming though it too reports pixels.
+    #[test]
+    fn a_trackpad_scroll_is_told_from_a_wheel() {
+        let pixels = MouseScrollDelta::PixelDelta(PhysicalPosition::new(3.0, -8.0));
+        let notch = MouseScrollDelta::LineDelta(0.0, 1.0);
+        let mut pointer = Pointer::default();
+        assert!(!pointer.scrolled_by_fingers(notch, TouchPhase::Moved));
+        assert!(!pointer.scrolled_by_fingers(pixels, TouchPhase::Moved));
+
+        for _fingers_then_momentum in 0..2 {
+            assert!(pointer.scrolled_by_fingers(pixels, TouchPhase::Started));
+            assert!(pointer.scrolled_by_fingers(pixels, TouchPhase::Moved));
+            assert!(pointer.scrolled_by_fingers(pixels, TouchPhase::Ended));
+        }
+        assert!(!pointer.scrolled_by_fingers(pixels, TouchPhase::Moved));
     }
 
     /// A 2D layout has nothing to turn, so its two buttons pan and zoom; in the scene

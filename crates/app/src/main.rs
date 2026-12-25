@@ -917,7 +917,9 @@ impl ApplicationHandler<UserEvent> for App {
             }
             WindowEvent::CursorLeft { .. } => self.handle_pointer_left(),
             WindowEvent::Focused(false) => self.end_drag(),
-            WindowEvent::MouseWheel { delta, .. } => self.handle_mouse_wheel(delta, egui_consumed),
+            WindowEvent::MouseWheel { delta, phase, .. } => {
+                self.handle_mouse_wheel(delta, phase, egui_consumed, window.inner_size());
+            }
             WindowEvent::PinchGesture { delta, .. } => {
                 self.handle_pinch_gesture(delta, egui_consumed);
             }

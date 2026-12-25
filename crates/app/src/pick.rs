@@ -218,13 +218,22 @@ impl App {
     /// Cast a ray through `position` (physical pixels, window-relative) and
     /// return what it hits.
     fn cast(&mut self, position: Vec2) -> Option<PickTarget> {
-        self.cast_hit(position).map(|(target, _)| target)
+        self.cast_hit(position, self.picking_bones())
+            .map(|(target, _)| target)
     }
 
-    /// [`Self::cast`], plus the triangle the ray hit when it hit the mesh — what
-    /// tells a click on a highlighted offender from one beside it.
-    fn cast_hit(&mut self, position: Vec2) -> Option<(PickTarget, Option<u32>)> {
-        let bones = self.picking_bones();
+    /// Whether nothing is drawn at `position`: no mesh, and no bone while the
+    /// skeleton is up. Both, though a pick is after only one of them, because a mesh
+    /// is not an empty spot for having a rig drawn over it.
+    pub(crate) fn is_empty_at(&mut self, position: Vec2) -> bool {
+        self.cast_hit(position, false).is_none()
+            && !(self.picking_bones() && self.cast_hit(position, true).is_some())
+    }
+
+    /// [`Self::cast`] at the bones or else the mesh, plus the triangle the ray hit
+    /// when it hit the mesh — what tells a click on a highlighted offender from one
+    /// beside it.
+    fn cast_hit(&mut self, position: Vec2, bones: bool) -> Option<(PickTarget, Option<u32>)> {
         let hidden = self.surface_hidden_nodes();
         let solo = self.ui.solo.then(|| self.ui.selected_node_set());
 
@@ -400,7 +409,7 @@ impl App {
         if !self.picking_enabled() {
             return;
         }
-        let hit = self.cast_hit(position);
+        let hit = self.cast_hit(position, self.picking_bones());
         // In Aud, a click on a highlighted offender picks that finding rather
         // than the part under it: a tinted face under the ray, or else an edge
         // or dot drawn near the pointer. Not while a material tile paints the

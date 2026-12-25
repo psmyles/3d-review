@@ -10,7 +10,7 @@ use std::time::Instant;
 
 use glam::Vec2;
 use winit::dpi::{PhysicalPosition, PhysicalSize};
-use winit::event::{ElementState, MouseButton, MouseScrollDelta};
+use winit::event::{ElementState, MouseButton, MouseScrollDelta, TouchPhase};
 use winit::window::Window;
 
 use review_render::FramingArea;
@@ -21,7 +21,7 @@ use review_ui::theme::size;
 use review_ui::{OptLayout, WorkspaceMode};
 
 use crate::App;
-use crate::pointer::{Drag, DragMode, ViewCamera};
+use crate::pointer::{Drag, DragMode, Press, ViewCamera};
 use crate::window_state::monitor_refresh_interval;
 
 impl App {
@@ -56,7 +56,8 @@ impl App {
     }
 
     /// A mouse-button press/release: drag-mode selection (orbit/look/pan/zoom
-    /// depending on workspace and modifiers) and double-click-to-open.
+    /// depending on workspace and modifiers) and the double-click, which
+    /// opens a file on the empty start state and frames the view after it.
     /// `egui_consumed` is whether egui claimed this event.
     pub(crate) fn handle_mouse_input(
         &mut self,
@@ -76,7 +77,7 @@ impl App {
 
             self.end_drag();
 
-            if let Some(position) = click
+            if let Some(Press { position, double }) = click
                 && unclaimed
             {
                 // The primary modifier is Cmd on macOS, which is `app`'s own
@@ -87,6 +88,12 @@ impl App {
                     self.modifiers.shift_key(),
                 );
                 self.pick_click(position, mode);
+                // On the release, so a second press that turns into a drag goes on
+                // orbiting. After the pick, which in Select mode has let go of the
+                // selection: what is left is what `F` would frame now.
+                if double && self.modifiers.is_empty() && self.frames_at(position) {
+                    self.frame_view();
+                }
             }
             return;
         }
@@ -98,20 +105,29 @@ impl App {
             return;
         };
         if button == MouseButton::Left {
-            let now = Instant::now();
+            let double = (self.pointer.position)
+                .is_some_and(|position| self.pointer.pressed(position, Instant::now()));
             // Only on the empty start state: a skeleton with no mesh has no vertices
             // either, and a double-click there is a click on the model.
-            if self.scene.model.is_empty() && self.pointer.is_double_click(now) {
+            if double && self.scene.model.is_empty() {
                 self.open_model_from_dialog();
                 self.pointer.end_drag();
                 return;
             }
-            if let Some(position) = self.pointer.position {
-                self.pointer.pressed(position, self.picking_enabled(), now);
-            }
         }
         if let Some(mode) = DragMode::of(button, self.modifiers, camera.is_flat()) {
             self.pointer.proposed = Some(Drag { mode, camera });
+        }
+    }
+
+    /// Whether a double-click at `position` frames the view: anywhere on the UV
+    /// workspace's sheet, as on the Tex canvas, and where nothing is drawn in the
+    /// scene. Only in a view `F` frames, which a split's second camera is not.
+    fn frames_at(&mut self, position: Vec2) -> bool {
+        match self.camera_at(Some(position)) {
+            Some(ViewCamera::Uv) => true,
+            Some(ViewCamera::Scene) => self.is_empty_at(position),
+            _ => false,
         }
     }
 
@@ -193,9 +209,9 @@ impl App {
         }
     }
 
-    /// Move `drag`'s camera by a pointer motion of `delta` pixels in a window of
-    /// `window`. The Camera panel's Orbit Speed is the 3D cameras' alone, which are
-    /// the only ones that turn.
+    /// Move `drag`'s camera by a pointer (or two-finger) motion of `delta` pixels in
+    /// a window of `window`. The Camera panel's Orbit Speed is the 3D cameras' alone,
+    /// which are the only ones that turn.
     fn move_camera(&mut self, drag: Drag, delta: Vec2, window: Vec2) {
         let Drag { mode, camera } = drag;
         let turn = delta * self.ui.camera.orbit_speed;
@@ -369,10 +385,21 @@ impl App {
         }
     }
 
-    /// A scroll-wheel event: zoom the active (2D UV or 3D) camera unless egui claimed
-    /// it. Line deltas (mice) and pixel deltas (trackpads) are normalized to one
-    /// zoom step.
-    pub(crate) fn handle_mouse_wheel(&mut self, delta: MouseScrollDelta, egui_consumed: bool) {
+    /// A scroll event, unless egui claimed it: a wheel zooms the active (2D UV or 3D)
+    /// camera, and two fingers on a trackpad pan it (`docs/ARCHITECTURE.md`, Platform
+    /// decisions D16). A wheel's line deltas and a smooth-scrolling one's pixel deltas
+    /// are normalized to one zoom step. `size` is the window's.
+    pub(crate) fn handle_mouse_wheel(
+        &mut self,
+        delta: MouseScrollDelta,
+        phase: TouchPhase,
+        egui_consumed: bool,
+        size: PhysicalSize<u32>,
+    ) {
+        let fingers = self.pointer.scrolled_by_fingers(delta, phase);
+        // The Tex canvas pans and zooms inside egui, which keeps the difference to
+        // itself.
+        self.ui.texture_view.finger_scroll = fingers;
         if egui_consumed {
             return;
         }
@@ -383,6 +410,17 @@ impl App {
         // While the look drag is up the wheel sets how fast the flycam moves
         // rather than dollying the camera — where both Unity and Unreal put it.
         if self.adjust_fly_speed(amount) {
+            return;
+        }
+        if fingers && let MouseScrollDelta::PixelDelta(moved) = delta {
+            // Already signed as the content should move, by the system's own
+            // scroll-direction setting, which is also how a pan drag is.
+            let moved = Vec2::new(moved.x as f32, moved.y as f32);
+            if let Some(camera) = self.camera_at(self.pointer.position) {
+                let mode = DragMode::Pan;
+                let window = Vec2::new(size.width as f32, size.height as f32);
+                self.move_camera(Drag { mode, camera }, moved, window);
+            }
             return;
         }
         self.zoom_active_camera(amount);
@@ -407,8 +445,8 @@ impl App {
     }
 
     /// Apply `amount` zoom steps to the camera under the pointer. Shared by the wheel
-    /// and the pinch, which unlike a drag have no press to anchor them to a view:
-    /// hovering is the natural way to say which one you mean.
+    /// and the pinch, which (like a two-finger pan) have no press to anchor them to a
+    /// view as a drag does: hovering is the natural way to say which one you mean.
     fn zoom_active_camera(&mut self, amount: f32) {
         if let Some(camera) = self.camera_at(self.pointer.position) {
             self.zoom_camera(camera, amount);

@@ -167,6 +167,10 @@ pub struct TextureViewState {
     pub request: Option<TexViewRequest>,
     /// An in-flight ease of the pan/zoom toward a target. `None` when settled.
     pub transition: Option<TexViewTransition>,
+    /// Whether the latest scroll is two fingers on a trackpad, which pans, rather
+    /// than a wheel, which zooms. Written by `app`, which tells the two apart for
+    /// every viewport; egui knows but does not say.
+    pub finger_scroll: bool,
 }
 
 impl Default for TextureViewState {
@@ -181,6 +185,7 @@ impl Default for TextureViewState {
             fitted_key: None,
             request: None,
             transition: None,
+            finger_scroll: false,
         }
     }
 }

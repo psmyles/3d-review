@@ -69,10 +69,10 @@ fn draw_canvas(
     let image = &entry.image;
     let img_px = egui::vec2(image.width.max(1) as f32, image.height.max(1) as f32);
 
-    // The whole canvas is the interaction surface: drag pans, wheel zooms,
-    // double-click re-fits. `click_and_drag` lets egui mark the pointer consumed
-    // so `app` doesn't also orbit the (hidden) 3D camera. It is no stop for the
-    // Tab key: a press of Space does nothing to it.
+    // The whole canvas is the interaction surface: drag and a two-finger scroll
+    // pan, wheel and pinch zoom, double-click re-fits. `click_and_drag` lets egui
+    // mark the pointer consumed so `app` doesn't also orbit the (hidden) 3D camera.
+    // It is no stop for the Tab key: a press of Space does nothing to it.
     let response = ui.interact(
         rect,
         ui.id().with("tex_canvas"),
@@ -144,17 +144,23 @@ fn draw_canvas(
         }
     }
 
-    // Wheel zoom, anchored at the cursor so the texel under the pointer stays put.
+    // Two fingers on a trackpad pan. The wheel and a pinch zoom, anchored at the
+    // cursor so the texel under the pointer stays put.
     if let Some(pointer) = response.hover_pos() {
-        let scroll = ui.input(|input| input.smooth_scroll_delta.y);
-        if scroll != 0.0 {
+        let (scroll, pinch) = ui.input(|input| (input.smooth_scroll_delta, input.zoom_delta()));
+        let mut exponent = pinch.ln();
+        if view.finger_scroll {
+            if scroll != egui::Vec2::ZERO {
+                view.transition = None;
+                view.pan += scroll;
+            }
+        } else {
+            exponent += scroll.y * motion::TEXTURE_ZOOM_SPEED;
+        }
+        // Not finite would lose the image for good, as `app`'s pinch guards against.
+        if exponent != 0.0 && exponent.is_finite() {
             view.transition = None;
-            zoom_at(
-                view,
-                rect.center(),
-                pointer,
-                scroll * motion::TEXTURE_ZOOM_SPEED,
-            );
+            zoom_at(view, rect.center(), pointer, exponent);
         }
     }
 
@@ -169,8 +175,8 @@ fn draw_canvas(
 
 /// Apply an exponential zoom step (`exponent` measured in zoom e-folds) about a
 /// screen `anchor`, keeping the image texel under that anchor fixed while the
-/// `center`-relative pan is rescaled. The wheel anchors on the cursor; the
-/// right-drag zoom anchors on the viewport center.
+/// `center`-relative pan is rescaled. The wheel and a pinch anchor on the
+/// cursor; the right-drag zoom anchors on the viewport center.
 fn zoom_at(view: &mut TextureViewState, center: egui::Pos2, anchor: egui::Pos2, exponent: f32) {
     let old = view.zoom;
     let new = (old * exponent.exp()).clamp(size::TEXTURE_ZOOM_MIN, size::TEXTURE_ZOOM_MAX);
@@ -277,11 +283,23 @@ mod tests {
         rect: egui::Rect,
         entry: &TexturePoolEntry,
     ) {
+        draw_with(ctx, view, rect, entry, Vec::new());
+    }
+
+    /// [`draw_over`], with `events` arriving before the pass.
+    fn draw_with(
+        ctx: &egui::Context,
+        view: &mut TextureViewState,
+        rect: egui::Rect,
+        entry: &TexturePoolEntry,
+        events: Vec<egui::Event>,
+    ) {
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
                 egui::vec2(1280.0, 800.0),
             )),
+            events,
             ..Default::default()
         };
         let output = ctx.run_ui(input, |ui| {
@@ -341,5 +359,45 @@ mod tests {
             fitted_zoom(canvas(800.0), &reloaded),
             "a reloaded image kept the old one's view"
         );
+    }
+
+    /// Two fingers slide the image, a wheel and a pinch scale it.
+    #[test]
+    fn a_trackpad_pans_with_two_fingers_and_zooms_with_a_pinch() {
+        let ctx = egui::Context::default();
+        let mut view = TextureViewState::default();
+        let entry = entry("albedo.png");
+        let rect = canvas(800.0);
+        let scroll = |phase, x, y| egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(x, y),
+            phase,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let hover = egui::Event::PointerMoved(rect.center());
+        draw_with(&ctx, &mut view, rect, &entry, vec![hover]);
+        draw_over(&ctx, &mut view, rect, &entry);
+        let fitted = view.zoom;
+
+        view.finger_scroll = true;
+        let events = vec![
+            scroll(egui::TouchPhase::Start, 0.0, 0.0),
+            scroll(egui::TouchPhase::Move, 30.0, -20.0),
+        ];
+        draw_with(&ctx, &mut view, rect, &entry, events);
+        assert_eq!(view.pan, egui::vec2(30.0, -20.0));
+        assert_eq!(view.zoom, fitted, "a two-finger scroll zoomed");
+
+        draw_with(&ctx, &mut view, rect, &entry, vec![egui::Event::Zoom(1.5)]);
+        assert!((view.zoom / fitted - 1.5).abs() < 1e-4);
+
+        let pinched = view.zoom;
+        view.finger_scroll = false;
+        let events = vec![
+            scroll(egui::TouchPhase::End, 0.0, 0.0),
+            scroll(egui::TouchPhase::Move, 0.0, 5.0),
+        ];
+        draw_with(&ctx, &mut view, rect, &entry, events);
+        assert!(view.zoom > pinched, "the wheel no longer zooms");
     }
 }
