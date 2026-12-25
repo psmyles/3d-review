@@ -305,13 +305,9 @@ struct App {
     scene_files: Vec<PathBuf>,
     /// The jobs with a Working card up (`jobs.rs`).
     jobs: jobs::Jobs,
-    /// The open requests waiting their turn, and the one being parsed
+    /// What is being opened, waits to be, or is due to be opened again
     /// (`loading/mod.rs`).
-    loads: loading::LoadQueue,
-    /// When the model's file, changed on disk, is next opened again: a moment
-    /// after its last change event, so a save written in several goes is read
-    /// once, whole (`loading::reload`).
-    reload_due: Option<std::time::Instant>,
+    loads: loading::Loads,
     /// The model's file as the viewer left it, once an export has replaced it:
     /// the change that raises is the viewer's own, and is not opened.
     model_written: Option<paths::FileStamp>,
@@ -526,8 +522,7 @@ impl Default for App {
             scene_extras: None,
             scene_files: Vec::new(),
             jobs: jobs::Jobs::default(),
-            loads: loading::LoadQueue::default(),
-            reload_due: None,
+            loads: loading::Loads::default(),
             model_written: None,
             colliders: colliders::ColliderCache::default(),
             scene_revision: 0,

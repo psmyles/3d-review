@@ -11,9 +11,9 @@
 //! [`App::open_files`]: File > Open, the command line and the OS file association
 //! open a *new session* of the files; File > Add Animations *attaches* them to
 //! the model on screen; a drop on the window and File > Open Recent are a *drop*,
-//! which attaches what binds to the model and replaces it otherwise
-//! (`docs/animation-sources-plan.md` has the rules). So framing, stats, texture
-//! watches, undo and redraw behave identically whichever way a file arrives.
+//! which attaches what binds to the model and replaces it otherwise ([`classify`]
+//! has the rules). So framing, stats, texture watches, undo and redraw behave
+//! identically whichever way a file arrives.
 //! [`App::reset_to_start_state`] (Ctrl+N) is the same reset run with an empty
 //! model. Data still flows one way: these mutate `App`'s own state and drive the
 //! renderer through its public API (invariant 2).
@@ -96,9 +96,10 @@ pub(crate) struct LoadRequest {
     pub(crate) intent: OpenIntent,
 }
 
-/// The requests waiting their turn, and the one being parsed.
+/// What is being opened: the request being parsed, those waiting their turn or
+/// still arriving, and the model on screen when its file has changed.
 #[derive(Debug, Default)]
-pub(crate) struct LoadQueue {
+pub(crate) struct Loads {
     /// What opening the files being parsed means, if any are.
     parsing: Option<OpenIntent>,
     waiting: VecDeque<LoadRequest>,
@@ -112,9 +113,13 @@ pub(crate) struct LoadQueue {
     /// together from Finder, so they are gathered here and opened as the one request
     /// they are once the loop goes idle ([`App::open_gathered_files`]).
     gathered: Vec<LoadRequest>,
+    /// When the model's file, changed on disk, is next opened again: a moment
+    /// after its last change event, so a save written in several goes is read
+    /// once, whole ([`App::reload_if_due`]).
+    reload_due: Option<Instant>,
 }
 
-impl LoadQueue {
+impl Loads {
     /// Hold `path` until every file that came with it has arrived.
     pub(crate) fn gather(&mut self, path: PathBuf, intent: OpenIntent) {
         match self.gathered.last_mut() {
@@ -177,7 +182,7 @@ impl App {
     pub(crate) fn model_file_changed(&mut self, changed: &Path) {
         let model = self.scene_files.first();
         if self.ui.reload_changed_files && model.is_some_and(|model| model == changed) {
-            self.reload_due = Some(Instant::now() + RELOAD_SETTLE);
+            self.loads.reload_due = Some(Instant::now() + RELOAD_SETTLE);
         }
     }
 
@@ -203,18 +208,18 @@ impl App {
     /// by the file, which is still exactly as the export left it, so one the
     /// artist makes a moment later is opened as ever.
     pub(crate) fn reload_if_due(&mut self, now: Instant) -> Option<Instant> {
-        let due = self.reload_due?;
+        let due = self.loads.reload_due?;
         if now < due {
             return Some(due);
         }
         let Some(model) = self.scene_files.first() else {
-            self.reload_due = None;
+            self.loads.reload_due = None;
             return None;
         };
         if !self.loads.free_for_reload() || self.exporting_over(model) {
             return None;
         }
-        self.reload_due = None;
+        self.loads.reload_due = None;
         if self.model_written.is_some() && self.model_written == FileStamp::of(model) {
             log::info!("{} is as the viewer exported it", model.display());
         } else if self.ui.reload_changed_files {
@@ -424,7 +429,7 @@ impl App {
         if !reload {
             self.start_materials(&model);
             // A change seen to the file that was open says nothing about this one.
-            self.reload_due = None;
+            self.loads.reload_due = None;
         }
         self.reset_ui_for_new_model(&model, reload);
         // The outgoing model's measuring describes a model about to leave the
@@ -734,9 +739,9 @@ mod tests {
         let mut app = viewer();
         scene.open_in(&mut app);
         app.model_file_changed(&scene.model());
-        assert!(app.reload_due.is_some());
+        assert!(app.loads.reload_due.is_some());
         other.open_in(&mut app);
-        assert_eq!(app.reload_due, None);
+        assert_eq!(app.loads.reload_due, None);
     }
 
     /// A request takes the place of one still being read the moment it is made, but

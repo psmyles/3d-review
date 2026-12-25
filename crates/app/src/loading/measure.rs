@@ -27,7 +27,7 @@ use crate::{App, keys, prof};
 
 /// What one load leaves to be measured once it is on screen.
 pub(super) struct MeasureJob {
-    /// Whether [`Self::model`] is still the one on screen (`LoadQueue::model_token`).
+    /// Whether [`Self::model`] is still the one on screen (`Loads::model_token`).
     pub(super) wanted: CancelToken,
     pub(super) model: Arc<ModelData>,
     /// `Some` when [`Self::model`] has just been put on screen: its source

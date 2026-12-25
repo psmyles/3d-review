@@ -251,7 +251,7 @@ frame_rate` is still there, but only as the scene setting a re-export declares.
 winit delivers a multi-file drop as one `DroppedFile` per file, back to back.
 Opening each as it arrived made every file supersede the one before it, so a
 rig and its animations dropped together loaded only the last of them. The paths
-are gathered by `LoadQueue::gather` and opened as one request from
+are gathered by `Loads::gather` and opened as one request from
 `about_to_wait`, by which point the whole drop has been delivered. Files opened
 together from Finder (`UserEvent::OpenPath`, D14) arrive the same way and are
 gathered the same way.
@@ -1722,7 +1722,7 @@ gone.
 **Reload Changed Files** opens the session's files again on its own, which makes
 it unlike every other open in two ways. It waits: a new session supersedes the
 parse in flight, so a model saved while the user was opening another one used to
-cancel what they had asked for (`LoadQueue::free_for_reload`). And when the model
+cancel what they had asked for (`Loads::free_for_reload`). And when the model
 itself can't be read, it changes nothing: a half-written export still leaves the
 attached animation files readable, and deciding on those alone put an
 animation's bare skeleton where the model had been and moved the watch to it.
@@ -1747,7 +1747,7 @@ finds the model's file still exactly so is dropped (`App::reload_if_due`).
 
 A request stops the parse before it the moment it is made, but the measuring of
 the model on screen only when it has a model to put in its place
-(`LoadQueue::model_token`). Stopped together, whenever an open failed the model
+(`Loads::model_token`). Stopped together, whenever an open failed the model
 that stayed was left unmeasured for the rest of the session — no pick BVH, no
 capture, no audit, no clip envelopes.
 
