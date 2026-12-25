@@ -24,7 +24,7 @@
 
 use crate::rhi::{Bindings, ColorTarget, Frame, Zone};
 use crate::shaders::generated;
-use crate::{GtaoSettings, OrbitCamera, SceneFrame};
+use crate::{GtaoSettings, OrbitCamera, SceneFrame, ShadingMode};
 
 use super::gpu_types::SceneUniforms;
 
@@ -37,8 +37,13 @@ use super::uniforms::{
 };
 
 impl SceneGpu {
-    /// Whether GTAO should run for this frame: enabled, a mesh is present, and the
-    /// view is neither one of the flat data-inspection ones nor an overdraw view.
+    /// Whether GTAO should run for this frame: enabled, a shaded surface is drawn, and
+    /// the view is neither one of the flat data-inspection ones nor an overdraw view.
+    ///
+    /// Only the ambient light of a shaded surface is darkened. Unlit shading writes none
+    /// (`fs_main`), Wireframe shading draws the mesh as its edges alone, and with every
+    /// part hidden there is no surface either, so nothing on screen would show the
+    /// result.
     ///
     /// The overdraw views replace the whole view with a layer count
     /// ([`Self::record_overdraw`]), so nothing would draw the occlusion or read it.
@@ -49,7 +54,8 @@ impl SceneGpu {
     /// and after a resize, targets nothing had ever written.
     pub(super) fn gtao_active(&self, scene: &SceneFrame<'_>) -> bool {
         scene.look.gtao.enabled
-            && self.active.has_mesh()
+            && matches!(scene.look.debug.shading_mode, ShadingMode::Shaded)
+            && self.mesh_draw_list(scene).is_some()
             && !flat_display(scene)
             && !scene.look.debug.overdraw.is_active()
     }

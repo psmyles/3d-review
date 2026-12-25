@@ -38,7 +38,7 @@
 - [Background](panels/background.md)
 - [Environment](panels/environment.md)
 - [Ambient Occlusion](panels/ambient-occlusion.md)
-- [Tonemapper](panels/tonemapper.md)
+- [Tone Mapping](panels/tone-mapping.md)
 
 # Opt: the optimization workspace
 
@@ -69,6 +69,7 @@
 # Reference
 
 - [Keyboard and mouse](keyboard.md)
+- [The command line tool](command-line.md)
 - [Thumbnails and previews in File Explorer and Finder](explorer.md)
-- [Windows and macOS](platforms.md)
+- [Windows, macOS and Linux](platforms.md)
 - [About](about.md)

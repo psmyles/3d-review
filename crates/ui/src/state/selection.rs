@@ -94,8 +94,9 @@ impl UiState {
     /// and [`UiState::select_stack_item`] / [`UiState::select_texture`] clear or
     /// outrank the scene selection the same way. Without it a selected operation
     /// simply outranked the Outliner and kept the panel however much the user
-    /// clicked around the tree.
-    fn release_stack_selection(&mut self) {
+    /// clicked around the tree. Public for the one selection made outside this
+    /// module: a part Undo selects again.
+    pub fn release_stack_selection(&mut self) {
         self.opt.selected = None;
         self.texture_view.inspected = false;
         self.aud.focus = None;
@@ -152,6 +153,15 @@ impl UiState {
     pub(crate) fn select_stack_item(&mut self, item: StackItem) {
         self.clear_selection();
         self.opt.selected = Some(item);
+    }
+
+    /// Go to the export settings: the Opt workspace with their row picked. With
+    /// nothing in its list there is no such row, and the list says how to begin.
+    pub fn show_export(&mut self) {
+        self.mode = WorkspaceMode::Opt;
+        if !self.opt.stack.ops.is_empty() {
+            self.select_stack_item(StackItem::ExportSettings);
+        }
     }
 
     /// Select `material` (or [`Selection::None`]) as the whole selection. A

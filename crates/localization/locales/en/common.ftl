@@ -12,14 +12,23 @@ common-modifier-ctrl = Ctrl
 common-modifier-cmd = Cmd
 
 common-reset-all = Reset all
-    .description = Puts every setting in this panel back to how it started.
+    .description = Puts every setting here back to its starting value.
 
 common-help = Help
 common-help-open = Open the manual page for this tool.
 common-learn-more = Learn more
+
+# One of a model's UV sets in a dropdown, by its place in the file and its name, and
+# the place after its last, where an unwrap can add one.
+common-uv-set = { $index }: { $name }
+common-uv-set-new = { $index }: new set
 
 common-copied = Copied to clipboard
 
 # The button that stops the job a Working card describes, and the one that leaves a
 # question without changing anything.
 common-cancel = Cancel
+# In the Opt list and the audit's profile. The second is the same button while a
+# click first asks where to save a file.
+common-copy-command = Copy review3d-cli command
+common-copy-command-asks = Copy review3d-cli command...

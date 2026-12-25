@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use glam::Vec2;
 use review_render::{
     AntiAliasing, CameraProjection, FramingArea, Gpu, GpuError, GpuResult, MsaaSamples,
-    OrbitCamera, Renderer, RendererConfig, SceneDebugOptions, SceneFrame, SceneLook,
+    OrbitCamera, PresentStatus, Renderer, RendererConfig, SceneDebugOptions, SceneFrame, SceneLook,
     ViewportBackground,
 };
 
@@ -121,6 +121,8 @@ pub struct Host {
     /// The viewport thumbnails are drawn through, made on first use.
     thumbnails: Option<Viewport>,
     gpu: Gpu,
+    /// See [`Self::is_lost`].
+    lost: bool,
 }
 
 impl Host {
@@ -130,6 +132,7 @@ impl Host {
             viewports: HashMap::new(),
             thumbnails: None,
             gpu: Gpu::headless(1, 1)?,
+            lost: false,
         })
     }
 
@@ -156,12 +159,20 @@ impl Host {
         self.viewports.is_empty()
     }
 
+    /// Whether a draw found the device gone (a driver crash or update, an adapter
+    /// change). Nothing is drawn on it again, so a shell drops the host, open
+    /// viewports and all, and brings up another.
+    pub fn is_lost(&self) -> bool {
+        self.lost
+    }
+
     /// The viewport `id`, with the GPU it draws through. `None` for an id this
     /// host never opened (or has closed).
     pub fn viewport(&mut self, id: ViewportId) -> Option<HostedViewport<'_>> {
         let viewport = self.viewports.get_mut(&id)?;
         Some(HostedViewport {
             gpu: &mut self.gpu,
+            lost: &mut self.lost,
             viewport,
         })
     }
@@ -170,6 +181,7 @@ impl Host {
     pub(crate) fn thumbnails(&mut self) -> HostedViewport<'_> {
         HostedViewport {
             gpu: &mut self.gpu,
+            lost: &mut self.lost,
             viewport: self.thumbnails.get_or_insert_with(Viewport::new),
         }
     }
@@ -178,6 +190,7 @@ impl Host {
 /// A viewport and the GPU it draws through, borrowed from its [`Host`].
 pub struct HostedViewport<'a> {
     gpu: &'a mut Gpu,
+    lost: &'a mut bool,
     viewport: &'a mut Viewport,
 }
 
@@ -191,17 +204,25 @@ impl HostedViewport<'_> {
     /// Draw one frame of `scene` into a `size` view. [`Self::read_back`] returns
     /// it.
     pub fn render(&mut self, scene: &PreviewScene, size: (u32, u32)) -> GpuResult<()> {
-        self.viewport.render(self.gpu, scene, size)
+        let drawn = self.viewport.render(self.gpu, scene, size);
+        self.note(drawn)
     }
 
     /// The last frame [`Self::render`] drew.
     pub fn read_back(&mut self) -> GpuResult<Image> {
         let (width, height) = self.gpu.size();
+        let read = self.gpu.read_back();
         Ok(Image {
             width,
             height,
-            rgba: self.gpu.read_back()?,
+            rgba: self.note(read)?,
         })
+    }
+
+    /// Hand `answer` on, telling the host when it says that the device is gone.
+    pub(crate) fn note<T>(&mut self, answer: GpuResult<T>) -> GpuResult<T> {
+        *self.lost |= matches!(answer, Err(GpuError::DeviceLost { .. }));
+        answer
     }
 }
 
@@ -288,12 +309,16 @@ impl Viewport {
         let look = preview_look();
         let frame = scene_frame(scene, &look);
         let mut gpu_frame = gpu
-            .begin_frame()
+            .begin_frame()?
             .ok_or_else(|| GpuError::Backend("the offscreen target refused a frame".into()))?;
-        self.renderer.render_scene(&mut gpu_frame, &frame)?;
+        let drawn = self.renderer.render_scene(&mut gpu_frame, &frame);
         gpu_frame.begin_swapchain_pass();
-        let _ = gpu_frame.finish(false);
-        Ok(())
+        // First, because a device that is gone refuses everything the scene asks of it,
+        // and would be taken for one that is only full.
+        if let PresentStatus::DeviceLost { reason } = gpu_frame.finish(false) {
+            return Err(GpuError::DeviceLost { reason });
+        }
+        drawn
     }
 
     /// Size the camera and the framing to a `size` view.

@@ -73,11 +73,9 @@ ui-panels-checker-uv-density = UV density
 ui-panels-checker-tiling = Checker Tiling
     .description = How many squares fit across the texture. Use more squares for a small
         object and fewer for a large one, so the squares stay a sensible size.
-ui-panels-uv-channel = Model UV channel
+ui-panels-uv-set = UV set
     .description = Which texture layout to use. Some models carry more than one; a second
         layout is often used for baked lighting or fine detail.
-# One entry of the UV-set dropdown, for a set the file left unnamed.
-ui-panels-uv-channel-numbered = Channel { $channel }
 
 ## Normals
 
@@ -202,7 +200,7 @@ ui-panels-gtao-quality = Quality
     .description = How much work goes into each frame. Whatever you choose here, the shadows
         clean themselves up about half a second after the view stops moving.
 
-## Tonemapper
+## Tone mapping
 
 ui-panels-tonemap-method = Method
     .description = The recipe used to turn the bright, wide range of light in the scene

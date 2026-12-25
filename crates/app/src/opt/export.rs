@@ -3,7 +3,6 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use review_model::{ModelData, SourceExtras};
@@ -14,6 +13,7 @@ use review_optimize::{
 use review_ui::{ActivityId, NoticeKind};
 
 use super::*;
+use crate::jobs::{JobKind, Post, Worker};
 use crate::paths::{FileStamp, same_file};
 
 /// A chain to write, with everything the writing reads.
@@ -92,9 +92,6 @@ impl ExportRequest {
 pub(super) struct RunningExport {
     /// Its card.
     activity: ActivityId,
-    /// The counter its worker's token reads: bumping it is what the card's Cancel
-    /// does.
-    stop: Arc<AtomicU64>,
     /// The files it will have written when it is done.
     files: Vec<PathBuf>,
 }
@@ -128,6 +125,27 @@ fn replaced_open_file<'a>(files: &[PathBuf], open: &'a [PathBuf]) -> Option<&'a 
 }
 
 impl App {
+    /// File > Export, from any workspace: Opt's export settings, and the question
+    /// where to save as soon as they are on screen beside a result. Without a
+    /// result the settings are where the artist waits for it, or finds out what is
+    /// missing.
+    pub(crate) fn export_from_menu(&mut self) {
+        self.ui.show_export();
+        self.redraw.requested = true;
+        // The list may have changed since the last run, and only Opt runs it.
+        self.sync_opt();
+        if self.ui.opt.processing {
+            return;
+        }
+        if self.ui.opt.has_result() {
+            self.export_opt_result();
+        } else {
+            self.notifications.info(
+                review_localization::tr(keys::app_notifications::NOTHING_TO_EXPORT).into_owned(),
+            );
+        }
+    }
+
     /// Ask where to write the current LOD chain.
     pub(super) fn export_opt_result(&mut self) {
         let Some(result) = self.opt.as_ref().and_then(|opt| opt.processed.clone()) else {
@@ -143,16 +161,16 @@ impl App {
             .opt
             .as_ref()
             .is_some_and(OptSubsystem::processed_with_capture);
-        let extras = self.scene_extras.clone().filter(|_| with_capture);
+        let extras = self.scene.extras.clone().filter(|_| with_capture);
 
         self.ask(Dialog::ExportOpt {
             export: ExportRequest {
                 result,
-                source: Arc::clone(&self.scene_model),
+                source: Arc::clone(&self.scene.model),
                 extras,
                 options: self.ui.opt.stack.export,
             },
-            name: suggested_name(&self.scene_model.name),
+            name: suggested_name(&self.scene.model.name),
         });
     }
 
@@ -160,7 +178,7 @@ impl App {
     /// is asked about before anything is written: the picker has only said that a
     /// file of that name exists, not that it is the model they are looking at.
     pub(crate) fn export_to(&mut self, path: PathBuf, export: ExportRequest) {
-        match replaced_open_file(&export.files(&path), &self.scene_files) {
+        match replaced_open_file(&export.files(&path), &self.scene.files) {
             Some(file) => {
                 let file = crate::loading::file_label(file);
                 self.ask(Dialog::ReplaceOpenFile { path, export, file });
@@ -186,61 +204,34 @@ impl App {
     ///
     /// The write runs on a worker like processing does: a large chain in ASCII is
     /// slow enough to drop frames, and freezing the window mid-export is exactly
-    /// the failure the workspace is built to avoid. Without an event loop to post
-    /// back through (a test), it is written in place.
+    /// the failure the workspace is built to avoid.
+    ///
+    /// Cancelled from its card, the worker gives up before it replaces any file, and
+    /// says so when it lands; one that had already put every file in place lands as a
+    /// success, which is then the truth and is reported as one.
     fn spawn_opt_export(&mut self, path: PathBuf, export: ExportRequest) {
-        let activity = self.notifications.begin_activity(
-            review_localization::tr(keys::app_notifications::EXPORTING).into_owned(),
+        let (activity, job) = self.begin_job(
+            JobKind::Export,
+            review_localization::tr(keys::app_notifications::EXPORTING),
         );
-        // A counter of the export's own, so its card's Cancel stops this export
-        // and no other: the token is live until the counter leaves 0.
-        let stop = Arc::new(AtomicU64::new(0));
-        let cancel = CancelToken::new(Arc::clone(&stop), 0);
         if let Some(opt) = self.opt.as_mut() {
             opt.exports.push(RunningExport {
                 activity,
-                stop,
                 files: export.files(&path),
             });
         }
-
-        let Some(proxy) = self.textures.proxy.clone() else {
-            let exported = export.write(&path, &cancel, activity);
-            self.handle_opt_exported(exported);
-            return;
+        let write = move |_: Post<'_>| {
+            let _z = prof::zone!("Export");
+            UserEvent::OptExported(Box::new(export.write(&path, &job, activity)))
         };
-        let spawned = std::thread::Builder::new()
-            .name("mesh-export".into())
-            .spawn(move || {
-                prof::thread_name("mesh-export");
-                let _z = prof::zone!("Export");
-                let exported = export.write(&path, &cancel, activity);
-                let _ = proxy.send_event(UserEvent::OptExported(Box::new(exported)));
-            });
-        if let Err(error) = spawned {
-            log::error!("could not start the export thread: {error}");
-            self.forget_export(activity);
-            self.notifications.end_activity(activity);
-            self.notifications.error(
-                review_localization::tr(keys::app_notifications::EXPORT_START_FAILED).into_owned(),
-            );
-        }
-    }
-
-    /// An export card's Cancel: ask that export's worker to stop. Whether
-    /// `activity` was an export's card.
-    ///
-    /// The worker gives up before it replaces any file, and says so when it
-    /// lands; one that had already put every file in place lands as a success,
-    /// which is then the truth and is reported as one.
-    pub(crate) fn cancel_opt_export(&mut self, activity: ActivityId) -> bool {
-        let running = self.opt.iter().flat_map(|opt| &opt.exports);
-        let Some(export) = running.into_iter().find(|run| run.activity == activity) else {
-            return false;
+        let failed = move |reason| {
+            UserEvent::OptExported(Box::new(OptExported {
+                outcome: Err(OptError::Export(reason)),
+                written: Vec::new(),
+                activity,
+            }))
         };
-        export.stop.fetch_add(1, Ordering::Relaxed);
-        log::info!("export cancel requested");
-        true
+        self.spawn_job(Worker::Thread("mesh-export"), write, failed);
     }
 
     /// Whether an export still being written will replace `file`.
@@ -251,17 +242,13 @@ impl App {
             .any(|written| same_file(written, file))
     }
 
-    /// Stop tracking the export that opened `activity`.
-    fn forget_export(&mut self, activity: ActivityId) {
-        if let Some(opt) = self.opt.as_mut() {
-            opt.exports.retain(|export| export.activity != activity);
-        }
-    }
-
     /// Report a finished export on the main thread.
     pub(crate) fn handle_opt_exported(&mut self, exported: OptExported) {
-        self.forget_export(exported.activity);
-        self.notifications.end_activity(exported.activity);
+        self.end_job(exported.activity);
+        if let Some(opt) = self.opt.as_mut() {
+            opt.exports
+                .retain(|export| export.activity != exported.activity);
+        }
         for (file, stamp) in &exported.written {
             self.wrote_file(file, *stamp);
         }
@@ -365,6 +352,8 @@ impl App {
 mod tests {
     use review_optimize::{LodPackaging, LodParams, OpKind, OptStack, ProcessInput, process};
 
+    use review_ui::{StackItem, WorkspaceMode};
+
     use super::*;
     use crate::loading::RELOAD_SETTLE;
     use crate::test_scene::{Paint, Part, TestScene, part, viewer};
@@ -380,7 +369,7 @@ mod tests {
         let mut stack = OptStack::default();
         stack.push_op(operation);
         let result = process(ProcessInput {
-            model: &app.scene_model,
+            model: &app.scene.model,
             stack: &stack,
             render_vertex_size: 64,
             hidden_nodes: &[],
@@ -388,7 +377,7 @@ mod tests {
         });
         ExportRequest {
             result: Arc::new(result.expect("the test scene is processed")),
-            source: Arc::clone(&app.scene_model),
+            source: Arc::clone(&app.scene.model),
             extras: None,
             options: ExportOptions::default(),
         }
@@ -402,6 +391,28 @@ mod tests {
     fn the_suggested_name_is_not_the_models_own() {
         assert_eq!(suggested_name("Crate"), "Crate_opt");
         assert_eq!(suggested_name(""), "optimized");
+    }
+
+    /// Whatever workspace it is asked from, and whether or not there is something
+    /// to write yet.
+    #[test]
+    fn the_menu_leads_to_the_export_settings() {
+        let scene = TestScene::new("export_menu");
+        scene.export(&[named("Body")], &PAINT);
+        let mut app = viewer();
+        scene.open_in(&mut app);
+
+        app.export_from_menu();
+        assert_eq!(app.ui.mode, WorkspaceMode::Opt);
+        assert_eq!(app.ui.opt.selected, None, "nothing in the list to export");
+
+        app.ui.mode = WorkspaceMode::Uv;
+        app.ui.opt.edit_stack(|stack| {
+            stack.push_op(OpKind::VertexFetch);
+        });
+        app.export_from_menu();
+        assert_eq!(app.ui.mode, WorkspaceMode::Opt);
+        assert_eq!(app.ui.opt.selected, Some(StackItem::ExportSettings));
     }
 
     /// The picker has only said that a file of that name exists. Written over the
@@ -460,13 +471,13 @@ mod tests {
         let mut app = viewer();
         app.opt = Some(OptSubsystem::default());
         scene.open_in(&mut app);
-        let before = Arc::clone(&app.scene_model);
+        let before = Arc::clone(&app.scene.model);
         let settled = Instant::now() + 2 * RELOAD_SETTLE;
 
         app.replace_open_file(scene.model(), optimized(&app), true);
         app.model_file_changed(&scene.model());
         app.reload_if_due(settled);
-        assert!(Arc::ptr_eq(&app.scene_model, &before));
+        assert!(Arc::ptr_eq(&app.scene.model, &before));
 
         scene.export(&[named("Body"), named("Door")], &PAINT);
         app.model_file_changed(&scene.model());
@@ -482,13 +493,12 @@ mod tests {
         scene.export(&[named("Body")], &PAINT);
         let mut app = viewer();
         scene.open_in(&mut app);
-        let before = Arc::clone(&app.scene_model);
+        let before = Arc::clone(&app.scene.model);
         let settled = Instant::now() + 2 * RELOAD_SETTLE;
         let activity = app.notifications.begin_activity("");
         app.opt = Some(OptSubsystem {
             exports: vec![RunningExport {
                 activity,
-                stop: Arc::default(),
                 files: vec![scene.model()],
             }],
             ..OptSubsystem::default()
@@ -497,7 +507,7 @@ mod tests {
         scene.export(&[named("Body"), named("Door")], &PAINT);
         app.model_file_changed(&scene.model());
         app.reload_if_due(settled);
-        assert!(Arc::ptr_eq(&app.scene_model, &before));
+        assert!(Arc::ptr_eq(&app.scene.model, &before));
 
         // It wrote nothing after all, so the change was somebody else's.
         app.handle_opt_exported(OptExported {

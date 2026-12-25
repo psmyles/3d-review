@@ -7,6 +7,7 @@
 
 mod animation;
 mod audit;
+mod cli_command;
 mod cli_install;
 mod colliders;
 mod dialog;
@@ -17,17 +18,21 @@ mod frame;
 mod gate;
 mod imported_textures;
 mod input;
+mod jobs;
 mod last_used;
+mod latest_run;
 mod loading;
 mod logging;
 mod opt;
 mod palette;
 mod paths;
 mod pick;
+mod pointer;
 mod prof;
 mod recent;
 mod redraw;
 mod rematch;
+mod scene;
 mod settings;
 mod shortcuts;
 #[cfg(test)]
@@ -36,6 +41,7 @@ mod texture_manager;
 mod ui_intents;
 mod undo;
 mod update;
+mod watch;
 mod window_state;
 
 /// The typed message keys, generated from `crates/localization/locales/en/*.ftl` by this
@@ -55,14 +61,13 @@ static GLOBAL: review_import::TracyAllocator<std::alloc::System> =
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::AtomicU64;
-use std::time::Instant;
 
 use anyhow::Context;
-use glam::Vec2;
 use review_import::StartupShow;
-use review_model::{ModelData, PosedScene, SceneBvh};
-use review_render::{CameraProjection, EguiRenderer, Gpu, GpuBringUp, Renderer, RendererConfig};
+use review_render::{
+    CameraProjection, EguiRenderer, Gpu, GpuBringUp, GpuError, PresentStatus, Renderer,
+    RendererConfig,
+};
 use review_ui::{MsaaSamples, Notifications, UiState, ViewportTool, init_style};
 use winit::application::ApplicationHandler;
 use winit::event::{StartCause, WindowEvent};
@@ -74,14 +79,16 @@ use animation::AnimationSubsystem;
 use events::UserEvent;
 use flycam::FlyCam;
 use gate::Gate;
-use input::{DragMode, startup_framing_area};
+use input::startup_framing_area;
+use pointer::Pointer;
 use redraw::RedrawScheduler;
+use scene::Scene;
 use texture_manager::TextureSubsystem;
 use undo::{FileMaterials, UndoStack};
 use window_state::PlacementTracker;
 use window_state::{
-    FirstShow, WindowBounds, default_windowed_placement, monitor_refresh_interval,
-    placement_fills_monitor, placement_is_visible, reveal_startup_window,
+    FirstShow, WindowBounds, monitor_refresh_interval, placement_fills_monitor,
+    placement_is_visible, reveal_startup_window, with_first_bounds,
 };
 
 fn main() -> anyhow::Result<()> {
@@ -177,9 +184,6 @@ fn main() -> anyhow::Result<()> {
     // already running. Needs the event loop, whose proxy wakes an open Log window.
     let log_file = logging::open(event_loop.create_proxy());
 
-    // The texture file-watcher posts reload events back through this proxy.
-    let texture_proxy = event_loop.create_proxy();
-
     // The macOS open hook, installed here because it needs the event loop to exist
     // (the delegate to extend) and must be in place before it runs: a
     // launch-by-open delivers its file during launch. A no-op stub on Windows, as is
@@ -195,18 +199,13 @@ fn main() -> anyhow::Result<()> {
         let _ = open_proxy.send_event(UserEvent::OpenPath(path));
     });
 
-    // The menu bar's route back into the loop. The bar itself is installed once
-    // the loop is running (`new_events`), which is the one time it can be.
-    let menu_proxy = event_loop.create_proxy();
-
     let mut app = App {
         gpu_bring_up: Some(gpu_bring_up),
         initial_files,
         gate: gate_out.map(Gate::new),
-        textures: TextureSubsystem::with_proxy(texture_proxy),
+        proxy: Some(event_loop.create_proxy()),
         tracy_enabled,
         _tracy: tracy,
-        menu_proxy: Some(menu_proxy),
         ..App::default()
     };
     app.ui.log.file = log_file;
@@ -238,10 +237,16 @@ fn main() -> anyhow::Result<()> {
     if let Some(error) = app.startup_error.take() {
         report_startup_failure(&error);
     }
+    if let Some(reason) = app.device_lost.take() {
+        show_fatal(&keys::app_window::device_lost(APP_NAME), &reason);
+    }
     outcome
 }
 
 struct App {
+    /// The way back into the event loop, for every worker thread and the macOS
+    /// menu bar. `None` only in a test, which has no loop.
+    proxy: Option<EventLoopProxy<UserEvent>>,
     window: Option<Arc<Window>>,
     renderer: Option<Renderer>,
     egui_ctx: Option<egui::Context>,
@@ -254,29 +259,13 @@ struct App {
     /// because the backbuffer was refused before the chrome was prepared. Held
     /// for the next frame that draws (`frame.rs`).
     undelivered_textures: frame::UndeliveredTextures,
-    drag_mode: Option<DragMode>,
-    /// A press that has not yet been confirmed as the viewer's to act on.
-    ///
-    /// `egui_winit` answers "did egui claim this press?" from the layout of the
-    /// *previous* frame, and a resize handle is precisely where that answer is
-    /// wrong — see [`App::settle_pending_drag`], which turns one of these into
-    /// [`App::drag_mode`] a frame later, or drops it.
-    pending_drag: Option<DragMode>,
-    /// Whether the in-progress drag started in the *right* half of the Opt
-    /// workspace's split view. Fixed at press time so a drag that wanders across
-    /// the divider keeps moving the camera it began with.
-    drag_in_opt_right_view: bool,
-    /// Whether the in-progress drag started in a split's UV half (the Aud
-    /// split's, or the Opt UV view's), fixed at press time like
-    /// [`Self::drag_in_opt_right_view`].
-    drag_in_split_uv: bool,
+    /// Where the pointer is and what the button held on it does (`pointer.rs`).
+    pointer: Pointer,
     /// The right-button WASD/QE flycam's held movement keys (`flycam.rs`); its
     /// speed is the Camera panel's, on `ui.camera`. Held here rather than in the renderer
     /// because it is input state — the renderer only ever sees the resulting
     /// per-frame move (invariant 2).
     flycam: FlyCam,
-    last_pointer_position: Option<Vec2>,
-    last_primary_click: Option<(Instant, Vec2)>,
     /// Latest keyboard modifier state, tracked from `ModifiersChanged` so
     /// per-key events (which don't carry modifiers in winit) can test for
     /// chords like Ctrl+N.
@@ -284,58 +273,21 @@ struct App {
     /// The on-demand redraw scheduler (invariant 6): pacing state that decides
     /// when the next frame draws.
     redraw: RedrawScheduler,
-    scene_model: Arc<ModelData>,
-    /// The materials the file of [`Self::scene_model`] gives, which is how an
-    /// edit to one is told from what the file says (`undo/carry.rs`).
+    /// The model on screen and what is known about it (`scene.rs`).
+    scene: Scene,
+    /// The materials the file of the model on screen gives, which is how an edit to
+    /// one is told from what the file says (`undo/carry.rs`).
     file_materials: FileMaterials,
-    /// The source-property capture that accompanies [`Self::scene_model`]
-    /// (`review_model::SourceExtras`): everything the file authored that the
-    /// viewer does not draw with, carried so an export can write it back. `None`
-    /// until the import worker marshals it, which happens right after the mesh
-    /// is on screen — and `None` again the moment a new load begins.
-    scene_extras: Option<Arc<review_model::SourceExtras>>,
-    /// The files the session was opened from: the model's own first, then each
-    /// attached animation file, in the order they were attached (so entry `n` is
-    /// file `n` of a `review_model::ClipId`). What a rig taking over from a
-    /// stand-in skeleton opens again, and what the notices name.
-    scene_files: Vec<PathBuf>,
-    /// The open requests waiting their turn, and the one being parsed
+    /// The jobs with a Working card up (`jobs.rs`).
+    jobs: jobs::Jobs,
+    /// What is being opened, waits to be, or is due to be opened again
     /// (`loading/mod.rs`).
-    loads: loading::LoadQueue,
-    /// When the model's file, changed on disk, is next opened again: a moment
-    /// after its last change event, so a save written in several goes is read
-    /// once, whole (`loading::reload`).
-    reload_due: Option<std::time::Instant>,
-    /// The model's file as the viewer left it, once an export has replaced it:
-    /// the change that raises is the viewer's own, and is not opened.
-    model_written: Option<paths::FileStamp>,
-    /// Which nodes are collision meshes, worked out once per model and list of
-    /// names (`colliders.rs`).
-    colliders: colliders::ColliderCache,
-    scene_revision: u64,
+    loads: loading::Loads,
     /// Source of every model revision handed to the renderer, for the source mesh
     /// and each processed Opt level alike. One shared counter because the
     /// renderer caches mesh buffers by revision alone: two different meshes that
     /// ever drew the same number would leave one of them stale on screen.
     model_revision_counter: u64,
-    /// Generation of the newest model-load request (imports run on a worker
-    /// thread — see `loading/`). A finished import carrying an older
-    /// generation was superseded by a newer open or a Ctrl+N and is dropped,
-    /// so a slow parse can never overwrite what the user asked for since.
-    ///
-    /// Shared with the workers rather than kept as a plain `u64`, so each one can
-    /// also *read* it: dropping a stale result keeps the wrong model off screen,
-    /// but the parse behind it runs to completion either way, and on a large FBX
-    /// that is several seconds of work for something nobody will see. A worker
-    /// whose generation has moved on stops instead.
-    model_load_generation: Arc<AtomicU64>,
-    /// Generation of the model on screen, which its measuring worker (`loading/
-    /// measure.rs`) is cancelled through and its measurements are matched
-    /// against. Separate from [`Self::model_load_generation`] because a request
-    /// supersedes the parses in flight the moment it is made, but the model on
-    /// screen only when the request has produced one to replace it: a request
-    /// that fails leaves that model where it was, and it has to stay measured.
-    measure_generation: Arc<AtomicU64>,
     /// The Opt workspace's processing state. `None` until the user first opens
     /// the workspace — a session that never does pays nothing for it.
     opt: Option<opt::OptSubsystem>,
@@ -345,37 +297,6 @@ struct App {
     /// The audit's run state. Always present: the audit runs on every load, so
     /// the toolbar can show its count from any workspace.
     audit: audit::AuditSubsystem,
-    /// Per-mesh-part triangle BVH over [`Self::scene_model`]: the spatial index
-    /// behind both the viewport pick and the bounding-box dimension labels'
-    /// occlusion.
-    ///
-    /// Built on the **import worker**, once, after the model is already on
-    /// screen, and posted back as its own measurement — the build is
-    /// `O(n log n)` over every triangle, which on a multi-million-triangle scene
-    /// is far too long to spend on the main thread (invariant 6). It used to be
-    /// built lazily on the first frame the labels asked for it, which was
-    /// affordable only because that view is rarely on; a pick has to answer the
-    /// first time the pointer moves.
-    ///
-    /// `None` until it lands, which every reader treats as "not ready": the
-    /// labels draw unoccluded and a pick finds nothing, for the moment between
-    /// the mesh appearing and this arriving.
-    scene_bvh: Option<Arc<SceneBvh>>,
-    /// [`Self::scene_bvh`] projected onto the pose currently drawn, so a pick on
-    /// an animated model hits the mesh where it is rather than where its bind
-    /// pose sits. Keyed on `(scene revision, pose revision)`, so a paused clip is
-    /// indexed once however long it is looked at, and a static model never builds
-    /// one at all.
-    posed_pick: Option<((u64, u64), PosedScene)>,
-    /// Where the left button went down, while a click could still come of it.
-    /// Dropped as soon as the pointer moves far enough to be a drag, which is
-    /// what lets the same button orbit and select without either taking the
-    /// other's gesture.
-    click_press: Option<Vec2>,
-    /// A pointer position whose hover has not been resolved yet. `CursorMoved`
-    /// can fire many times between frames and only the last position matters, so
-    /// the cast is deferred to once per event batch.
-    hover_pending: Option<Vec2>,
     /// The viewport tool the mode notice last announced.
     ///
     /// Held across frames rather than snapshotted inside one, because the tool
@@ -415,9 +336,11 @@ struct App {
     /// selected. Reset whenever the selection changes (the next `F` frames the
     /// part first).
     frame_showing_selection: bool,
-    /// The scene texture pool + decode cache + disk-auto-reload subsystem; its
-    /// logic lives in `texture_manager.rs`.
+    /// The scene texture pool + decode cache; its logic lives in
+    /// `texture_manager.rs`.
     textures: TextureSubsystem,
+    /// The files on screen, watched for changes made elsewhere.
+    watch: watch::FileWatch,
     /// Whether a native file dialog is currently up on its worker thread
     /// (`dialog.rs`; `docs/ARCHITECTURE.md`, Platform decisions D9). The dialogs no
     /// longer block the event loop, which is what makes it possible to ask for a
@@ -436,14 +359,14 @@ struct App {
     /// The macOS menu bar (D15), brought in line with [`UiState`] after every
     /// batch of events. Always `None` on Windows, which has none.
     menu_bar: Option<review_shell_macos::MenuBar>,
-    /// What the menu bar posts its commands through, held until the loop starts
-    /// and the bar is installed.
-    menu_proxy: Option<EventLoopProxy<UserEvent>>,
     /// The failure that stopped `start` from bringing the viewer up, held until
     /// `run_app` has returned so the error dialog is opened from `main` rather than
     /// from inside a winit callback (D9 again: on macOS a modal run loop entered
     /// from a callback aborts the process).
     startup_error: Option<anyhow::Error>,
+    /// Why the graphics device went away, once it has. The viewer closes over it and
+    /// `main` says so after the loop, for the same reason as `startup_error`.
+    device_lost: Option<String>,
     /// The notification system. `app` owns it because it owns the egui frame and
     /// triggers the notices (texture decode start/finish); the UI crate only
     /// provides the themed type and draws it. Shown once per frame in `render`.
@@ -493,17 +416,9 @@ const FALLBACK_REFRESH_HZ: f64 = 60.0;
 /// and the `.app` bundle cannot disagree about what this program is called.
 pub(crate) const APP_NAME: &str = env!("REVIEW_PRODUCT");
 
-/// Minimum window inner size (logical points), so the chrome never collapses.
-const MIN_WINDOW_WIDTH: f64 = 960.0;
-const MIN_WINDOW_HEIGHT: f64 = 640.0;
-
 impl Default for App {
     fn default() -> Self {
-        let scene_model = Arc::new(ModelData::default());
-        let mut ui = UiState {
-            stats: scene_model.stats,
-            ..UiState::default()
-        };
+        let mut ui = UiState::default();
         // The manual's images, if this install has them. `None` renders each
         // image as its alt text and changes nothing else (invariant 12), so this
         // is resolved once here rather than checked on every page turn.
@@ -519,40 +434,25 @@ impl Default for App {
         };
 
         Self {
+            proxy: None,
             window: None,
             renderer: None,
             egui_ctx: None,
             egui_state: None,
             egui_renderer: None,
             undelivered_textures: frame::UndeliveredTextures::default(),
-            drag_mode: None,
-            pending_drag: None,
-            drag_in_opt_right_view: false,
-            drag_in_split_uv: false,
+            pointer: Pointer::default(),
             flycam: FlyCam::default(),
-            last_pointer_position: None,
-            last_primary_click: None,
             modifiers: ModifiersState::empty(),
             redraw: RedrawScheduler::default(),
-            scene_model,
+            scene: Scene::default(),
             file_materials: FileMaterials::default(),
-            scene_extras: None,
-            scene_files: Vec::new(),
-            loads: loading::LoadQueue::default(),
-            reload_due: None,
-            model_written: None,
-            colliders: colliders::ColliderCache::default(),
-            scene_revision: 0,
+            jobs: jobs::Jobs::default(),
+            loads: loading::Loads::default(),
             model_revision_counter: 0,
-            model_load_generation: Arc::new(AtomicU64::new(0)),
-            measure_generation: Arc::new(AtomicU64::new(0)),
             opt: None,
             last_stack: last_used::LastUsed::default(),
             audit: audit::AuditSubsystem::default(),
-            scene_bvh: None,
-            posed_pick: None,
-            click_press: None,
-            hover_pending: None,
             announced_tool: ViewportTool::default(),
             animation: AnimationSubsystem::default(),
             ui,
@@ -563,13 +463,14 @@ impl Default for App {
             drag_in_progress: false,
             frame_showing_selection: false,
             textures: TextureSubsystem::default(),
+            watch: watch::FileWatch::default(),
             dialog_open: false,
             exit_requested: false,
             update_check_in_flight: false,
             cli_install_in_flight: false,
             menu_bar: None,
-            menu_proxy: None,
             startup_error: None,
+            device_lost: None,
             notifications: Notifications::new(),
             tracy_enabled: false,
             gpu_faults: HashSet::new(),
@@ -698,14 +599,11 @@ impl App {
         // (pre-maximize) bounds, used as the un-maximize target. Pre-fix builds could
         // instead record the maximized geometry itself; applying that as the restore
         // target leaves un-maximize landing on a full-screen rect. When the saved
-        // bounds fill a monitor, substitute a sane centered window so un-maximize and
-        // the re-saved placement describe a real window (not the full screen).
-        let restore_bounds = saved.map(|placement| {
-            if placement.maximized && placement_fills_monitor(event_loop, &placement) {
-                default_windowed_placement(event_loop, &placement)
-            } else {
-                placement
-            }
+        // bounds fill a monitor, the window gets a first launch's instead, so
+        // un-maximize and the re-saved placement describe a real window (not the full
+        // screen).
+        let restore_bounds = saved.filter(|placement| {
+            !(placement.maximized && placement_fills_monitor(event_loop, placement))
         });
 
         // Visible and maximized from creation only where that shows the window once,
@@ -713,10 +611,7 @@ impl App {
         let mut attributes = WindowAttributes::default()
             .with_title(APP_NAME)
             .with_window_icon(load_window_icon())
-            .with_min_inner_size(winit::dpi::LogicalSize::new(
-                MIN_WINDOW_WIDTH,
-                MIN_WINDOW_HEIGHT,
-            ))
+            .with_min_inner_size(window_state::MIN_SIZE)
             .with_visible(FirstShow::CREATE_VISIBLE)
             .with_maximized(first.create_maximized());
         // A Linux desktop finds a window's icon, and groups its windows, by this name
@@ -749,6 +644,8 @@ impl App {
                 width: placement.width,
                 height: placement.height,
             });
+        } else if self.gate.is_none() {
+            attributes = with_first_bounds(attributes, event_loop);
         }
 
         let window = Arc::new(
@@ -788,8 +685,9 @@ impl App {
     /// before any scene exists — the ordinary swapchain pass with nothing drawn into
     /// it, not a special case (§3.2).
     ///
-    /// Both failures are fatal and reported as such: a blocked or broken graphics
-    /// driver leaves the viewer with nothing to draw through.
+    /// Every failure is fatal and reported as such: a blocked or broken graphics
+    /// driver leaves the viewer with nothing to draw through, and so does a device
+    /// lost at the very first present, whose window would never paint.
     fn create_startup_gpu(&mut self, window: &Window) -> anyhow::Result<(Gpu, EguiRenderer)> {
         let size = window.inner_size();
         let bring_up = self
@@ -799,17 +697,10 @@ impl App {
         let mut gpu = bring_up
             .attach(window, size.width, size.height)
             .context("failed to create the graphics device + swapchain")?;
-        // A device lost at the very first present leaves a window that will never
-        // paint; say so, since the frame loop's own fault toast only fires if a later
-        // present fails too.
-        if let Some(mut frame) = gpu.begin_frame() {
+        if let Some(mut frame) = gpu.begin_frame().context("the first frame failed")? {
             frame.begin_swapchain_pass();
-            if let review_render::PresentStatus::DeviceLost { reason } = frame.finish(false) {
-                log::error!("startup present failed: device lost ({reason:#x})");
-                self.notifications
-                    .error(keys::app_notifications::device_lost_startup(format!(
-                        "{reason:#x}"
-                    )));
+            if let PresentStatus::DeviceLost { reason } = frame.finish(false) {
+                return Err(GpuError::DeviceLost { reason }).context("the first frame failed");
             }
         }
         let egui_renderer = EguiRenderer::new().context("failed to create the egui renderer")?;
@@ -869,9 +760,9 @@ impl App {
         self.egui_state = Some(egui_state);
         self.gpu = Some(gpu);
         self.egui_renderer = Some(egui_renderer);
-        self.ui.stats = self.scene_model.stats;
-        self.ui.bounds = self.scene_model.bounds;
-        self.ui.uv_sets = self.scene_model.uv_set_labels();
+        self.ui.stats = self.scene.model.stats;
+        self.ui.bounds = self.scene.model.bounds;
+        self.ui.uv_sets = self.scene.model.uv_set_labels();
         self.redraw.refresh_interval = monitor_refresh_interval(&window);
         self.window = Some(window);
     }
@@ -922,7 +813,7 @@ impl ApplicationHandler<UserEvent> for App {
         if cause != StartCause::Init {
             return;
         }
-        if let Some(proxy) = self.menu_proxy.take() {
+        if let Some(proxy) = self.proxy.clone() {
             let workspaces = review_ui::WorkspaceMode::ALL.map(review_ui::workspace_name);
             self.menu_bar =
                 review_shell_macos::install_menu_bar(APP_NAME, workspaces, move |command| {
@@ -933,43 +824,8 @@ impl ApplicationHandler<UserEvent> for App {
         self.suggest_cli_install();
     }
 
-    /// Handle a message a worker thread posted back through the event loop
-    /// (`events.rs`): the texture watcher and decoder, the model import, the Opt
-    /// runs and export, native dialogs, macOS open-file and menu events, the
-    /// update check, and the logger. Each is dispatched to the handler that owns
-    /// its concern.
     fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: UserEvent) {
-        match event {
-            UserEvent::FileChanged(path) => {
-                self.reload_texture_file(&path);
-                self.model_file_changed(&path);
-            }
-            UserEvent::TextureDecoded(decode) => self.handle_texture_decoded(decode),
-            UserEvent::OptProcessed(message) => self.handle_opt_processed(*message),
-            UserEvent::OptProgressed(message) => self.handle_opt_progressed(message),
-            UserEvent::OptPreviewed(message) => self.handle_opt_previewed(*message),
-            UserEvent::OptExported(outcome) => self.handle_opt_exported(*outcome),
-            UserEvent::AuditDone(done) => self.handle_audit_done(*done),
-            UserEvent::FilesParsed(message) => self.handle_files_parsed(*message),
-            UserEvent::ModelLoadProgress(message) => self.handle_model_load_progress(message),
-            UserEvent::ModelMeasured(message) => self.handle_model_measured(*message),
-            UserEvent::SourceExtrasReady(message) => self.handle_source_extras_ready(*message),
-            UserEvent::ImportedTexturesLoaded(message) => {
-                self.handle_imported_textures_loaded(*message);
-            }
-            UserEvent::DialogDone(answer) => self.handle_dialog_done(answer),
-            UserEvent::OpenPath(path) => self.open_model_from_path(&path),
-            UserEvent::MenuCommand(command) => self.handle_menu_command(command),
-            UserEvent::UpdateChecked(result) => self.handle_update_checked(result),
-            UserEvent::CliInstalled(result) => self.handle_cli_installed(result),
-            // Only an open Log window asks for these, but one can close between
-            // the line being logged and this arriving.
-            UserEvent::LogUpdated => {
-                if self.ui.log.open {
-                    self.request_redraw();
-                }
-            }
-        }
+        self.handle_event(event);
     }
 
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
@@ -1055,20 +911,10 @@ impl ApplicationHandler<UserEvent> for App {
                 self.handle_mouse_input(state, button, egui_consumed);
             }
             WindowEvent::CursorMoved { position, .. } => {
-                self.handle_cursor_moved(position, &window)
+                self.handle_cursor_moved(position, window.inner_size());
             }
-            WindowEvent::CursorLeft { .. } => {
-                self.drag_mode = None;
-                self.pending_drag = None;
-                self.flycam.release_all();
-                self.last_pointer_position = None;
-                // A press the pointer carried out of the window is not a click,
-                // and nothing is hovered once there is no pointer over the
-                // viewport to hover with.
-                self.click_press = None;
-                self.hover_pending = None;
-                self.set_hover(None);
-            }
+            WindowEvent::CursorLeft { .. } => self.handle_pointer_left(),
+            WindowEvent::Focused(false) => self.end_drag(),
             WindowEvent::MouseWheel { delta, .. } => self.handle_mouse_wheel(delta, egui_consumed),
             WindowEvent::PinchGesture { delta, .. } => {
                 self.handle_pinch_gesture(delta, egui_consumed);
@@ -1088,8 +934,9 @@ impl ApplicationHandler<UserEvent> for App {
             event_loop.exit();
             return;
         }
-        // Every file of a drop has been delivered by now, one event each.
-        self.flush_dropped_files();
+        // Every file of a drop, or of an open from Finder, has been delivered by now,
+        // one event each.
+        self.open_gathered_files();
         self.sync_menu_bar();
         self.pace_next_frame(event_loop);
     }
@@ -1134,12 +981,16 @@ impl ApplicationHandler<UserEvent> for App {
 fn report_startup_failure(error: &anyhow::Error) {
     let detail = format!("{error:#}");
     log::error!("startup failed: {detail}");
+    show_fatal(&keys::app_window::startup_failed(APP_NAME), &detail);
+}
+
+/// Say in a native box why there is no viewer any more: `words` for whoever was using
+/// it, then the `detail` a bug report quotes. Blocks until it is closed, so it is for
+/// `main` alone, after the event loop has returned.
+fn show_fatal(words: &str, detail: &str) {
     rfd::MessageDialog::new()
         .set_level(rfd::MessageLevel::Error)
-        .set_title(keys::app_window::startup_failed_title(APP_NAME))
-        .set_description(format!(
-            "{}\n\n{detail}",
-            keys::app_window::startup_failed(APP_NAME)
-        ))
+        .set_title(keys::app_window::fatal_title(APP_NAME))
+        .set_description(format!("{words}\n\n{detail}"))
         .show();
 }

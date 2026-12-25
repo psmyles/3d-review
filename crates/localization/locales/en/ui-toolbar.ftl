@@ -26,9 +26,14 @@ ui-toolbar-menu-add-animations = Add Animations...
         matches nothing is not loaded.
 ui-toolbar-menu-open-recent = Open Recent
 ui-toolbar-menu-clear-recent-files = Clear Recent Files
+ui-toolbar-menu-export = Export...
+    .description = Saves the model as the Opt workspace's operations leave it, to an FBX or
+        glb file. Goes to that workspace and its export settings, and asks where to save if
+        the result is ready.
 ui-toolbar-menu-close-file = Close File
 ui-toolbar-menu-close-file-shortcut = { $modifier }+N
 ui-toolbar-menu-exit = Exit
+ui-toolbar-menu-exit-shortcut = { $modifier }+W
 
 ui-toolbar-menu-remember-settings = Remember Settings
     .description = When this is ticked, the choices you make in the tools' options windows,
@@ -160,11 +165,7 @@ ui-toolbar-pivot = Pivot
 ui-toolbar-select-tool = Select
     .description = Switches the left mouse button between turning the camera and
         picking what it is over. Dragging still turns the camera either way - only
-        a click that does not move selects. Press { $key } to switch.
-# The key that toggles the Select tool, named inside the tooltip above. Its own
-# message so a keyboard layout that needs a different letter can say so without
-# the sentence having to be rebuilt around it.
-ui-toolbar-select-tool-key = Q
+        a click that does not move selects.
 
 ui-toolbar-side-panels = Outliner & Inspector
     .description = Shows or hides the two side panels: the list of parts on the left and
@@ -182,6 +183,11 @@ ui-toolbar-perspective = Perspective camera
 ui-toolbar-orthographic = Orthographic camera
     .description = You are looking through a flat, technical-drawing style camera, where
         size does not change with distance. Click to switch back to the natural view.
+# Two more lines in the tooltip of either camera.
+ui-toolbar-camera-frame = Press { $key } to bring the model, or the part you selected, into
+    view.
+ui-toolbar-camera-fly = To fly around, hold the right mouse button and use W, A, S, D, Q and
+    E.
 
 ## UV workspace
 
@@ -222,6 +228,8 @@ ui-toolbar-has-options = Right-click for options.
 ui-toolbar-cycles = Click again to cycle.
 # Appended to a button a key does the same as. $keys is that key, or the chord below.
 ui-toolbar-shortcut = Shortcut: { $keys }
+# The key above Tab or beside the left Shift, whose mark alone is easy to miss.
+ui-toolbar-key-backtick = ` (backtick)
 # A key pressed while the platform's own modifier is held, such as "Ctrl+1".
 ui-toolbar-chord = { $modifier }+{ $key }
 

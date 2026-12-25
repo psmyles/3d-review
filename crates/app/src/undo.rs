@@ -362,19 +362,18 @@ impl App {
         // The pool/cache changed wholesale; bump so the next capture rebuilds the
         // textures `Arc` for the baseline rather than reusing a stale one.
         self.textures.revision = self.textures.revision.wrapping_add(1);
-        // Re-watch each restored path's directory (idempotent per directory; stale
-        // extra watches on no-longer-pooled dirs are harmless — a reload event for
-        // an unbound path is a no-op).
+        // Watch each restored file again (idempotent; still watching one no longer in
+        // the pool is harmless — a change to a file nothing holds is a no-op).
         let pooled: Vec<PathBuf> = self.textures.pool.clone();
         for path in &pooled {
             self.watch_texture(path);
         }
 
-        // Restoring the stack bumps its revision, which `sync_opt` sees on the
-        // next frame and turns into a reprocess — so undoing an operation puts
+        // Restoring either bumps its revision, which `sync_audit` and `sync_opt`
+        // see on the next frame and turn into a run — so undoing an operation puts
         // the matching mesh back in the viewport without a separate mechanism.
-        // Skipped when nothing about the stack changed, so an unrelated undo
-        // (a material tweak, say) doesn't reprocess the mesh for no reason.
+        // Skipped when nothing about them changed, so an unrelated undo (a
+        // material tweak, say) runs nothing again for no reason.
         if !Arc::ptr_eq(&self.ui.aud.profile, &snapshot.audit_profile) {
             self.ui.aud.set_profile(Arc::clone(&snapshot.audit_profile));
         }
@@ -437,28 +436,46 @@ impl App {
     pub(crate) fn undo(&mut self) {
         self.flush_pending_edit();
         let current = self.capture_edit_state();
-        let Some(target) = self.undo.pop_undo(current) else {
-            return;
-        };
-        self.restore_edit_state(&target);
-        self.rebaseline();
+        if let Some(target) = self.undo.pop_undo(current) {
+            self.show_step(&target);
+        }
     }
 
     /// Redo the most recently undone edit (`Ctrl+Y` / `Ctrl+Shift+Z`).
     pub(crate) fn redo(&mut self) {
         self.flush_pending_edit();
         let current = self.capture_edit_state();
-        let Some(target) = self.undo.pop_redo(current) else {
-            return;
-        };
-        self.restore_edit_state(&target);
+        if let Some(target) = self.undo.pop_redo(current) {
+            self.show_step(&target);
+        }
+    }
+
+    /// Put `step`, where an undo or a redo arrived, on screen.
+    ///
+    /// Something selected again takes the Inspector and the viewport's highlight,
+    /// as the click that first selected it did: from the audit finding looked at
+    /// since, or from an Opt operation. A step about something else leaves those
+    /// where they are.
+    fn show_step(&mut self, step: &EditSnapshot) {
+        let ui = &self.ui;
+        let selects = step.selection != ui.selection
+            || step.selected_nodes != ui.selected_nodes
+            || step.selected_bones != ui.selected_bones;
+        self.restore_edit_state(step);
+        if selects && self.ui.has_selection() {
+            self.ui.release_stack_selection();
+        }
         self.rebaseline();
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use review_audit::RuleId;
+    use review_ui::{AuditFocus, HoverTarget, SelectMode, apply_pick};
+
     use super::*;
+    use crate::test_scene::{Paint, Part, TestScene, part, viewer};
 
     /// Build a snapshot carrying just the fields the stack diffs on, so the pure
     /// stack logic can be exercised without a renderer / GPU.
@@ -665,6 +682,47 @@ mod tests {
         };
         stack.observe(edited, false);
         assert_eq!(stack.held_bytes(), 3 * size_of::<MaterialState>());
+    }
+
+    /// A part Undo selects again takes over from the finding looked at since, as a
+    /// click on it does. A step about something else leaves the Inspector to
+    /// whatever has it: the finding, or a texture picked over the selected part.
+    #[test]
+    fn a_part_selected_again_takes_over_from_a_finding() {
+        let scene = TestScene::new("undo_finding");
+        let wood = [Paint("Wood", [0.5; 3], None)];
+        scene.export(&[Part("Body", None, "Wood")], &wood);
+        let mut app = viewer();
+        scene.open_in(&mut app);
+        let body = part(&app, "Body");
+        let finding = Some(AuditFocus::Rule(RuleId::NonManifoldEdges));
+
+        apply_pick(
+            &mut app.ui,
+            Some(HoverTarget::Node(body)),
+            SelectMode::default(),
+        );
+        app.observe_edit_state();
+        app.ui.select_audit_focus(finding);
+        app.observe_edit_state();
+        app.undo();
+        assert_eq!(app.ui.selection, Selection::Node(body));
+        assert_eq!(app.ui.aud.focus, None);
+
+        let hide_and_undo = |app: &mut App| {
+            app.observe_edit_state();
+            app.ui.hidden_meshes.insert(body);
+            app.observe_edit_state();
+            app.undo();
+            assert!(app.ui.hidden_meshes.is_empty(), "the step was undone");
+        };
+        app.ui.texture_view.inspected = true;
+        hide_and_undo(&mut app);
+        assert!(app.ui.texture_view.inspected);
+
+        app.ui.select_audit_focus(finding);
+        hide_and_undo(&mut app);
+        assert_eq!(app.ui.aud.focus, finding);
     }
 
     #[test]

@@ -66,6 +66,16 @@ ui-audit-profile = Profile
 ui-audit-what = What this checks
 ui-audit-why = Why it matters
 ui-audit-fix = How to fix it
+# The button under "How to fix it", for a finding the Opt workspace has an
+# operation for: { $operation } is that operation's name, as Opt lists it.
+ui-audit-fix-in-opt = Add { $operation } in Opt
+ui-audit-fix-in-opt-description = Goes to the Opt workspace with this operation added and its
+    settings open, so you can try it on the model. The file you opened stays as it is:
+    export from Opt to save the result.
+# The same button when the operation is already in the list.
+ui-audit-fix-in-opt-listed = Show { $operation } in Opt
+ui-audit-fix-in-opt-listed-description = This operation is already in the Opt workspace's
+    list. Goes there and opens its settings.
 ui-audit-objects = Parts
     .description = Click a part to show only its problems.
 ui-audit-scene-wide = The whole file
@@ -96,9 +106,17 @@ ui-audit-profile-reset = Reset to { $engine }
     .description = Replaces every setting with the built-in values for this engine.
 ui-audit-profile-save = Save profile...
     .description = Saves this profile to a file you can share, so a team checks every model
-        the same way. The file's name becomes the profile's name.
+        the same way. The file's name becomes the profile's name. The review3d-cli command
+        can check whole folders against it.
 ui-audit-profile-load = Load profile...
     .description = Replaces this profile with one from a file.
+# The tooltips of Copy review3d-cli command (common-copy-command).
+ui-audit-command-ready = Copies a command that checks this model against this profile
+    without opening 3D Review. Paste it into a terminal, or use it in a script.
+ui-audit-command-unsaved = Copies a command that checks this model against this profile
+    without opening 3D Review. The command reads the profile from a file, so you choose
+    where to save it first.
+ui-audit-command-not-yet = Open a model first.
 ui-audit-category-enabled = All checks in this category
     .description = Turns every check in this category on or off. A dash means some of
         them are on and some are off.

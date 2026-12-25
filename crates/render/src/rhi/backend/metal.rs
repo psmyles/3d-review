@@ -53,6 +53,7 @@ use sokol::gfx as sg;
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::Window;
 
+use super::FrameTimings;
 #[cfg(feature = "headless")]
 use crate::rhi::error::ResourceKind;
 use crate::rhi::error::{GpuError, GpuResult};
@@ -406,12 +407,13 @@ impl Swapchain {
 
     /// Acquire this frame's drawable and point `sc` at it, reporting whether there is
     /// a frame to draw. `false` (the drawable timed out, or the window is off-screen)
-    /// means skip the frame rather than draw into nothing.
+    /// means skip the frame rather than draw into nothing. An offscreen backbuffer
+    /// that cannot be made is an error, since there is nothing to draw later either.
     ///
     /// This is where a Metal frame waits on the display; the D3D11 twin waits in
     /// `Present` instead. An offscreen backbuffer waits on nothing and leaves `sc`
     /// alone: its pass attaches the image instead ([`Self::pass_attachment`]).
-    pub(crate) fn acquire(&mut self, sc: &mut sg::Swapchain) -> bool {
+    pub(crate) fn acquire(&mut self, sc: &mut sg::Swapchain) -> GpuResult<bool> {
         #[cfg_attr(
             not(feature = "headless"),
             expect(
@@ -424,15 +426,9 @@ impl Swapchain {
             #[cfg(feature = "headless")]
             Surface::Offscreen(target) => {
                 if target.is_none() {
-                    match OffscreenTarget::new(self.width, self.height) {
-                        Ok(made) => *target = Some(made),
-                        Err(err) => {
-                            log::error!("offscreen backbuffer: {err}");
-                            return false;
-                        }
-                    }
+                    *target = Some(OffscreenTarget::new(self.width, self.height)?);
                 }
-                return true;
+                return Ok(true);
             }
         };
         // SAFETY: a documented method on a live layer. `nextDrawable` returns nil
@@ -441,12 +437,12 @@ impl Swapchain {
         let drawable = unsafe { window.layer.nextDrawable() };
         let Some(drawable) = drawable else {
             window.drawable = None;
-            return false;
+            return Ok(false);
         };
         sc.metal.current_drawable = Retained::as_ptr(&drawable).cast();
         // Held until `present`: sokol_gfx only borrows the pointer across the pass.
         window.drawable = Some(drawable);
-        true
+        Ok(true)
     }
 
     /// Finish the frame.
@@ -489,20 +485,6 @@ impl Swapchain {
 // ---------------------------------------------------------------------------
 // The GPU-timing leaf (Platform decisions D18)
 // ---------------------------------------------------------------------------
-
-/// One frame's resolved GPU timestamps, handed back to [`crate::rhi::gpu_profiler`]
-/// to become Tracy zones.
-///
-/// The same struct the D3D11 leaf fills from its query ring, so the Tracy side is
-/// identical on both. What differs is how much of it can be filled: see [`GpuTimer`].
-pub(crate) struct FrameTimings {
-    /// Bit per timestamp slot that the frame actually recorded.
-    pub(crate) written: u32,
-    /// Ticks per second.
-    pub(crate) frequency: u64,
-    /// The raw begin/end tick pairs, in [`crate::rhi::gpu_profiler::Zone`] order.
-    pub(crate) times: [u64; TIMESTAMP_SLOTS],
-}
 
 /// Ring depth. Generous enough that a frame's sentinels have long completed by the
 /// time their slot comes round again, so a readback never has to block. The same

@@ -23,8 +23,8 @@
 //! That is what [`crate::remesh::layout::corner_run`] does per piece, and what
 //! `corner_run` below switches on. In that mode the level's own vertex buffer is
 //! corner-split like an import's — which is why `carry.control_point` records
-//! each corner's indexed vertex, so the export still writes one control point per
-//! real vertex and the stats still report the indexed count (invariant 5).
+//! each corner's indexed vertex, so the export still joins the corners into control
+//! points and the stats still report the indexed count (invariant 5).
 
 use review_model::{
     AnimContext, CustomAttribute, ModelData, ModelStats, MorphData, SkinData, TopologyFace,
@@ -566,24 +566,6 @@ fn measure(
 ) {
     // The stats first: `validate_deform` reads the logical count off them.
     model.stats = measured_stats(model, source, carry, indexed_vertices);
-    debug_assert!(
-        model
-            .triangles
-            .validate(
-                model.indices.len() / 3,
-                model.faces.len(),
-                model.materials.len(),
-                model.nodes.len(),
-            )
-            .is_ok(),
-        "the assembled level's per-triangle tags drifted: {:?}",
-        model.triangles.validate(
-            model.indices.len() / 3,
-            model.faces.len(),
-            model.materials.len(),
-            model.nodes.len(),
-        )
-    );
     if let Err(error) = model.validate_deform() {
         // Never publish a table the funnel guard rejects; the level draws as
         // static geometry and the user hears why.
@@ -596,6 +578,11 @@ fn measure(
         model.animations = Vec::new();
         model.stats = measured_stats(model, source, carry, indexed_vertices);
     }
+    debug_assert_eq!(
+        model.validate(),
+        Ok(()),
+        "the assembled level's tables do not fit each other"
+    );
     // A deforming level rests in the file's default pose like the source does;
     // its bounds are measured through the same deformation.
     if model.needs_deform() {

@@ -237,9 +237,9 @@ fn topology_layers_and_extra_color_sets_survive() {
         .map(|&group| back.face_groups[group as usize].id)
         .collect();
     assert_eq!(group_ids, vec![3, 7]);
-    // The probe shares control points between corners of different colors, so
-    // the export splits them (vertices are attribute-unique); every position
-    // still carries its authored crease.
+    // Corners of different colors share a point here, and still do in the file, so
+    // it has as many creases, each at its position.
+    assert_eq!(back.vertex_crease.len(), source.vertex_crease.len());
     let crease_by_position = |model: &ModelData, part: &review_model::extras::MeshExtras| {
         let mut creases: Vec<([i32; 3], i32)> = model
             .corner_to_logical

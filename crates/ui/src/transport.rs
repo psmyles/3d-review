@@ -81,7 +81,7 @@ pub(crate) fn transport_row(ui: &mut egui::Ui, state: &mut UiState, clip: &Anima
     // button from `PANEL_ROW_H`, so every control in the row reads as one band.
     let tile = egui::Vec2::splat(size::PANEL_ROW_H);
     let button = |ui: &mut egui::Ui, icon: &AppIcon, selected: bool, tooltip: Tip| {
-        widgets::icon_tile_button(ui, icon, selected, tooltip, tile, false).clicked()
+        widgets::icon_tile_button(ui, icon, selected, tooltip, tile).clicked()
     };
 
     ui.horizontal(|ui| {
@@ -232,7 +232,6 @@ pub(crate) fn transport_row(ui: &mut egui::Ui, state: &mut UiState, clip: &Anima
                 .with_options()
                 .page(Page::PanelsAnimationCurves),
             tile,
-            true,
         );
         if curves.clicked() {
             anim.show_curves = !anim.show_curves;

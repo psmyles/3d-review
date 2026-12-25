@@ -1,7 +1,6 @@
 //! Which of the files opened together becomes the model, and which are attached
-//! to it as animation — the rules `docs/animation-sources-plan.md` settles, as a
-//! pure function of what each file holds and what binds to what, so they can be
-//! tested without a window, a GPU or a file on disk.
+//! to it as animation, as a pure function of what each file holds and what binds
+//! to what, so the rules can be tested without a window, a GPU or a file on disk.
 //!
 //! A file's role is decided by whether it *binds*, not by whether it carries a
 //! mesh: a facial-animation file carries copies of the model's head meshes just

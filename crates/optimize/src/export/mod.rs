@@ -34,10 +34,11 @@
 //! This module is the public face — [`export_fbx`], its report, and the path
 //! each level is written to. Everything below it is one builder per part of the
 //! payload: [`scene`] defines the payload structs, [`tree`] plans the nodes,
-//! [`build`] sequences the builders, [`nodes`] / [`mesh`] / [`materials`] /
-//! [`deform`] / [`anim`] / [`settings`] each fill one part of it, and [`write`]
-//! hands the whole to C. [`losses`] works out what neither file type, nor the
-//! layout asked for, has a place for.
+//! [`points`] says which vertices are one point of the surface, [`build`]
+//! sequences the builders, [`nodes`] / [`mesh`] / [`materials`] / [`deform`] /
+//! [`anim`] / [`settings`] each fill one part of it, and [`write`] hands the whole
+//! to C. [`losses`] works out what neither file type, nor the layout asked for,
+//! has a place for.
 
 use std::path::{Path, PathBuf};
 
@@ -58,6 +59,7 @@ mod losses;
 mod materials;
 mod mesh;
 mod nodes;
+mod points;
 mod scene;
 mod settings;
 mod tree;
@@ -75,6 +77,7 @@ pub(crate) use losses::*;
 pub(crate) use materials::*;
 pub(crate) use mesh::*;
 pub(crate) use nodes::*;
+pub(crate) use points::*;
 pub(crate) use scene::*;
 pub(crate) use settings::*;
 pub(crate) use tree::*;

@@ -25,7 +25,7 @@ pub(crate) fn option_toggle(
     tooltip: Tip,
     overridden: Option<String>,
 ) -> ViewTile {
-    let tile = view_toggle(ui, icon, *flag, tooltip, true, overridden);
+    let tile = view_toggle(ui, icon, *flag, tooltip.with_options(), overridden);
     if tile.clicked() {
         *flag = !*flag;
     }

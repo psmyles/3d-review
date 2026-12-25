@@ -19,11 +19,19 @@ ui-opt-move-down = Move down
     .description = Operations run from top to bottom, so this one will run later.
 ui-opt-remove-operation = Remove this operation
 ui-opt-one-lod-only = A stack can hold only one LOD operation
-ui-opt-save-preset = Save preset
+ui-opt-save-preset = Save preset...
     .description = Saves this list of operations, along with any per-object settings and
-        the export settings, to a small file you can share or reuse.
-ui-opt-load-preset = Load preset
+        the export settings, to a small file you can share or reuse. The review3d-cli
+        command can run it on any number of models.
+ui-opt-load-preset = Load preset...
     .description = Replaces this list with one loaded from a saved preset file.
+# The tooltips of Copy review3d-cli command (common-copy-command).
+ui-opt-command-ready = Copies a command that runs this list on this model without
+    opening 3D Review. Paste it into a terminal, or use it in a script.
+ui-opt-command-unsaved = Copies a command that runs this list on this model without
+    opening 3D Review. The command reads the list from a preset file, so you choose
+    where to save it first.
+ui-opt-command-not-yet = Open a model and add an operation first.
 
 ## The Inspector, retargeted
 
@@ -54,7 +62,7 @@ ui-opt-target-mode = Target
 ui-opt-triangles = Triangles
     .description = What share of the triangles to keep.
 ui-opt-quality-limits = Quality limits
-ui-opt-limit-volume = Limit volume change
+ui-opt-limit-volume = Limit volume
     .description = Stop simplifying any object before its volume changes by more than a
         set share of what it had in the model as it came. A level then keeps more
         triangles than its target, and its Target figure says the volume limit held it.
@@ -164,7 +172,7 @@ ui-opt-remesh-sharp-edges = Keep sharp edges
         organic shapes it only breaks the flow up.
 ui-opt-remesh-crease-angle = Sharp above
     .description = How sharp a fold has to be, in degrees, before it counts as a crease.
-ui-opt-remesh-align-boundaries = Follow open borders
+ui-opt-remesh-align-boundaries = Follow borders
     .description = Hold the new edges against any open border, so it comes back as one
         clean edge loop rather than a ragged fringe.
 ui-opt-remesh-smoothing = Smoothing
@@ -226,7 +234,7 @@ ui-opt-shrinkwrap-offset = Offset
     .description = How far to push the skin out from the object, in meters. A small push
         closes gaps a tight wrap leaves open; a negative one pulls the skin inside, for a
         collision shape.
-ui-opt-shrinkwrap-largest-shell = Keep largest piece only
+ui-opt-shrinkwrap-largest-shell = Largest piece only
     .description = Throw away every closed piece but the biggest. Wrapping a messy object
         leaves small blobs around stray specks of geometry, and none of them is wanted.
 
@@ -253,14 +261,12 @@ ui-opt-wear-angle-full = Full angle
 ui-opt-wear-angle-full-description = An edge whose faces turn this much or more, in degrees, wears fully.
 ui-opt-wear-falloff = Falloff
 ui-opt-wear-falloff-description = The bend of the ramp between the two angles: 1 is straight, more keeps the wear to the sharpest edges, less brings it on early.
-ui-opt-wear-concave = Concave edges too
+ui-opt-wear-concave = Concave edges
 ui-opt-wear-concave-description = Count edges that turn inward as well as those that stick out. Crevices are usually what AO darkens instead.
-ui-opt-unwrap-uv-map = UV index to write
-ui-opt-unwrap-uv-map-description = The UV map the unwrap writes: one of the model's own, replaced, or a new one added after its last.
-ui-opt-unwrap-uv-set = { $index }: { $name }
-ui-opt-unwrap-new-uv-set = { $index }: new set
-ui-opt-unwrap-existing = Use existing UVs from
-ui-opt-unwrap-existing-description = Which of the model's own UV maps to learn from, where they mean something: their seams can guide the new ones or cut outright, and tiled islands can be turned to lie as they did. None for a model whose UVs are missing or no use.
+ui-opt-unwrap-target-set = UV set to write
+ui-opt-unwrap-target-set-description = The UV set the unwrap writes: one of the model's own, replaced, or a new one added after its last.
+ui-opt-unwrap-existing = Existing UVs
+ui-opt-unwrap-existing-description = Which of the model's own UV sets to learn from, where they mean something: their seams can guide the new ones or cut outright, and tiled islands can be turned to lie as they did. None for a model whose UVs are missing or no use.
 ui-opt-unwrap-existing-none = None
 ui-opt-unwrap-section-seams = Seams
 ui-opt-unwrap-section-unfold = Unfold
@@ -287,13 +293,13 @@ ui-opt-unwrap-rotate = Rotate islands
 ui-opt-unwrap-rotate-description = Let the packing turn islands, a quarter turn at a time and each along its longest side, to fit them tighter.
 ui-opt-unwrap-density = Texel density
 ui-opt-unwrap-density-description = UV units per metre: at 1, a texture tiles once per metre of surface.
-ui-opt-unwrap-align = Match existing orientation
+ui-opt-unwrap-align = Match orientation
 ui-opt-unwrap-align-description = Turn each island, or mirror it, to lie as the existing UVs did, centred where they were. Off, the islands are packed apart.
-ui-opt-unwrap-keep-better = Keep existing where better
+ui-opt-unwrap-keep-better = Keep where better
 ui-opt-unwrap-keep-better-description = Per island, keep the existing UVs, scaled to the density, wherever they stretch less than the fresh unwrap.
 ui-opt-export-tangents = Tangents
 ui-opt-export-tangents-description = What the glb carries as tangents: the source's own, where it had them; MikkTSpace tangents worked out from the written mesh and its first UV set, which is what a glTF reader would compute and what a normal map baked in MikkTSpace expects; or none.
-ui-opt-export-keep-custom = Keep custom attributes
+ui-opt-export-keep-custom = Custom attributes
 ui-opt-export-keep-custom-description = Write the source's custom vertex attributes (glTF names starting with _), such as a CAD face id, each in its own type. Turn it off for the files a game loads, which have no use for them.
 ui-opt-packaging-single-explained = One file, with each mesh repeated as MeshName_LOD0 ... _LOD{ $last }
 ui-opt-packaging-single-one-level = One file, with each mesh under its source name

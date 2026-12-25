@@ -119,7 +119,7 @@ it: bridging gaps is exactly what pushing the surface outward does. A negative
 offset pulls the skin inside the original, which is what a collision shape wants
 - it should never poke through what the player sees.
 
-**Keep largest piece only** is on by default and throws away every closed piece
+**Largest piece only** is on by default and throws away every closed piece
 but the biggest. Wrapping a messy object routinely leaves small blobs around
 stray specks of geometry, and none of them is wanted.
 

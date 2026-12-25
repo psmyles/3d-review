@@ -58,6 +58,7 @@ use windows::core::{BOOL, HRESULT, Interface};
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::Window;
 
+use super::FrameTimings;
 use crate::rhi::error::{GpuError, GpuResult, ResourceContext, ResourceKind};
 use crate::rhi::format::Format;
 use crate::rhi::gpu_profiler::TIMESTAMP_SLOTS;
@@ -311,20 +312,26 @@ impl Swapchain {
                 "only an offscreen swapchain can be read back",
             ));
         }
-        let texture = self.backbuffer()?;
-        // SAFETY: plain query on the live device; the context it returns is the
-        // immediate one sokol draws through, used here on the same thread.
-        let context = unsafe { self.device.GetImmediateContext() }
-            .resource(ResourceKind::Texture, "readback context")?;
-        read_texture(
-            &self.device,
-            &context,
-            &texture,
-            0,
-            (self.width, self.height),
-            SWAPCHAIN_DXGI_FORMAT,
-            4,
-        )
+        let read = self.backbuffer().and_then(|texture| {
+            // SAFETY: plain query on the live device; the context it returns is the
+            // immediate one sokol draws through, used here on the same thread.
+            let context = unsafe { self.device.GetImmediateContext() }
+                .resource(ResourceKind::Texture, "readback context")?;
+            read_texture(
+                &self.device,
+                &context,
+                &texture,
+                0,
+                (self.width, self.height),
+                SWAPCHAIN_DXGI_FORMAT,
+                4,
+            )
+        });
+        // The first call that waits for the GPU, so the one a hang shows up in.
+        read.map_err(|err| match self.removed_reason() {
+            Some(reason) => GpuError::DeviceLost { reason },
+            None => err,
+        })
     }
 
     /// The colour attachment the frame's one pass draws into instead of a swapchain.
@@ -466,18 +473,29 @@ impl Swapchain {
     }
 
     /// Acquire this frame's render target and point `sc` at it, reporting whether
-    /// there is a frame to draw. `false` (logged) means the device refused — a
-    /// device-removed reset — and the frame is skipped rather than drawn into
-    /// nothing. Nothing here waits on the display; a D3D11 frame blocks in
-    /// [`Self::present`] instead.
-    pub(crate) fn acquire(&mut self, sc: &mut sg::Swapchain) -> bool {
-        match self.render_view() {
-            Some(view) => {
-                sc.d3d11.render_view = view;
-                true
-            }
-            None => false,
+    /// there is a frame to draw. `false` (logged) means skip it rather than draw into
+    /// nothing; a device that is gone is an error, since there will be no more frames.
+    /// A resize can be the first call to find that out, before any present does.
+    ///
+    /// Nothing here waits on the display; a D3D11 frame blocks in [`Self::present`]
+    /// instead.
+    pub(crate) fn acquire(&mut self, sc: &mut sg::Swapchain) -> GpuResult<bool> {
+        if let Some(view) = self.render_view() {
+            sc.d3d11.render_view = view;
+            return Ok(true);
         }
+        match self.removed_reason() {
+            Some(reason) => Err(GpuError::DeviceLost { reason }),
+            None => Ok(false),
+        }
+    }
+
+    /// Why the device is gone (hung, reset, a driver error...), as the driver's own
+    /// code, or `None` while it is there.
+    fn removed_reason(&self) -> Option<i32> {
+        // SAFETY: a pure query on the live device.
+        let there = unsafe { self.device.GetDeviceRemovedReason() };
+        there.err().map(|err| err.code().0)
     }
 
     /// The render-target view of the current backbuffer, as the raw pointer
@@ -529,8 +547,14 @@ impl Swapchain {
         let chain = match &self.surface {
             Surface::Window(chain) => chain,
             // Nothing to show it on; the frame stays in the texture for `read_back`.
+            // With no present to say so, a device that is gone has to be asked.
             #[cfg(feature = "headless")]
-            Surface::Offscreen(_) => return PresentStatus::Presented,
+            Surface::Offscreen(_) => {
+                return match self.removed_reason() {
+                    Some(reason) => PresentStatus::DeviceLost { reason },
+                    None => PresentStatus::Presented,
+                };
+            }
         };
         // Tearing is only legal with a sync interval of 0, and only on a chain
         // created with the matching flag.
@@ -542,11 +566,7 @@ impl Swapchain {
         // SAFETY: presenting the live swapchain; no resources are mapped.
         let hr = unsafe { chain.Present(u32::from(vsync), flags) };
         if hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET {
-            // SAFETY: pure query on the live device; returns the driver's root cause
-            // for the removal (hung, reset, driver error, ...).
-            let reason = unsafe { self.device.GetDeviceRemovedReason() }
-                .err()
-                .map_or(hr.0, |err| err.code().0);
+            let reason = self.removed_reason().unwrap_or(hr.0);
             return PresentStatus::DeviceLost { reason };
         }
         PresentStatus::Presented
@@ -654,28 +674,6 @@ fn create_device(
 // ---------------------------------------------------------------------------
 // The GPU-timing leaf (Platform decisions D18)
 // ---------------------------------------------------------------------------
-
-/// One frame's resolved GPU timestamps, handed back to [`crate::rhi::gpu_profiler`]
-/// to become Tracy zones.
-///
-/// The split is deliberate: everything platform-specific about *measuring* GPU time
-/// is here, everything about *reporting* it is shared. The Metal twin fills one
-/// of these from two sentinel command buffers instead of a query ring, and the Tracy
-/// side will not know the difference.
-pub(crate) struct FrameTimings {
-    /// Bit *per timestamp slot* that the frame actually recorded.
-    ///
-    /// This is measured, not declared. Timestamp queries are reused across ring
-    /// slots, so a query left un-`End`-ed this frame still reads back whatever it
-    /// held when it was last written four frames ago — a stale pair that looks
-    /// perfectly valid. Only the slots in here were written by the frame these
-    /// timings belong to.
-    pub(crate) written: u32,
-    /// Ticks per second, from the disjoint query.
-    pub(crate) frequency: u64,
-    /// The raw begin/end tick pairs, in [`crate::rhi::gpu_profiler::Zone`] order.
-    pub(crate) times: [u64; TIMESTAMP_SLOTS],
-}
 
 /// One ring entry: a disjoint query (frequency + validity for the frame), the
 /// per-zone begin/end timestamp queries, and the bookkeeping to drain it a few

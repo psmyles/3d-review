@@ -6,8 +6,9 @@
 //! flows one way: these mutate `App`'s UI / camera state and request redraws, never
 //! the renderer's internals beyond its public camera API (invariant 2).
 
+use review_model::Bounds;
 use review_render::{ShadingMode, selection_bounds};
-use review_ui::{KeyboardUse, Selection, TexViewRequest, ViewControl, WorkspaceMode};
+use review_ui::{KeyboardUse, Selection, TexViewRequest, ViewControl, WorkspaceMode, shortcut};
 use winit::event::{ElementState, KeyEvent};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 
@@ -25,7 +26,7 @@ use crate::flycam::FlyDirection;
 /// (`Option` on a Mac), which is the DCC convention rather than an OS one.
 ///
 /// The user-facing name for this key in the chrome is `review_ui`'s
-/// `primary_key!`.
+/// `primary_modifier`.
 pub(crate) fn primary_held(modifiers: ModifiersState) -> bool {
     if cfg!(target_os = "macos") {
         modifiers.super_key()
@@ -50,8 +51,14 @@ fn repeats(key: &str, primary: bool) -> bool {
     if primary {
         matches!(key, "z" | "y")
     } else {
-        matches!(key, "," | ".")
+        matches!(key, shortcut::PREVIOUS_FRAME | shortcut::NEXT_FRAME)
     }
+}
+
+/// Whether `key` puts a flat view back to showing all of its picture, as both of
+/// the camera's own keys do in the UV and Tex workspaces.
+fn refits(key: &str) -> bool {
+    matches!(key, shortcut::FRAME | shortcut::RESET_VIEW)
 }
 
 /// The workspace `key` switches to while the primary modifier is held.
@@ -198,7 +205,7 @@ impl App {
         // In the UV workspace the 3D display shortcuts (shading / grid) don't
         // apply; only F / R, which reframe the 2D UV view.
         if self.ui.mode == WorkspaceMode::Uv {
-            if event.state == ElementState::Pressed && matches!(key.as_str(), "f" | "r") {
+            if event.state == ElementState::Pressed && refits(&key) {
                 if let Some(renderer) = self.renderer.as_mut() {
                     renderer.reset_uv_camera();
                 }
@@ -211,7 +218,7 @@ impl App {
         // the image. The request makes the texture view ease to the fitted view on
         // its next paint (the animated counterpart of the zoom-readout toggle).
         if self.ui.mode == WorkspaceMode::Texture {
-            if event.state == ElementState::Pressed && matches!(key.as_str(), "f" | "r") {
+            if event.state == ElementState::Pressed && refits(&key) {
                 self.ui.texture_view.request = Some(TexViewRequest::Fit);
                 self.redraw.requested = true;
             }
@@ -226,29 +233,31 @@ impl App {
         // view on screen overrides the tile — the tile is greyed out then, and
         // flipping the setting would change nothing the user could see.
         let control = match key.as_str() {
-            "`" => Some(ViewControl::WireframeOverlay),
-            "1" => Some(ViewControl::WireframeShading),
-            "2" => Some(ViewControl::UnlitShading),
-            "3" => Some(ViewControl::ShadedShading),
-            "g" => Some(ViewControl::Grid),
+            shortcut::WIREFRAME_OVERLAY => Some(ViewControl::WireframeOverlay),
+            shortcut::WIREFRAME_ONLY => Some(ViewControl::WireframeShading),
+            shortcut::UNLIT => Some(ViewControl::UnlitShading),
+            shortcut::SHADED => Some(ViewControl::ShadedShading),
+            shortcut::GRID => Some(ViewControl::Grid),
             _ => None,
         };
         if control.is_some_and(|control| self.ui.overridden(control).is_some()) {
             return;
         }
         match key.as_str() {
-            "`" => self.ui.debug.wireframe_overlay = !self.ui.debug.wireframe_overlay,
-            "1" => self.ui.shading_mode = ShadingMode::Wireframe,
-            "2" => self.ui.shading_mode = ShadingMode::Unlit,
-            "3" => self.ui.shading_mode = ShadingMode::Shaded,
-            "i" => self.ui.show_stats = !self.ui.show_stats,
-            "g" => self.ui.show_grid = !self.ui.show_grid,
+            shortcut::WIREFRAME_OVERLAY => {
+                self.ui.debug.wireframe_overlay = !self.ui.debug.wireframe_overlay;
+            }
+            shortcut::WIREFRAME_ONLY => self.ui.shading_mode = ShadingMode::Wireframe,
+            shortcut::UNLIT => self.ui.shading_mode = ShadingMode::Unlit,
+            shortcut::SHADED => self.ui.shading_mode = ShadingMode::Shaded,
+            shortcut::MODEL_STATS => self.ui.show_stats = !self.ui.show_stats,
+            shortcut::GRID => self.ui.show_grid = !self.ui.show_grid,
             // Opt's A/B swap. Flipping which mesh is solid in place is the most
             // reliable way to spot where a simplification moved the silhouette.
             // Only the overlay has a solid mesh to flip: the split draws both,
             // and its stats cards name which side is which, so swapping the
             // halves there would leave them describing the wrong view.
-            "x" => {
+            shortcut::SWAP_SIDES => {
                 if self.ui.mode != WorkspaceMode::Opt
                     || !self.ui.opt.has_result()
                     || self.ui.opt.layout != review_ui::OptLayout::Overlay
@@ -260,7 +269,7 @@ impl App {
             // Switches the left button between turning the camera and picking.
             // `Q` is also the flycam's "down", but only while the right button
             // is held, which is what `fly_key_applies` above separates.
-            "q" => {
+            shortcut::SELECT_TOOL => {
                 if !self.ui.mode.is_scene() {
                     return;
                 }
@@ -271,7 +280,7 @@ impl App {
                     self.set_hover(None);
                 }
             }
-            "f" => {
+            shortcut::FRAME => {
                 // In Aud with a finding focused, F frames its offenders.
                 let framed = self.ui.mode == WorkspaceMode::Aud
                     && !self.audit.highlight.is_empty()
@@ -281,13 +290,14 @@ impl App {
                 }
             }
             // Single-frame stepping through the selected clip (pauses playback).
-            "," | "." => {
+            shortcut::PREVIOUS_FRAME | shortcut::NEXT_FRAME => {
                 if !self.ui.mode.shows_pose() || self.ui.animation.selected_clip.is_none() {
                     return;
                 }
-                self.step_frame(if key == "," { -1 } else { 1 });
+                let back = key == shortcut::PREVIOUS_FRAME;
+                self.step_frame(if back { -1 } else { 1 });
             }
-            "r" => {
+            shortcut::RESET_VIEW => {
                 if let Some(renderer) = self.renderer.as_mut() {
                     renderer.animate_camera_to_home();
                 }
@@ -298,38 +308,40 @@ impl App {
         self.redraw.requested = true;
     }
 
-    /// Frame the camera on `F`. With a mesh part (a node) selected, alternate
-    /// between framing just that part and the whole model on successive presses;
-    /// otherwise (nothing, or a material, selected) always frame the whole model.
+    /// Frame the camera on `F`.
     fn frame_camera_on_key(&mut self) {
-        // Resolve the selected part's bounds first, before the renderer is borrowed
-        // mutably (both borrow `self`). Only a node counts as a "mesh part" here.
-        let part_bounds = match self.ui.selection {
+        let target = self.next_framing();
+        if let (Some(renderer), Some(bounds)) = (self.renderer.as_mut(), target) {
+            renderer.animate_camera_to_bounds(bounds);
+        }
+    }
+
+    /// What the next `F` frames. With a mesh part (a node) selected, successive
+    /// presses alternate between just that part and the whole model; otherwise
+    /// (nothing, or a material, selected) it is always the whole model.
+    fn next_framing(&mut self) -> Option<Bounds> {
+        // `ui.bounds` is the selected clip's motion envelope while a clip is
+        // selected, else the model's own bounds — so F frames the whole motion
+        // rather than a single pose.
+        let whole = self.ui.bounds.or(self.scene.model.bounds);
+        let part = match self.ui.selection {
             // The whole selected set, so framing wraps everything highlighted
             // rather than only the last part clicked.
             Selection::Node(_) => selection_bounds(
-                &self.scene_model,
+                &self.scene.model,
                 self.ui.selection,
                 &self.ui.selected_node_set(),
             ),
             _ => None,
         };
-        let target = match part_bounds {
-            Some(part) => {
-                self.frame_showing_selection = !self.frame_showing_selection;
-                if self.frame_showing_selection {
-                    Some(part)
-                } else {
-                    self.scene_model.bounds.or(Some(part))
-                }
-            }
-            // `ui.bounds` is the selected clip's motion envelope while a clip is
-            // selected, else the model's own bounds — so F frames the whole
-            // motion rather than a single pose.
-            None => self.ui.bounds.or(self.scene_model.bounds),
+        let Some(part) = part else {
+            return whole;
         };
-        if let (Some(renderer), Some(bounds)) = (self.renderer.as_mut(), target) {
-            renderer.animate_camera_to_bounds(bounds);
+        self.frame_showing_selection = !self.frame_showing_selection;
+        if self.frame_showing_selection {
+            Some(part)
+        } else {
+            whole.or(Some(part))
         }
     }
 
@@ -353,9 +365,35 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_the_interfaces, repeats, workspace_for};
-    use review_ui::{KeyboardUse, WorkspaceMode};
+    use review_model::Bounds;
+    use review_ui::{KeyboardUse, Selection, WorkspaceMode};
     use winit::keyboard::{Key, NamedKey};
+
+    use super::{is_the_interfaces, repeats, workspace_for};
+    use crate::App;
+    use crate::scene::Scene;
+
+    /// `F` steps between the selected part and everything, and everything is the
+    /// whole of the selected clip's motion, as it is with nothing selected.
+    #[test]
+    fn framing_steps_between_the_part_and_the_whole_clip() {
+        let mut app = App {
+            scene: Scene::showing(review_model::demo_cube_model()),
+            ..App::default()
+        };
+        let cube = app.scene.model.bounds.expect("the cube has a size");
+        let motion = Bounds {
+            min: cube.min * 4.0,
+            max: cube.max * 4.0,
+        };
+        app.ui.bounds = Some(motion);
+        assert_eq!(app.next_framing(), Some(motion), "nothing is selected");
+
+        app.ui.selection = Selection::Node(0);
+        assert_eq!(app.next_framing(), Some(cube), "the part");
+        assert_eq!(app.next_framing(), Some(motion), "then everything");
+        assert_eq!(app.next_framing(), Some(cube), "and the part again");
+    }
 
     /// Holding a step command walks through its steps, as in every editor.
     #[test]

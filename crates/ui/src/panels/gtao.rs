@@ -21,7 +21,7 @@ use crate::state::{
         AO_THICKNESS_MIN,
     },
 };
-use crate::widgets::{Tip, labeled_combo, labeled_slider_with_value, panel_footer, panel_grid};
+use crate::widgets::{Tip, labeled_choice, labeled_slider_with_value, panel_footer, panel_grid};
 
 /// This panel's page in the manual, opened by its footer's `?`.
 const PAGE: Page = Page::PanelsAmbientOcclusion;
@@ -55,22 +55,15 @@ pub(super) fn body(ui: &mut egui::Ui, state: &mut UiState) {
             AO_THICKNESS_MIN..=AO_THICKNESS_MAX,
             2,
         );
-        labeled_combo(
+        labeled_choice(
             ui,
             Tip::new(keys::ui_panels::GTAO_QUALITY)
                 .describe(keys::ui_panels::GTAO_QUALITY_DESCRIPTION)
                 .page(PAGE),
             "gtao_quality",
-            labels::gtao_quality(state.gtao.quality),
-            |ui| {
-                for quality in GtaoQuality::ALL {
-                    ui.selectable_value(
-                        &mut state.gtao.quality,
-                        quality,
-                        labels::gtao_quality(quality),
-                    );
-                }
-            },
+            &mut state.gtao.quality,
+            GtaoQuality::ALL,
+            labels::gtao_quality,
         );
     });
 

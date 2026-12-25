@@ -92,6 +92,11 @@ $outputBase = $releaseAsset.Substring(0, $releaseAsset.Length - 4)
 # ships on a single system.
 $programs = @($meta.programs | Where-Object { -not $_.on -or $_.on -eq 'windows' })
 if ($programs.Count -eq 0) { throw 'product.json lists no programs to ship.' }
+# The starter presets, which review3d-cli has compiled in as well: the files are for
+# opening in the viewer's Opt workspace.
+if ([string]::IsNullOrWhiteSpace($meta.presets)) { throw 'product.json names no presets folder.' }
+$presets = @(Get-ChildItem -Path (Join-Path $repoRoot $meta.presets) -Filter '*.json' -ErrorAction SilentlyContinue)
+if ($presets.Count -eq 0) { throw "No presets found in $($meta.presets)." }
 
 # --- 3. Regenerate the app icon -------------------------------------------------
 # The .ico is read from disk by both crates/app/build.rs (exe resource icon) and
@@ -180,6 +185,9 @@ foreach ($program in $programs) {
     }
     Copy-Item -LiteralPath $builtPath -Destination $stageDir
 }
+$stagedPresets = Join-Path $stageDir 'presets'
+New-Item -ItemType Directory -Force -Path $stagedPresets | Out-Null
+$presets | Copy-Item -Destination $stagedPresets
 $shellPath = Join-Path $repoRoot 'target\release-shell\review_shell.dll'
 if (-not (Test-Path $shellPath)) {
     throw "review_shell.dll not found at $shellPath. Run without -SkipBuild, or build first."

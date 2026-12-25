@@ -10,7 +10,7 @@ use crate::docs::Page;
 use crate::keys;
 use crate::labels;
 use crate::state::UiState;
-use crate::widgets::{Tip, labeled_combo, panel_footer, panel_grid};
+use crate::widgets::{Tip, labeled_choice, panel_footer, panel_grid};
 
 /// This panel's page in the manual, opened by its footer's `?`.
 const PAGE: Page = Page::PanelsBuffers;
@@ -42,18 +42,15 @@ fn shows_smoothness(state: &UiState) -> bool {
 
 /// "Buffer" row: a dropdown choosing which buffer the filled faces display.
 fn view_row(ui: &mut egui::Ui, view: &mut BufferView, smoothness: bool) {
-    labeled_combo(
+    labeled_choice(
         ui,
         Tip::new(keys::ui_panels::BUFFER)
             .describe(keys::ui_panels::BUFFER_DESCRIPTION)
             .page(PAGE),
         "buffer_view_combo",
-        buffer_label(*view, smoothness),
-        |ui| {
-            for option in BufferView::ALL {
-                ui.selectable_value(view, option, buffer_label(option, smoothness));
-            }
-        },
+        view,
+        BufferView::ALL,
+        |option| buffer_label(option, smoothness),
     );
 }
 

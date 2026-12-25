@@ -8,7 +8,7 @@ use crate::docs::Page;
 use crate::keys;
 use crate::labels;
 use crate::state::{UiState, VertexColorPanelState};
-use crate::widgets::{Tip, grid_control, grid_label_tip, labeled_combo, panel_footer, panel_grid};
+use crate::widgets::{Tip, grid_control, grid_label_tip, labeled_choice, panel_footer, panel_grid};
 
 /// This panel's page in the manual, opened by its footer's `?`.
 const PAGE: Page = Page::PanelsVertexColors;
@@ -33,26 +33,23 @@ pub(super) fn body(ui: &mut egui::Ui, state: &mut UiState) {
 /// "Color Mode" row: a dropdown choosing which vertex-color channels the view
 /// shows.
 fn color_mode_row(ui: &mut egui::Ui, mode: &mut VertexColorMode) {
-    labeled_combo(
+    labeled_choice(
         ui,
         Tip::new(keys::ui_panels::COLOR_MODE)
             .describe(keys::ui_panels::COLOR_MODE_DESCRIPTION)
             .page(PAGE),
         "vertex_color_mode",
-        labels::vertex_color_mode(*mode),
-        |ui| {
-            for choice in [
-                VertexColorMode::Rgb,
-                VertexColorMode::Alpha,
-                VertexColorMode::RgbAlpha,
-                VertexColorMode::Red,
-                VertexColorMode::Green,
-                VertexColorMode::Blue,
-                VertexColorMode::Indexed,
-            ] {
-                ui.selectable_value(mode, choice, labels::vertex_color_mode(choice));
-            }
-        },
+        mode,
+        [
+            VertexColorMode::Rgb,
+            VertexColorMode::Alpha,
+            VertexColorMode::RgbAlpha,
+            VertexColorMode::Red,
+            VertexColorMode::Green,
+            VertexColorMode::Blue,
+            VertexColorMode::Indexed,
+        ],
+        labels::vertex_color_mode,
     );
 }
 
@@ -65,18 +62,15 @@ fn index_rows(ui: &mut egui::Ui, panel: &mut VertexColorPanelState) {
         2 => keys::ui_panels::INDEX_CHANNEL_BLUE,
         _ => keys::ui_panels::INDEX_CHANNEL_ALPHA,
     };
-    labeled_combo(
+    labeled_choice(
         ui,
         Tip::new(keys::ui_panels::INDEX_CHANNEL)
             .describe(keys::ui_panels::INDEX_CHANNEL_DESCRIPTION)
             .page(PAGE),
         "vertex_color_index_channel",
-        channel_label(panel.index_channel),
-        |ui| {
-            for channel in 0..4 {
-                ui.selectable_value(&mut panel.index_channel, channel, channel_label(channel));
-            }
-        },
+        &mut panel.index_channel,
+        0..4,
+        channel_label,
     );
 
     let srgb = Tip::new(keys::ui_panels::INDEX_SRGB)

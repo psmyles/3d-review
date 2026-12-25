@@ -57,7 +57,7 @@ pub(crate) fn levels(name: &str, given: &OsStr) -> Result<Lods, String> {
 }
 
 /// The items of a list: one value, separated by commas.
-fn listed(given: &str) -> impl Iterator<Item = &str> {
+pub(crate) fn listed(given: &str) -> impl Iterator<Item = &str> {
     given
         .split(',')
         .map(str::trim)

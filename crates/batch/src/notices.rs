@@ -11,6 +11,7 @@ use std::mem::discriminant;
 use review_import::ImportWarning;
 use review_labels::import::explain_import_warning;
 use review_labels::opt::{explain_export_note, explain_opt_warning};
+use review_localization::tr;
 use review_optimize::{ExportNote, OptWarning};
 
 use crate::keys::batch as k;
@@ -45,9 +46,18 @@ pub fn import_warnings(warnings: &[ImportWarning]) -> Vec<String> {
     })
 }
 
+/// A warning in the words of the command line, where the viewer's would send the
+/// reader to a control that is not there.
+fn explain(warning: &OptWarning) -> String {
+    match warning {
+        OptWarning::SimplifierStalledOnSeams => tr(k::SIMPLIFIER_STALLED).into_owned(),
+        _ => explain_opt_warning(warning),
+    }
+}
+
 /// What a stack could not do, or did in a way worth knowing.
 pub fn opt_warnings(warnings: &[OptWarning]) -> Vec<String> {
-    said(warnings, explain_opt_warning, |warning| {
+    said(warnings, explain, |warning| {
         let (name, reason) = match warning {
             OptWarning::NormalsKeptForBlendShapes { object }
             | OptWarning::ShrinkwrapKeptDeforming { object }
@@ -128,24 +138,27 @@ fn said<W>(
             if more.is_empty() {
                 return text;
             }
-            let names = if more.len() > NAMES {
-                // One fewer, so that what is left over is never a single one.
-                k::AndOthers {
-                    names: more[..NAMES - 1].join(", "),
-                    count: (more.len() - (NAMES - 1)) as f64,
-                }
-                .text()
-            } else {
-                more.join(", ")
-            };
             k::SameForMore {
                 text,
                 count: more.len() as f64,
-                names,
+                names: few(more),
             }
             .text()
         })
         .collect()
+}
+
+/// `names` in a line: all of them, or the first few and how many more there are.
+pub fn few(names: &[String]) -> String {
+    if names.len() <= NAMES {
+        return names.join(", ");
+    }
+    // One fewer, so that what is left over is never a single one.
+    k::AndOthers {
+        names: names[..NAMES - 1].join(", "),
+        count: (names.len() - (NAMES - 1)) as f64,
+    }
+    .text()
 }
 
 #[cfg(test)]
@@ -182,6 +195,14 @@ mod tests {
             " The same goes for Arm.",
             "once an object, however many levels say it"
         );
+    }
+
+    /// There is no "simplifier options" on a command line; there is an option.
+    #[test]
+    fn a_stalled_simplifier_is_told_of_the_option_that_helps() {
+        let said = opt_warnings(&[OptWarning::SimplifierStalledOnSeams]);
+        assert_eq!(said.len(), 1);
+        assert!(said[0].contains("--simplify-flags"), "{said:?}");
     }
 
     /// Two objects that failed for two reasons are two things to look at.

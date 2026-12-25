@@ -21,6 +21,7 @@ use review_ui::theme::size;
 use review_ui::{OptLayout, WorkspaceMode};
 
 use crate::App;
+use crate::pointer::{Drag, DragMode, ViewCamera};
 use crate::window_state::monitor_refresh_interval;
 
 impl App {
@@ -65,20 +66,15 @@ impl App {
     ) {
         if state == ElementState::Released {
             // A press that never moved is a click, and in Select mode a click
-            // picks. Read before the drag state is cleared: `pending_drag` (or a
-            // settled `drag_mode`) is what says egui did *not* take the press —
-            // a press it grabbed leaves both `None`, and must not also select
-            // something under the panel the user was actually dragging.
-            let unclaimed = self.pending_drag.is_some() || self.drag_mode.is_some();
+            // picks. Read before the drag is let go of: it is what says egui did
+            // *not* take the press — one it grabbed leaves no drag, and must not
+            // also select something under the panel the user was actually dragging.
+            let unclaimed = self.pointer.is_held();
             let click = (button == MouseButton::Left)
-                .then(|| self.click_press.take())
+                .then(|| self.pointer.press.take())
                 .flatten();
 
-            self.drag_mode = None;
-            self.pending_drag = None;
-            // A flight lives only as long as the drag that armed it: a movement
-            // key still down when the button comes up must not arm the next one.
-            self.flycam.release_all();
+            self.end_drag();
 
             if let Some(position) = click
                 && unclaimed
@@ -98,69 +94,50 @@ impl App {
         if egui_consumed {
             return;
         }
-
-        // The UV viewport is a 2D pan/zoom workspace: LMB pans, RMB zooms (down =
-        // in). The 3D scene is LMB orbit / RMB look / MMB pan. The Tex viewport
-        // handles its own pan/zoom inside egui (its canvas senses the drag), so
-        // an unclaimed press there must not start a 3D-camera drag.
-        // A press in a split's UV half (Aud's, or the Opt UV view's) drives that
-        // half's 2D camera, with the UV workspace's own bindings.
-        self.drag_in_split_uv = self
-            .last_pointer_position
-            .is_some_and(|position| self.in_split_uv_view(position));
-        let uv_mode = match self.ui.mode {
-            WorkspaceMode::Uv => true,
-            _ if self.drag_in_split_uv => true,
-            WorkspaceMode::ThreeD | WorkspaceMode::Opt | WorkspaceMode::Aud => false,
-            WorkspaceMode::Texture => return,
+        let Some(camera) = self.camera_at(self.pointer.position) else {
+            return;
         };
-        // Which Opt split view this drag belongs to, fixed at press time so the
-        // drag doesn't switch cameras if the pointer crosses the divider.
-        self.drag_in_opt_right_view = self
-            .last_pointer_position
-            .is_some_and(|position| self.in_opt_right_view(position));
-        match button {
-            MouseButton::Left => {
-                if self.should_open_on_double_click() {
-                    self.open_model_from_dialog();
-                    self.drag_mode = None;
-                    self.pending_drag = None;
-                } else {
-                    self.pending_drag = Some(if uv_mode {
-                        DragMode::Pan
-                    } else {
-                        DragMode::Orbit
-                    });
-                    if let Some(position) = self.last_pointer_position {
-                        self.last_primary_click = Some((Instant::now(), position));
-                        // Where a click would land, if this press turns out not
-                        // to be the start of a drag.
-                        self.click_press = self.picking_enabled().then_some(position);
-                    }
-                }
+        if button == MouseButton::Left {
+            let now = Instant::now();
+            // Only on the empty start state: a skeleton with no mesh has no vertices
+            // either, and a double-click there is a click on the model.
+            if self.scene.model.is_empty() && self.pointer.is_double_click(now) {
+                self.open_model_from_dialog();
+                self.pointer.end_drag();
+                return;
             }
-            MouseButton::Right => {
-                // UV mode: RMB zoom-drags. 3D: Alt+RMB zoom-drags (down = in, up =
-                // out), Shift+RMB pans, plain RMB looks around — and, while it is
-                // held, arms the WASD/QE flycam (`flycam.rs`), which is the gesture
-                // Unity and Unreal both bind.
-                //
-                // Shift+RMB is there because pan lost its plain-RMB binding to the
-                // look drag and the middle button it moved to is not a button every
-                // pointing device has (a Mac trackpad has none).
-                self.pending_drag = Some(if uv_mode || self.modifiers.alt_key() {
-                    DragMode::Zoom
-                } else if self.modifiers.shift_key() {
-                    DragMode::Pan
-                } else {
-                    DragMode::Look
-                });
+            if let Some(position) = self.pointer.position {
+                self.pointer.pressed(position, self.picking_enabled(), now);
             }
-            MouseButton::Middle => {
-                self.pending_drag = Some(DragMode::Pan);
-            }
-            _ => {}
         }
+        if let Some(mode) = DragMode::of(button, self.modifiers, camera.is_flat()) {
+            self.pointer.proposed = Some(Drag { mode, camera });
+        }
+    }
+
+    /// Let go of the camera, because the button came up or its release may never be
+    /// heard of: a window that is no longer the active one loses the pointer to
+    /// whatever took its place (Alt+Tab during a drag), and a drag left live would
+    /// turn the camera with no button down.
+    ///
+    /// A flight lives only as long as the drag that armed it: a movement key still
+    /// down now must not arm the next one.
+    pub(crate) fn end_drag(&mut self) {
+        self.pointer.end_drag();
+        self.flycam.release_all();
+    }
+
+    /// The pointer left the window: nothing is hovered any more.
+    ///
+    /// A drag goes on, though ([`Pointer::leave`]): the moves out there and the
+    /// release still arrive. winit reports the pointer as having left all the same,
+    /// on Windows the moment it crosses the edge (`WM_MOUSEMOVE` in winit 0.30's
+    /// Windows event loop, whose `SetCapture` is what keeps them coming).
+    ///
+    /// [`Pointer::leave`]: crate::pointer::Pointer::leave
+    pub(crate) fn handle_pointer_left(&mut self) {
+        self.pointer.leave();
+        self.set_hover(None);
     }
 
     /// Turn the press a frame ago into a live camera drag, unless egui took it.
@@ -174,7 +151,7 @@ impl App {
     /// resize - the drag itself going to egui, its motion going to the camera as
     /// well.
     ///
-    /// So a press only *proposes* a drag ([`App::pending_drag`]), and this runs
+    /// So a press only *proposes* a drag ([`Pointer::proposed`]), and this runs
     /// once the egui pass that resolves it has: if egui grabbed a widget with it,
     /// the proposal is dropped, otherwise it becomes the live drag. The cost is a
     /// frame of latency on starting an orbit, which is inside the redraw pacing
@@ -183,120 +160,101 @@ impl App {
     /// `egui_is_using_pointer` and not `egui_wants_pointer_input`: the question
     /// here is only whether egui *grabbed* something - merely hovering an area was
     /// already answered - correctly - when the press arrived.
+    ///
+    /// [`Pointer::proposed`]: crate::pointer::Pointer::proposed
     pub(crate) fn settle_pending_drag(&mut self, egui_ctx: &egui::Context) {
-        let Some(mode) = self.pending_drag.take() else {
+        let Some(drag) = self.pointer.proposed.take() else {
             return;
         };
         if !egui_ctx.egui_is_using_pointer() {
-            self.drag_mode = Some(mode);
+            self.pointer.drag = Some(drag);
         }
     }
 
     /// Pointer motion: drive the active drag (orbit/look/pan/zoom, 2D in UV mode) and
-    /// record the new pointer position for the next delta.
-    pub(crate) fn handle_cursor_moved(&mut self, position: PhysicalPosition<f64>, window: &Window) {
+    /// record the new pointer position for the next delta. `size` is the window's.
+    pub(crate) fn handle_cursor_moved(
+        &mut self,
+        position: PhysicalPosition<f64>,
+        size: PhysicalSize<u32>,
+    ) {
         let current = Vec2::new(position.x as f32, position.y as f32);
 
-        // Past a few pixels the press is a drag, not a click: the camera keeps
-        // it and nothing will be selected when the button comes up. The
-        // threshold is what lets one button do both jobs without a modifier.
-        if self
-            .click_press
-            .is_some_and(|press| !crate::pick::is_click(press, current))
-        {
-            self.click_press = None;
-        }
+        let last = self.pointer.move_to(current);
         // Hovering previews what a click would pick. Not while a drag is live —
         // the pointer is driving the camera then, and whatever it sweeps over is
         // not being pointed at.
-        if self.picking_enabled() && self.drag_mode.is_none() && self.pending_drag.is_none() {
-            self.hover_pending = Some(current);
+        if self.picking_enabled() && !self.pointer.is_held() {
+            self.pointer.hover = Some(current);
         }
-
-        // Read before the renderer borrow below. The Camera panel's speeds scale
-        // the 3D gestures only; the 2D UV cameras keep their own feel.
-        let synced = self.opt_cameras_synced();
-        let orbit_speed = self.ui.camera.orbit_speed;
-        let zoom_speed = self.ui.camera.zoom_speed;
-        let half_view = self
-            .opt_split_halves()
-            .or_else(|| self.aud_split_halves())
-            .map(|[(_, size), _]| size);
-        if let (Some(renderer), Some(last), Some(mode)) = (
-            self.renderer.as_mut(),
-            self.last_pointer_position,
-            self.drag_mode,
-        ) {
-            let delta = current - last;
-            let uv_mode = self.ui.mode == WorkspaceMode::Uv;
-            let split_uv = self.drag_in_split_uv;
-            let opt_uv = self.ui.mode == WorkspaceMode::Opt;
-            let size = window.inner_size();
-            let viewport = Vec2::new(size.width as f32, size.height as f32);
-            // In the Opt split view with sync off, the drag belongs to whichever
-            // half it started in — decided at press time, so a drag that wanders
-            // across the divider keeps moving the camera it began with.
-            let opt_right = self.drag_in_opt_right_view;
-            match mode {
-                DragMode::Orbit => {
-                    if opt_right {
-                        renderer.orbit_opt_camera(delta * orbit_speed);
-                    } else {
-                        renderer.orbit_camera(delta * orbit_speed);
-                    }
-                }
-                // Look turns the camera in place instead of around the pivot. 3D
-                // only — the UV viewport binds RMB to its zoom drag, so it never
-                // starts one.
-                DragMode::Look => {
-                    if opt_right {
-                        renderer.look_opt_camera(delta * orbit_speed);
-                    } else {
-                        renderer.look_camera(delta * orbit_speed);
-                    }
-                }
-                // Pan drives the 2D UV camera in UV mode, the 3D camera otherwise.
-                DragMode::Pan => {
-                    if split_uv && opt_uv {
-                        renderer.pan_opt_uv_camera(delta, half_view.unwrap_or(viewport));
-                    } else if split_uv {
-                        renderer.pan_aud_uv_camera(delta, half_view.unwrap_or(viewport));
-                    } else if uv_mode {
-                        renderer.pan_uv_camera(delta, viewport);
-                    } else if opt_right {
-                        renderer.pan_opt_camera(delta, half_view.unwrap_or(viewport));
-                    } else {
-                        // A pan is scaled by the view it happens in, so in the
-                        // split it covers the same world distance as one across a
-                        // half-width window rather than a full one.
-                        renderer.pan_camera(delta, half_view.unwrap_or(viewport));
-                    }
-                }
-                // Pointer down (positive screen delta) zooms in, up zooms out —
-                // matching the wheel's positive-is-in sign.
-                DragMode::Zoom => {
-                    if split_uv && opt_uv {
-                        renderer.zoom_opt_uv_camera(delta.y * DRAG_ZOOM_SENSITIVITY);
-                    } else if split_uv {
-                        renderer.zoom_aud_uv_camera(delta.y * DRAG_ZOOM_SENSITIVITY);
-                    } else if uv_mode {
-                        renderer.zoom_uv_camera(delta.y * DRAG_ZOOM_SENSITIVITY);
-                    } else if opt_right {
-                        renderer.zoom_opt_camera(delta.y * DRAG_ZOOM_SENSITIVITY * zoom_speed);
-                    } else {
-                        renderer.zoom_camera(delta.y * DRAG_ZOOM_SENSITIVITY * zoom_speed);
-                    }
-                }
-            }
-            // With the views synced, the right camera simply follows the left, so
-            // dragging either moves both.
-            if synced {
-                renderer.sync_opt_camera();
-            }
-            self.redraw.requested = true;
+        if let (Some(last), Some(drag)) = (last, self.pointer.drag) {
+            let window = Vec2::new(size.width as f32, size.height as f32);
+            self.move_camera(drag, current - last, window);
         }
+    }
 
-        self.last_pointer_position = Some(current);
+    /// Move `drag`'s camera by a pointer motion of `delta` pixels in a window of
+    /// `window`. The Camera panel's Orbit Speed is the 3D cameras' alone, which are
+    /// the only ones that turn.
+    fn move_camera(&mut self, drag: Drag, delta: Vec2, window: Vec2) {
+        let Drag { mode, camera } = drag;
+        let turn = delta * self.ui.camera.orbit_speed;
+        // A pan is scaled by the view it happens in, so in a split it covers the
+        // same world distance as one across a half-width window rather than a full
+        // one.
+        let view = self.split_halves().map_or(window, |[(_, half), _]| half);
+        let right = camera == ViewCamera::OptRight;
+        let Some(renderer) = self.renderer.as_mut() else {
+            return;
+        };
+        match mode {
+            DragMode::Orbit if right => renderer.orbit_opt_camera(turn),
+            DragMode::Orbit => renderer.orbit_camera(turn),
+            DragMode::Look if right => renderer.look_opt_camera(turn),
+            DragMode::Look => renderer.look_camera(turn),
+            DragMode::Pan => match camera {
+                ViewCamera::Scene => renderer.pan_camera(delta, view),
+                ViewCamera::OptRight => renderer.pan_opt_camera(delta, view),
+                ViewCamera::OptUv => renderer.pan_opt_uv_camera(delta, view),
+                ViewCamera::AudUv => renderer.pan_aud_uv_camera(delta, view),
+                ViewCamera::Uv => renderer.pan_uv_camera(delta, view),
+            },
+            // Pointer down (positive screen delta) zooms in, up zooms out —
+            // matching the wheel's positive-is-in sign.
+            DragMode::Zoom => {
+                self.zoom_camera(camera, delta.y * DRAG_ZOOM_SENSITIVITY);
+                return;
+            }
+        }
+        self.camera_moved();
+    }
+
+    /// Apply `amount` zoom steps to `camera`. The Camera panel's Zoom Speed is the
+    /// 3D cameras'; the 2D UV ones keep their own step.
+    fn zoom_camera(&mut self, camera: ViewCamera, amount: f32) {
+        let zoom_3d = amount * self.ui.camera.zoom_speed;
+        let Some(renderer) = self.renderer.as_mut() else {
+            return;
+        };
+        match camera {
+            ViewCamera::Scene => renderer.zoom_camera(zoom_3d),
+            ViewCamera::OptRight => renderer.zoom_opt_camera(zoom_3d),
+            ViewCamera::OptUv => renderer.zoom_opt_uv_camera(amount),
+            ViewCamera::AudUv => renderer.zoom_aud_uv_camera(amount),
+            ViewCamera::Uv => renderer.zoom_uv_camera(amount),
+        }
+        self.camera_moved();
+    }
+
+    /// A gesture has moved a camera: with the Opt views synced the right one follows
+    /// the left, so dragging either moves both.
+    fn camera_moved(&mut self) {
+        if self.opt_cameras_synced()
+            && let Some(renderer) = self.renderer.as_mut()
+        {
+            renderer.sync_opt_camera();
+        }
+        self.redraw.requested = true;
     }
 
     /// Hand the renderer where framing should put the model, from the chrome this
@@ -339,14 +297,27 @@ impl App {
             && (self.ui.opt.layout != OptLayout::Split || self.ui.opt.camera_sync)
     }
 
-    /// Whether a pointer position falls in the *right* half of an unsynced Opt
-    /// split view — the half driven by the second camera.
-    fn in_opt_right_view(&self, position: Vec2) -> bool {
-        if self.ui.opt.camera_sync || self.ui.opt.layout != OptLayout::Split {
-            return false;
-        }
-        self.opt_split_halves()
-            .is_some_and(|[_, (right, _)]| position.x >= right.x)
+    /// The camera a gesture at `position` moves: the one drawing the view it is in.
+    /// `None` in the Texture workspace, whose canvas pans and zooms inside egui, so a
+    /// gesture that gets past it must not move the 3D camera behind it.
+    fn camera_at(&self, position: Option<Vec2>) -> Option<ViewCamera> {
+        // The 3D half is a split's left one, and all there is of a single view.
+        let in_right_half = || match (position, self.split_halves()) {
+            (Some(position), Some([_, (right, _)])) => position.x >= right.x,
+            _ => false,
+        };
+        Some(match self.ui.mode {
+            WorkspaceMode::Texture => return None,
+            WorkspaceMode::Uv => ViewCamera::Uv,
+            WorkspaceMode::Opt if in_right_half() => match self.ui.opt.layout {
+                OptLayout::Uv => ViewCamera::OptUv,
+                // Synced, either half moves the one camera both follow.
+                _ if self.opt_cameras_synced() => ViewCamera::Scene,
+                _ => ViewCamera::OptRight,
+            },
+            WorkspaceMode::Aud if in_right_half() => ViewCamera::AudUv,
+            WorkspaceMode::ThreeD | WorkspaceMode::Opt | WorkspaceMode::Aud => ViewCamera::Scene,
+        })
     }
 
     /// The split's two views, left then right, each as `(top-left, size)` in the
@@ -398,17 +369,6 @@ impl App {
         }
     }
 
-    /// Whether a pointer position falls in a split's UV half: the Aud split's,
-    /// or the Opt UV view's.
-    pub(crate) fn in_split_uv_view(&self, position: Vec2) -> bool {
-        let halves = match self.ui.mode {
-            WorkspaceMode::Opt if self.ui.opt.layout == OptLayout::Uv => self.opt_split_halves(),
-            WorkspaceMode::Aud => self.aud_split_halves(),
-            _ => None,
-        };
-        halves.is_some_and(|[_, (right, _)]| position.x >= right.x)
-    }
-
     /// A scroll-wheel event: zoom the active (2D UV or 3D) camera unless egui claimed
     /// it. Line deltas (mice) and pixel deltas (trackpads) are normalized to one
     /// zoom step.
@@ -446,69 +406,14 @@ impl App {
         self.zoom_active_camera(delta as f32 * PINCH_ZOOM_STEP);
     }
 
-    /// Apply `amount` zoom steps to whichever camera the current workspace (and, in
-    /// the Opt split, the pointer) says is active. Shared by the wheel and the pinch
-    /// so the two cannot drift apart on which view they act on.
+    /// Apply `amount` zoom steps to the camera under the pointer. Shared by the wheel
+    /// and the pinch, which unlike a drag have no press to anchor them to a view:
+    /// hovering is the natural way to say which one you mean.
     fn zoom_active_camera(&mut self, amount: f32) {
-        // The wheel acts on whichever Opt split view the pointer is over — unlike
-        // a drag there is no press to anchor it to, and hovering is the natural
-        // way to say which view you mean.
-        let opt_right = self
-            .last_pointer_position
-            .is_some_and(|position| self.in_opt_right_view(position));
-        let synced = self.opt_cameras_synced();
-        let split_uv = self
-            .last_pointer_position
-            .is_some_and(|position| self.in_split_uv_view(position));
-        let opt_uv = self.ui.mode == WorkspaceMode::Opt;
-        // The Camera panel's Zoom Speed is the 3D cameras'; the 2D UV ones keep
-        // their own step.
-        let zoom_3d = amount * self.ui.camera.zoom_speed;
-        let Some(renderer) = self.renderer.as_mut() else {
-            return;
-        };
-        if split_uv {
-            if opt_uv {
-                renderer.zoom_opt_uv_camera(amount);
-            } else {
-                renderer.zoom_aud_uv_camera(amount);
-            }
-            self.redraw.requested = true;
-            return;
+        if let Some(camera) = self.camera_at(self.pointer.position) {
+            self.zoom_camera(camera, amount);
         }
-        match self.ui.mode {
-            WorkspaceMode::Uv => renderer.zoom_uv_camera(amount),
-            WorkspaceMode::ThreeD | WorkspaceMode::Opt | WorkspaceMode::Aud => {
-                if opt_right {
-                    renderer.zoom_opt_camera(zoom_3d);
-                } else {
-                    renderer.zoom_camera(zoom_3d);
-                }
-            }
-            // The Tex viewport zooms inside egui (its canvas claims the wheel);
-            // an unclaimed wheel there must not zoom the hidden 3D camera.
-            WorkspaceMode::Texture => return,
-        }
-        if synced {
-            renderer.sync_opt_camera();
-        }
-        self.redraw.requested = true;
     }
-}
-
-/// How far the pointer may move between press and release and still count as a
-/// click rather than a drag. Generous enough to absorb the shake of clicking a
-/// mouse, tight enough that a deliberate orbit never selects anything.
-pub(crate) const CLICK_MAX_DISTANCE_PX: f32 = 4.0;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum DragMode {
-    Orbit,
-    /// Turn the camera in place (the right-button drag Unity and Unreal bind).
-    /// Also what arms the WASD/QE flycam — see `flycam.rs`.
-    Look,
-    Pan,
-    Zoom,
 }
 
 /// Where framing puts the model, from the chrome as a frame's egui pass laid it
@@ -591,9 +496,117 @@ pub(crate) fn startup_framing_area(size: PhysicalSize<u32>, scale_factor: f32) -
 mod tests {
     use glam::Vec2;
     use review_ui::theme::size;
-    use winit::dpi::PhysicalSize;
+    use review_ui::{OptLayout, WorkspaceMode};
+    use winit::dpi::{PhysicalPosition, PhysicalSize};
+    use winit::event::{ElementState, MouseButton};
 
     use super::{framing_area, halves_in_pixels, startup_framing_area};
+    use crate::App;
+    use crate::pointer::ViewCamera;
+    use crate::test_scene::viewer;
+
+    /// Move the pointer to `x`, in a window 1600 wide, and say how far that turned
+    /// the camera.
+    fn turned_by_moving_to(app: &mut App, x: f64) -> f32 {
+        let yaw = |app: &App| app.renderer.as_ref().expect("a renderer").camera.yaw;
+        let before = yaw(app);
+        app.handle_cursor_moved(
+            PhysicalPosition::new(x, 450.0),
+            PhysicalSize::new(1600, 900),
+        );
+        yaw(app) - before
+    }
+
+    /// A viewer with the left button pressed on the viewport and held.
+    fn dragging() -> App {
+        let mut app = viewer();
+        turned_by_moving_to(&mut app, 1500.0);
+        app.handle_mouse_input(ElementState::Pressed, MouseButton::Left, false);
+        app.settle_pending_drag(&egui::Context::default());
+        app
+    }
+
+    /// The pointer of a drag may cross the window's edge, on its way back in or to be
+    /// let go of out there.
+    #[test]
+    fn a_drag_goes_on_outside_the_window() {
+        let mut app = dragging();
+        app.handle_pointer_left();
+        assert_ne!(turned_by_moving_to(&mut app, 1700.0), 0.0);
+        app.handle_mouse_input(ElementState::Released, MouseButton::Left, false);
+        assert_eq!(turned_by_moving_to(&mut app, 1800.0), 0.0);
+    }
+
+    /// Alt+Tab, say: another window hears the button come up.
+    #[test]
+    fn a_drag_ends_when_another_window_takes_over() {
+        let mut app = dragging();
+        app.handle_pointer_left();
+        app.end_drag();
+        assert_eq!(turned_by_moving_to(&mut app, 1400.0), 0.0);
+    }
+
+    /// With no button down there is no pointer until it comes back.
+    #[test]
+    fn a_pointer_that_left_is_nowhere() {
+        let mut app = viewer();
+        turned_by_moving_to(&mut app, 1500.0);
+        app.handle_pointer_left();
+        assert_eq!(app.pointer.position, None);
+    }
+
+    /// A viewer in the Opt workspace, its two views side by side below `x` 800 and
+    /// from there on.
+    fn split() -> App {
+        let mut app = viewer();
+        app.ui.mode = WorkspaceMode::Opt;
+        app.ui.opt.layout = OptLayout::Split;
+        app.ui.scene_viewport = Some(rect(0.0, 0.0, 1600.0, 900.0));
+        app
+    }
+
+    /// A gesture moves the camera that draws what is under the pointer.
+    #[test]
+    fn a_gesture_moves_the_view_it_is_made_in() {
+        let mut app = split();
+        let (left, right) = (Some(Vec2::new(10.0, 10.0)), Some(Vec2::new(1500.0, 10.0)));
+        app.ui.opt.camera_sync = false;
+        assert_eq!(app.camera_at(left), Some(ViewCamera::Scene));
+        assert_eq!(app.camera_at(right), Some(ViewCamera::OptRight));
+        app.ui.opt.camera_sync = true;
+        assert_eq!(app.camera_at(right), Some(ViewCamera::Scene));
+        app.ui.opt.layout = OptLayout::Uv;
+        assert_eq!(app.camera_at(left), Some(ViewCamera::Scene));
+        assert_eq!(app.camera_at(right), Some(ViewCamera::OptUv));
+        app.ui.opt.layout = OptLayout::Overlay;
+        assert_eq!(app.camera_at(right), Some(ViewCamera::Scene));
+
+        for (mode, camera) in [
+            (WorkspaceMode::ThreeD, Some(ViewCamera::Scene)),
+            (WorkspaceMode::Uv, Some(ViewCamera::Uv)),
+            (WorkspaceMode::Texture, None),
+        ] {
+            app.ui.mode = mode;
+            assert_eq!(app.camera_at(right), camera, "{mode:?}");
+        }
+    }
+
+    /// A drag that wanders over the divider goes on turning the view it began in.
+    #[test]
+    fn a_drag_keeps_the_camera_it_began_with() {
+        let mut app = split();
+        app.ui.opt.camera_sync = false;
+        turned_by_moving_to(&mut app, 1500.0);
+        app.handle_mouse_input(ElementState::Pressed, MouseButton::Left, false);
+        app.settle_pending_drag(&egui::Context::default());
+        let yaw = |app: &App| app.renderer.as_ref().expect("a renderer").opt_camera.yaw;
+        let before = yaw(&app);
+        turned_by_moving_to(&mut app, 700.0);
+        let crossed = yaw(&app);
+        assert_ne!(crossed, before);
+        assert_eq!(turned_by_moving_to(&mut app, 100.0), 0.0, "the left view");
+        assert_ne!(yaw(&app), crossed);
+    }
 
     fn rect(left: f32, top: f32, right: f32, bottom: f32) -> egui::Rect {
         egui::Rect::from_min_max(egui::pos2(left, top), egui::pos2(right, bottom))

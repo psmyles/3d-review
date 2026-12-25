@@ -76,11 +76,13 @@ impl Drop for UndeliveredTextures {
 /// What failed on the GPU while a frame was drawn.
 #[derive(Debug)]
 enum GpuFault {
-    /// The scene's offscreen passes or its composite.
+    /// The scene's passes, or something in it the device had no room for, which is
+    /// drawn without.
     Scene(GpuError),
     /// The chrome's images or its geometry.
     Ui(GpuError),
-    /// Textures of the model the device refused, whose materials draw without them.
+    /// Textures the device refused, which the materials and the UV and Tex viewports
+    /// draw without.
     Textures(Vec<PathBuf>),
     /// The device went away; `reason` is its own code for why.
     DeviceLost { reason: i32 },
@@ -95,9 +97,7 @@ impl GpuFault {
             GpuFault::Textures(paths) => {
                 keys::app_notifications::gpu_textures_refused(paths.len() as f64)
             }
-            GpuFault::DeviceLost { reason } => {
-                keys::app_notifications::gpu_device_lost(format!("{reason:#x}"))
-            }
+            GpuFault::DeviceLost { reason } => GpuError::DeviceLost { reason: *reason }.to_string(),
         }
     }
 }
@@ -127,7 +127,7 @@ impl App {
         }
         // Advance the animation clock and re-evaluate the pose when the clip or
         // time moved (the palette upload is keyed by its revision).
-        self.tick_animation();
+        self.tick_animation(Instant::now());
         // Record any edit the UI committed last frame (selection / hide / material /
         // texture) into the undo history before this frame's egui pass.
         self.observe_edit_state();
@@ -163,7 +163,7 @@ impl App {
         // The pass above is what decides whether egui took the last press — a
         // panel divider or a window's resize edge grabs it here, a frame after
         // `egui_winit` had to guess. Resolve the proposal before anything reads
-        // `drag_mode`.
+        // the drag.
         self.settle_pending_drag(&egui_ctx);
 
         {
@@ -235,10 +235,10 @@ impl App {
 
             let raw_input = egui_state.take_egui_input(window);
             let camera = renderer.camera;
-            let scene_model = self.scene_model.clone();
+            let scene_model = self.scene.model.clone();
             // Both the dimension labels' occlusion and the viewport pick read
             // this one index, built on the import worker; `None` until it lands.
-            let occlusion_bvh = self.scene_bvh.as_deref();
+            let occlusion_bvh = self.scene.bvh.as_deref();
             // Supplied for the whole Opt workspace, not only once a level exists:
             // the split lays out two halves either way, drawing the source into both
             // until a run lands, so its labels need that half's camera regardless.
@@ -399,14 +399,22 @@ impl App {
         // so the reporter — which needs all of `self` — runs once it closes. An
         // empty `Vec` allocates nothing, so a clean frame pays for none of this.
         let mut faults: Vec<GpuFault> = Vec::new();
-        let before_present: Option<Instant>;
-        {
+        let painted = 'frame: {
             let _z = prof::zone!("Paint + Present");
             // Acquire this frame's backbuffer. `None` means there is nothing to draw
-            // into — a minimized window, or a drawable the device refused after a
-            // reset — so the frame is skipped rather than drawn into nothing. Its
-            // texture changes stay banked for the next frame that does draw.
-            let mut frame = gpu.begin_frame()?;
+            // into — a minimized window, or a drawable that was not ready — so the
+            // frame is skipped rather than drawn into nothing. Its texture changes
+            // stay banked for the next frame that does draw.
+            let mut frame = match gpu.begin_frame() {
+                Ok(frame) => frame?,
+                Err(error) => {
+                    faults.push(match error {
+                        GpuError::DeviceLost { reason } => GpuFault::DeviceLost { reason },
+                        other => GpuFault::Scene(other),
+                    });
+                    break 'frame None;
+                }
+            };
 
             if let Err(err) =
                 draw_viewport(renderer, &mut frame, &scene, contents, self.opt.as_ref())
@@ -450,25 +458,26 @@ impl App {
             egui_renderer.paint(&frame, ppp);
             // The CPU half of the gate's frame figure ends here: everything after
             // this is the present itself.
-            before_present = gate_active.then(Instant::now);
+            let before_present = gate_active.then(Instant::now);
             if let PresentStatus::DeviceLost { reason } = frame.finish(vsync) {
                 faults.push(GpuFault::DeviceLost { reason });
             }
             // After the frame: a texture egui freed may still have been drawn from it.
             egui_renderer.free_textures();
-        }
+            Some(before_present)
+        };
         for fault in faults {
             self.report_gpu_fault(&fault);
         }
-        Some(before_present)
+        painted
     }
 
     /// Everything the scene is drawn from that has to be worked out, or copied,
     /// before the renderer is borrowed.
     fn scene_inputs(&mut self, ppp: f32) -> SceneInputs {
         SceneInputs {
-            model: Arc::clone(&self.scene_model),
-            model_revision: self.scene_revision,
+            model: Arc::clone(&self.scene.model),
+            model_revision: self.scene.revision,
             look: self.ui.scene_look(),
             selection: self.ui.selection_view(),
             hidden_meshes: self.surface_hidden_nodes(),
@@ -570,6 +579,10 @@ impl App {
     /// fault that says something else is news of its own, though: an icon the
     /// device refused must not hide that the scene stopped drawing an hour later.
     /// The card logs itself, which is how the report reaches the log.
+    ///
+    /// A lost device is the end of the session: nothing can be drawn any more, a card
+    /// included. The viewer closes the way Exit does, saving what it keeps, and `main`
+    /// says why in a native box once the event loop is done (D9).
     fn report_gpu_fault(&mut self, fault: &GpuFault) {
         let message = fault.message();
         // The notice slot this kind of fault is told in, so a device that fails in a
@@ -577,7 +590,14 @@ impl App {
         let slot = match fault {
             GpuFault::Scene(_) => "gpu-scene",
             GpuFault::Ui(_) => "gpu-ui",
-            GpuFault::DeviceLost { .. } => "gpu-device",
+            GpuFault::DeviceLost { .. } => {
+                if self.device_lost.is_none() {
+                    log::error!("{message}");
+                    self.device_lost = Some(message);
+                    self.exit_requested = true;
+                }
+                return;
+            }
             // A card of its own every time: the renderer names each texture once, so
             // this one is about files no other card has.
             GpuFault::Textures(paths) => {
@@ -832,7 +852,7 @@ fn draw_viewport(
         }
         ViewportContents::Uv(uv) => renderer.render_uv_scene(frame, &uv.frame(scene)),
         ViewportContents::Texture { image, background } => {
-            renderer.render_texture(frame, image, background)
+            renderer.render_texture(frame, image, background, scene.model_revision)
         }
     }
 }
@@ -935,6 +955,7 @@ mod tests {
         GpuFault, SceneInputs, UndeliveredTextures, UvLayout, ViewportContents, scene_viewport_px,
     };
     use crate::App;
+    use crate::scene::Scene;
     use review_audit::{
         AuditReport, DiagnosticView, ElementSet, Offender, RangeSet, RuleId, RuleResult, Severity,
         Status, Threshold,
@@ -944,6 +965,7 @@ mod tests {
     use review_ui::{AuditFocus, OptLayout, WorkspaceMode};
     use std::path::PathBuf;
     use std::sync::Arc;
+    use std::time::Instant;
 
     /// The words of every notice on screen.
     fn notices(app: &mut App) -> Vec<String> {
@@ -994,6 +1016,24 @@ mod tests {
         assert_eq!(notices(&mut app), Vec::<String>::new());
     }
 
+    /// A lost device closes the viewer and leaves its reason for `main` to show. No
+    /// card says it, since there is nothing left to draw one with.
+    #[test]
+    fn a_lost_device_closes_the_viewer_with_a_reason() {
+        let mut app = App::default();
+        app.report_gpu_fault(&GpuFault::Scene(GpuError::Backend("no room".into())));
+        assert!(!app.exit_requested, "any other fault leaves it open");
+
+        app.notifications = Default::default();
+        app.report_gpu_fault(&GpuFault::DeviceLost { reason: 0x51 });
+        // Every later frame fails too, for reasons that say less than the first did.
+        app.report_gpu_fault(&GpuFault::DeviceLost { reason: 0x52 });
+        assert!(app.exit_requested);
+        let reason = app.device_lost.clone().unwrap_or_default();
+        assert!(reason.contains("0x51"), "{reason}");
+        assert_eq!(notices(&mut app), Vec::<String>::new());
+    }
+
     /// Textures the device refused are named on a card of their own, and the next
     /// model's are named too although the card opens with the same words.
     #[test]
@@ -1039,10 +1079,10 @@ mod tests {
         let model = review_model::demo_skinned_cube_model();
         let rest = anim::rest_deform(&model).expect("a skinned model is posed at rest");
         let mut app = App {
-            scene_model: Arc::new(model),
+            scene: Scene::showing(model),
             ..App::default()
         };
-        app.tick_animation();
+        app.tick_animation(Instant::now());
         let inputs = app.scene_inputs(1.0);
         assert_eq!(scene(&app, &inputs).pose, Some(&rest));
     }
@@ -1053,7 +1093,7 @@ mod tests {
     #[test]
     fn a_uv_finding_is_shown_on_both_halves_of_the_issues_view_only() {
         let mut app = App {
-            scene_model: Arc::new(review_model::demo_cube_model()),
+            scene: Scene::showing(review_model::demo_cube_model()),
             ..App::default()
         };
         app.ui.mode = WorkspaceMode::Aud;

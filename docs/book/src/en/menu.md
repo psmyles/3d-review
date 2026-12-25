@@ -20,9 +20,15 @@ workspace, and has four parts.
   The list is kept between sessions whether or not **Remember Settings** is
   on, in the same settings file (see [below](#remember-settings)), and it is
   greyed out until you have opened something.
+- **Export...** saves the model as the operations in the
+  [Opt workspace](opt/index.md) leave it. It works from every workspace: it goes to
+  Opt, opens the [export settings](opt/export.md), and asks where to save. If the
+  result is not ready yet, press **Export...** in the Inspector when it is. With no
+  operation in the list there is nothing to export, and the viewer says so. It is
+  greyed out while no model is open.
 - **Close File** puts the viewer back the way it was when it started: no
-  model, and the camera in its home position. It is the same as the new-file
-  shortcut, and is greyed out while no model is open.
+  model, and the camera in its home position. It is greyed out while no model is
+  open.
 - **Exit** closes the viewer.
 
 ## Preferences
@@ -56,7 +62,7 @@ workspace, and has four parts.
 - **About** shows which version of the viewer this is, which graphics system
   it is drawing with, and a link to the project's page on GitHub.
 - **Documentation** opens this manual.
-- **Check for Updates** (macOS) asks GitHub whether a newer version has been
+- **Check for Updates** (macOS and Linux) asks GitHub whether a newer version has been
   released. If there is one, the releases page opens in your web browser so you
   can download it; if not, a note says you already have the latest version. It
   needs an internet connection. On Windows the menu has no such item: 3D Review
@@ -96,6 +102,7 @@ day. The file's location is shown at the bottom of the window:
 
 - Windows: `%LOCALAPPDATA%\3D Review\logs\3d-review-<date>.log`
 - macOS: `~/Library/Logs/3D Review/3d-review-<date>.log`
+- Linux: `~/.local/share/3D Review/logs/3d-review-<date>.log`
 
 The log file is a good thing to attach when you
 [report an issue](#help).
@@ -135,6 +142,7 @@ next to the file that remembers where the window was:
 
 - Windows: `%APPDATA%\3D Review\settings.cfg`
 - macOS: `~/Library/Application Support/3D Review/settings.cfg`
+- Linux: `~/.config/3D Review/settings.cfg`
 
 ## Reload changed files
 

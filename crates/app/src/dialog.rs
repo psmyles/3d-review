@@ -35,8 +35,9 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use review_optimize::preset;
+use review_optimize::{OptStack, preset};
 
+use crate::cli_command::absolute;
 use crate::events::UserEvent;
 use crate::keys;
 use crate::loading::OpenIntent;
@@ -76,7 +77,12 @@ pub(crate) enum Dialog {
     },
     /// Choose where to write an operation-stack preset. The JSON is serialized
     /// before the dialog opens, so it describes the stack the user was looking at.
-    SavePreset { json: String },
+    SavePreset {
+        json: String,
+        stack: Arc<OptStack>,
+        /// Copy the command that runs it once it is saved.
+        copy_command: bool,
+    },
     /// Pick an operation-stack preset to load.
     LoadPreset,
     /// Choose where to save the audit profile. The file's name becomes the
@@ -84,6 +90,8 @@ pub(crate) enum Dialog {
     /// the one the user was looking at when they asked.
     SaveAuditProfile {
         profile: Arc<review_audit::AuditProfile>,
+        /// Copy the command that checks against it once it is saved.
+        copy_command: bool,
     },
     /// Pick an audit profile to load.
     LoadAuditProfile,
@@ -114,11 +122,14 @@ pub(crate) enum DialogAnswer {
     SavePreset {
         path: PathBuf,
         json: String,
+        stack: Arc<OptStack>,
+        copy_command: bool,
     },
     LoadPreset(PathBuf),
     SaveAuditProfile {
         path: PathBuf,
         profile: Arc<review_audit::AuditProfile>,
+        copy_command: bool,
     },
     LoadAuditProfile(PathBuf),
     LoadPalette(PathBuf),
@@ -221,7 +232,11 @@ impl Dialog {
                     || answer == rfd::MessageDialogResult::Custom(replace);
                 Some(DialogAnswer::ReplaceOpenFile { path, export, go })
             }
-            Dialog::SavePreset { json } => picker
+            Dialog::SavePreset {
+                json,
+                stack,
+                copy_command,
+            } => picker
                 .set_title(review_localization::tr(keys::app_dialogs::SAVE_PRESET))
                 .add_filter(
                     review_localization::tr(keys::app_dialogs::FILTER_PRESET),
@@ -229,7 +244,12 @@ impl Dialog {
                 )
                 .set_file_name(review_localization::tr(keys::app_dialogs::PRESET_FILE_NAME))
                 .save_file()
-                .map(|path| DialogAnswer::SavePreset { path, json }),
+                .map(|path| DialogAnswer::SavePreset {
+                    path,
+                    json,
+                    stack,
+                    copy_command,
+                }),
             Dialog::LoadPreset => picker
                 .set_title(review_localization::tr(keys::app_dialogs::LOAD_PRESET))
                 .add_filter(
@@ -238,7 +258,10 @@ impl Dialog {
                 )
                 .pick_file()
                 .map(DialogAnswer::LoadPreset),
-            Dialog::SaveAuditProfile { profile } => picker
+            Dialog::SaveAuditProfile {
+                profile,
+                copy_command,
+            } => picker
                 .set_title(review_localization::tr(
                     keys::app_dialogs::SAVE_AUDIT_PROFILE,
                 ))
@@ -256,7 +279,11 @@ impl Dialog {
                     )
                 })
                 .save_file()
-                .map(|path| DialogAnswer::SaveAuditProfile { path, profile }),
+                .map(|path| DialogAnswer::SaveAuditProfile {
+                    path,
+                    profile,
+                    copy_command,
+                }),
             Dialog::LoadAuditProfile => picker
                 .set_title(review_localization::tr(
                     keys::app_dialogs::LOAD_AUDIT_PROFILE,
@@ -314,7 +341,7 @@ impl App {
         // one before the loop runs, so this is unreachable in a real launch — and
         // the fallback is *not* to run the dialog inline, which is the exact thing
         // this module exists to stop doing.
-        let Some(proxy) = self.textures.proxy.clone() else {
+        let Some(proxy) = self.proxy.clone() else {
             log::error!("no event-loop proxy; cannot open a file dialog");
             self.notifications.error(
                 review_localization::tr(keys::app_notifications::DIALOG_FAILED).into_owned(),
@@ -396,10 +423,25 @@ impl App {
             DialogAnswer::ReplaceOpenFile { path, export, go } => {
                 self.replace_open_file(path, export, go);
             }
-            DialogAnswer::SavePreset { path, json } => self.write_opt_preset(&path, &json),
+            DialogAnswer::SavePreset {
+                path,
+                json,
+                stack,
+                copy_command,
+            } => {
+                if self.write_opt_preset(&path, &json, stack) && copy_command {
+                    self.copy_optimize_command_with(&absolute(&path));
+                }
+            }
             DialogAnswer::LoadPreset(path) => self.read_opt_preset(&path),
-            DialogAnswer::SaveAuditProfile { path, profile } => {
-                self.write_audit_profile(&path, &profile);
+            DialogAnswer::SaveAuditProfile {
+                path,
+                profile,
+                copy_command,
+            } => {
+                if self.write_audit_profile(&path, &profile) && copy_command {
+                    self.copy_check_command_with(&absolute(&path));
+                }
             }
             DialogAnswer::LoadAuditProfile(path) => self.read_audit_profile(&path),
             DialogAnswer::LoadPalette(path) => self.load_palette(&path),

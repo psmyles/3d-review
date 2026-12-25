@@ -111,7 +111,7 @@ impl OptionPanel {
             OptionPanel::Background => Page::PanelsBackground,
             OptionPanel::Environment => Page::PanelsEnvironment,
             OptionPanel::Gtao => Page::PanelsAmbientOcclusion,
-            OptionPanel::Tonemap => Page::PanelsTonemapper,
+            OptionPanel::Tonemap => Page::PanelsToneMapping,
         }
     }
 
@@ -146,7 +146,7 @@ impl OptionPanel {
 /// `egui::Window` (egui owns its position/size/collapsed state in memory), so
 /// any number can be open simultaneously — a button right-click toggles its
 /// panel's membership here.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PanelsOpen {
     pub(crate) open: HashSet<OptionPanel>,
 }

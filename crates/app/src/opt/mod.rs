@@ -8,14 +8,8 @@
 //! So a run happens off-thread and posts its result back through the event-loop
 //! proxy, exactly as a texture decode does ([`crate::texture_manager`]).
 //!
-//! ## Latest-request-wins
-//!
-//! Dragging a slider produces an edit per frame. Each bumps a generation counter,
-//! but only one worker is ever in flight: edits arriving mid-run just mark the
-//! subsystem dirty, and the handler respawns once with the *latest* stack when
-//! the run lands. The in-flight coalescing is the debounce — no timer needed —
-//! and a result whose generation is no longer current is dropped rather than
-//! shown, so a slow run can never overwrite a newer one.
+//! Only the newest run counts ([`crate::latest_run`]), so dragging a slider, which
+//! edits the stack every frame, needs no timer to hold runs back.
 //!
 //! ## Laziness
 //!
@@ -26,12 +20,11 @@
 //! every later change is quoted against.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use review_model::{ModelData, SceneBvh};
 use review_optimize::{OptStack, OptWarning, ProcessedResult};
-use review_ui::{ActivityId, OptIntent};
+use review_ui::OptIntent;
 
 // The processing loop, the export, and preset I/O, each in its own file; the
 // subsystem they all work on is defined here.
@@ -45,7 +38,9 @@ pub(crate) use process::{OptPreviewed, OptProcessed, OptProgressed};
 
 use crate::dialog::Dialog;
 use crate::events::UserEvent;
+use crate::jobs::JobKind;
 use crate::keys;
+use crate::latest_run::LatestRun;
 use crate::{App, prof};
 
 /// How long a run may take before the user is told it is still going. Below this
@@ -75,27 +70,13 @@ pub(crate) struct OptSubsystem {
     /// The stack revision the newest run *covers* — set when that run is
     /// started, not when it lands. It has to be the request that marks a
     /// revision as handled: were it only set on completion, the retry below
-    /// would fire again on every frame a run was in flight, and each retry bumps
-    /// the generation, so the run would be stale by the time it landed and the
-    /// workspace would reprocess forever without ever showing a result.
+    /// would fire again on every frame a run was going, and each request stops the
+    /// run before it, so the workspace would reprocess forever without ever showing
+    /// a result.
     covers_revision: u64,
     /// The stack revision most recently seen from the UI.
     seen_revision: u64,
-    /// Monotonic run counter; the newest generation is the only one accepted.
-    ///
-    /// Shared with the worker as an atomic rather than kept here alone, because
-    /// bumping it is also what *cancels* the run in flight: the worker holds a
-    /// [`review_optimize::CancelToken`] over this counter and stops as soon as it
-    /// reads a value other than its own (`review_optimize::cancel`). One piece of state, so a
-    /// superseded run cannot be live and cancelled at the same time.
-    generation: Arc<AtomicU64>,
-    /// The generation of the run currently on the worker thread, if any.
-    in_flight: Option<u64>,
-    /// An edit landed while a run was in flight, so another is owed.
-    dirty: bool,
-    started_at: Option<Instant>,
-    /// Whether the "still working" toast is currently up.
-    activity: Option<ActivityId>,
+    run: LatestRun,
     /// Every export still being written. An entry goes when its export lands,
     /// finished or not.
     exports: Vec<RunningExport>,
@@ -152,11 +133,7 @@ impl Default for OptSubsystem {
             revision_level: usize::MAX,
             covers_revision: u64::MAX,
             seen_revision: u64::MAX,
-            generation: Arc::new(AtomicU64::new(0)),
-            in_flight: None,
-            dirty: false,
-            started_at: None,
-            activity: None,
+            run: LatestRun::default(),
             exports: Vec::new(),
             preview: None,
             ran_without_capture: false,
@@ -248,10 +225,6 @@ impl OptSubsystem {
             .map(|_| self.level_revision)
     }
 
-    pub(crate) fn is_running(&self) -> bool {
-        self.in_flight.is_some()
-    }
-
     /// Whether a run should be queued for `stack_revision` this frame: the UI
     /// just edited the stack, the source capture has landed since the newest
     /// run started without it, or there is no result and nothing has been asked
@@ -298,7 +271,8 @@ impl App {
     /// as intents rather than being applied by the chrome itself (invariant 2).
     pub(crate) fn apply_opt_intent(&mut self, intent: OptIntent) {
         match intent {
-            OptIntent::SavePreset => self.save_opt_preset(),
+            OptIntent::SavePreset => self.save_opt_preset(false),
+            OptIntent::CopyCommand => self.copy_optimize_command(),
             OptIntent::LoadPreset => self.load_opt_preset(),
             OptIntent::Export => self.export_opt_result(),
         }
@@ -324,15 +298,13 @@ impl App {
         }
         self.ui.opt.result = None;
         self.ui.opt.processing = false;
+        self.stop_jobs(JobKind::Optimize);
 
         let stack_revision = self.ui.opt.stack_revision;
         let hidden = self.ui.hidden_mesh_nodes();
         if let Some(opt) = self.opt.as_mut() {
-            // Bumping the generation invalidates any run still on the worker for
-            // the previous model - and, since the worker's token reads this same
-            // counter, stops it rather than letting it finish against a mesh
-            // that has been replaced.
-            opt.generation.fetch_add(1, Ordering::Relaxed);
+            // A run still going is about the previous model.
+            opt.run.abandon();
             opt.preview = None;
             opt.processed = None;
             // The old model's level indices go with its result rather than stay
@@ -340,7 +312,6 @@ impl App {
             opt.level_bvhs.clear();
             opt.covers_revision = u64::MAX;
             opt.revision_level = usize::MAX;
-            opt.dirty = false;
             opt.ran_without_capture = false;
             opt.processed_without_capture = false;
             opt.capture_owed = false;
@@ -363,9 +334,9 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use review_optimize::OptWarning;
+    use review_optimize::{OpKind, OptWarning};
 
-    use super::OptSubsystem;
+    use super::*;
     use crate::test_scene::{Paint, Part, TestScene, part, viewer};
 
     /// A model exported again is still the one being compared, at the level the
@@ -395,6 +366,54 @@ mod tests {
         assert!(app.ui.opt.stack.overrides.is_empty());
     }
 
+    /// The optimizing card's Cancel goes back to the last result, and nothing runs
+    /// again until something is changed.
+    #[test]
+    fn a_cancelled_run_goes_back_to_the_last_result_and_stays_there() {
+        let scene = TestScene::new("opt_cancelled");
+        scene.export(
+            &[Part("Body", None, "Wood")],
+            &[Paint("Wood", [0.5; 3], None)],
+        );
+        let mut app = viewer();
+        scene.open_in(&mut app);
+        app.ui.opt.edit_stack(|stack| {
+            stack.push_op(OpKind::VertexFetch);
+        });
+        app.sync_opt();
+        let finished = app.opt.as_ref().and_then(|opt| opt.drawn_revision(0));
+        assert!(finished.is_some(), "the stack has run");
+
+        // Another edit, whose run takes long enough for a card and has shown a
+        // preview, and the source capture lands while it goes.
+        app.ui.opt.edit_stack(OptStack::clear_overrides);
+        let revision = app.ui.opt.stack_revision;
+        let (card, _) = app.begin_job(JobKind::Optimize, "");
+        let opt = app.opt.as_mut().expect("the workspace was opened");
+        opt.seen_revision = revision;
+        opt.covers_revision = revision;
+        opt.ran_without_capture = true;
+        opt.run.request();
+        let run = opt.run.start();
+        opt.run.put_up(card);
+        opt.preview = Some(OptPreviewMesh {
+            model: Arc::default(),
+            level: 0,
+            revision: u64::MAX,
+        });
+        app.opt_capture_landed();
+
+        app.cancel_job(card);
+        assert!(run.is_cancelled());
+        app.sync_opt();
+        let opt = app.opt.as_mut().expect("the workspace was opened");
+        assert_eq!(opt.drawn_revision(0), finished);
+        assert!(!opt.run.finish(&run).owed);
+        app.sync_opt();
+        let opt = app.opt.as_ref().expect("the workspace was opened");
+        assert_eq!(opt.drawn_revision(0), finished, "nothing has run");
+    }
+
     /// A figure that follows a slider is told whenever it differs from the last
     /// one told, and only then - and it leaves every other kind of warning noted.
     #[test]
@@ -417,12 +436,11 @@ mod tests {
         );
     }
 
-    /// A run that is merely *in flight* must leave the revision covered.
+    /// A run that is merely *going* must leave the revision covered.
     ///
-    /// Every `needs_run` that answers yes bumps the generation, and a result is
-    /// only accepted while its generation is still current — so a rule that kept
-    /// answering yes while the worker was busy would invalidate the very run it
-    /// was waiting for, every frame, forever. That shipped once: the workspace
+    /// Every `needs_run` that answers yes asks for a run, which stops the one before
+    /// it — so a rule that kept answering yes while the worker was busy would stop
+    /// the very run it was waiting for, every frame, forever. That shipped once: the workspace
     /// pegged a core reprocessing and never drew a processed mesh.
     #[test]
     fn a_run_in_flight_is_not_rescheduled_every_frame() {

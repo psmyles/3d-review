@@ -9,7 +9,7 @@ use crate::docs::Page;
 use crate::keys;
 use crate::labels;
 use crate::state::UiState;
-use crate::widgets::{Tip, labeled_combo, panel_footer, panel_grid};
+use crate::widgets::{Tip, labeled_choice, panel_footer, panel_grid};
 
 /// This panel's page in the manual, opened by its footer's `?`.
 const PAGE: Page = Page::PanelsMaterialMode;
@@ -26,17 +26,14 @@ pub(super) fn body(ui: &mut egui::Ui, state: &mut UiState) {
 
 /// "Mode" row: a dropdown choosing how the source-material faces are shaded.
 fn mode_row(ui: &mut egui::Ui, mode: &mut MaterialMode) {
-    labeled_combo(
+    labeled_choice(
         ui,
         Tip::new(keys::ui_panels::MATERIAL_MODE)
             .describe(keys::ui_panels::MATERIAL_MODE_DESCRIPTION)
             .page(PAGE),
         "material_mode_combo",
-        labels::material_mode(*mode),
-        |ui| {
-            for option in MaterialMode::ALL {
-                ui.selectable_value(mode, option, labels::material_mode(option));
-            }
-        },
+        mode,
+        MaterialMode::ALL,
+        labels::material_mode,
     );
 }

@@ -15,12 +15,13 @@
 //! revision `app` watches to schedule a reprocess, and drops a selection on any
 //! row the edit took away.
 
-use review_optimize::{AoTarget, OpKind};
+use review_optimize::{AoTarget, BakeAoParams, BakeWearParams, OpKind};
 use review_render::{ActiveMaterial, VertexColorMode};
 
 use crate::docs::Page;
 use crate::keys;
-use crate::opt_state::{OptIntent, StackItem};
+use crate::opt_state::{OptIntent, OptLayout, StackItem};
+use crate::panels::copy_command::{self, CopyCommand};
 use crate::state::UiState;
 use crate::theme;
 use crate::theme::{color, size};
@@ -52,6 +53,16 @@ pub(crate) fn body(ui: &mut egui::Ui, state: &mut UiState) -> Option<OptIntent> 
             intent = Some(OptIntent::LoadPreset);
         }
     });
+    let copy = if state.bounds.is_none() || state.opt.stack.ops.is_empty() {
+        CopyCommand::NotYet(keys::ui_opt::COMMAND_NOT_YET)
+    } else if state.opt.preset_file().is_some() {
+        CopyCommand::Now(keys::ui_opt::COMMAND_READY)
+    } else {
+        CopyCommand::AfterSaving(keys::ui_opt::COMMAND_UNSAVED)
+    };
+    if copy_command::button(ui, copy) {
+        intent = Some(OptIntent::CopyCommand);
+    }
 
     ui.add_space(size::PANEL_ROW_GAP);
     ui.separator();
@@ -109,45 +120,45 @@ fn add_menu(ui: &mut egui::Ui, state: &mut UiState) {
                 response.on_disabled_hover_text(keys::ui_opt::ONE_LOD_ONLY)
             };
             if response.clicked() {
-                // A bake nobody can see helps nobody: adding one switches the
-                // viewport to the Vertex Colors material, in the mode matching
-                // the bake's write target. On add only — switching again on
-                // select or edit would fight a user who deliberately went back
-                // to Shaded.
-                let bake_target = match &kind {
-                    OpKind::BakeAo(params) => Some(params.target),
-                    OpKind::BakeWear(params) => Some(params.target),
-                    _ => None,
-                };
-                if let Some(target) = bake_target {
-                    state.debug.active_material = ActiveMaterial::VertexColors;
-                    state.vertex_colors.mode = match target {
-                        AoTarget::Alpha => VertexColorMode::Alpha,
-                        AoTarget::Red => VertexColorMode::Red,
-                        AoTarget::Green => VertexColorMode::Green,
-                        AoTarget::Blue => VertexColorMode::Blue,
-                        AoTarget::Rgb | AoTarget::MultiplyRgb => VertexColorMode::Rgb,
-                    };
-                }
-                // The whole point of a remesh — or of a wrap — is the new
-                // topology, and a shaded surface hides it completely. Same rule
-                // as the bake above: on add only, so a user who turns the
-                // overlay back off is not overruled.
-                if matches!(kind, OpKind::Remesh(_) | OpKind::Shrinkwrap(_)) {
-                    state.debug.wireframe_overlay = true;
-                }
-                // An unwrap is read on the model and flat at once: the UV view,
-                // following the set it writes. Same rule: on add only.
-                if matches!(kind, OpKind::Unwrap(_)) {
-                    state.opt.layout = crate::opt_state::OptLayout::Uv;
-                    state.opt.uv_set = None;
-                }
-                let id = state.opt.edit_stack_with(|stack| stack.push_op(kind));
-                state.select_stack_item(StackItem::Op(id));
+                add_operation(state, kind);
                 ui.close();
             }
         }
     });
+}
+
+/// Put `kind` at the end of the list and select it, with the viewport showing
+/// what it changes. The view follows an operation when it is added and never
+/// again: switching on every select or edit would fight a user who deliberately
+/// went back.
+pub(super) fn add_operation(state: &mut UiState, kind: OpKind) {
+    match &kind {
+        // A bake is only seen under the Vertex Colors material, in the mode
+        // matching the channel it writes.
+        OpKind::BakeAo(BakeAoParams { target, .. })
+        | OpKind::BakeWear(BakeWearParams { target, .. }) => {
+            state.debug.active_material = ActiveMaterial::VertexColors;
+            state.vertex_colors.mode = match target {
+                AoTarget::Alpha => VertexColorMode::Alpha,
+                AoTarget::Red => VertexColorMode::Red,
+                AoTarget::Green => VertexColorMode::Green,
+                AoTarget::Blue => VertexColorMode::Blue,
+                AoTarget::Rgb | AoTarget::MultiplyRgb => VertexColorMode::Rgb,
+            };
+        }
+        // The whole point of a remesh - or of a wrap - is the new topology, and
+        // a shaded surface hides it completely.
+        OpKind::Remesh(_) | OpKind::Shrinkwrap(_) => state.debug.wireframe_overlay = true,
+        // An unwrap is read on the model and flat at once: the UV view,
+        // following the set it writes.
+        OpKind::Unwrap(_) => {
+            state.opt.layout = OptLayout::Uv;
+            state.opt.uv_set = None;
+        }
+        _ => {}
+    }
+    let id = state.opt.edit_stack_with(|stack| stack.push_op(kind));
+    state.select_stack_item(StackItem::Op(id));
 }
 
 /// The ordered operation rows. Each carries an enable checkbox, the operation's
