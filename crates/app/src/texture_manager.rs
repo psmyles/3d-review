@@ -12,7 +12,6 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex, mpsc};
 
 use review_render::{ChannelSelect, DecodedImage, TextureSlot, decode_image, suggested_channel};
@@ -20,6 +19,7 @@ use review_ui::{ActivityId, TexturePoolEntry, TextureSlotRef};
 
 use crate::dialog::Dialog;
 use crate::events::UserEvent;
+use crate::jobs::{JobKind, Post, Worker};
 use crate::keys;
 use crate::loading::file_label;
 use crate::{App, prof};
@@ -124,13 +124,8 @@ impl App {
         if self.textures.join_decode(&request) {
             return;
         }
-        let activity = self
-            .notifications
-            .begin_activity(keys::app_notifications::decoding(file_label(
-                request.path(),
-            )));
-        self.redraw.requested = true;
-        self.spawn_decode(request, activity);
+        let title = keys::app_notifications::decoding(file_label(request.path()));
+        self.spawn_decode(request, title);
     }
 
     /// Bind an already-pooled texture to a material slot, auto-detecting the
@@ -196,13 +191,12 @@ impl App {
 
     /// Hand `request`'s source image to a decode worker, which posts the result back to
     /// the event loop. Decoding (especially a large PSD composite or a 4K image) can
-    /// take a while, so it must never run on the main thread.
-    ///
-    /// Without an event loop to post back through (a test), it is decoded in place.
-    fn spawn_decode(&mut self, request: TextureDecodeRequest, activity: ActivityId) {
+    /// take a while, so it must never run on the main thread. `title` is what its card
+    /// says.
+    fn spawn_decode(&mut self, request: TextureDecodeRequest, title: String) {
+        let (activity, _) = self.begin_job(JobKind::Texture, title);
         self.textures.start_decode(&request, activity);
         let path = request.path().to_path_buf();
-        let failed_path = path.clone();
         // A reload is uploaded as its last decode was, so the chains that decode was uploaded
         // with are built on the worker, not on the render thread in the frame that re-uploads it.
         let uploads = match &request {
@@ -214,7 +208,17 @@ impl App {
                 .unwrap_or_default(),
             TextureDecodeRequest::Import { .. } => Vec::new(),
         };
-        let decode = move || {
+        let failed = {
+            let path = path.clone();
+            move |reason| {
+                UserEvent::TextureDecoded(TextureDecode {
+                    path,
+                    result: Err(reason),
+                    activity,
+                })
+            }
+        };
+        let decode = move |_: Post<'_>| {
             // Time the decode in Tracy (a no-op unless `--tracy`).
             let result = {
                 let _z = prof::zone!("Decode Image");
@@ -224,55 +228,24 @@ impl App {
                 let _z = prof::zone!("Build Mips");
                 image.prepare_mips(uploads);
             });
-            TextureDecode {
+            UserEvent::TextureDecoded(TextureDecode {
                 path,
                 result,
                 activity,
-            }
+            })
         };
-        let Some(proxy) = self.proxy.clone() else {
-            self.handle_texture_decoded(decode());
-            return;
-        };
-        let submitted = self.textures.workers.submit(Box::new(move || {
-            // A send failure only means the event loop has exited; nothing to do.
-            let _ = proxy.send_event(UserEvent::TextureDecoded(decode()));
-        }));
-        if let Err(error) = submitted {
-            // No worker, so this decode will never land: forget it, close its
-            // card, and say so.
-            log::error!("could not start a texture decode thread: {error}");
-            self.textures.cancel_decode(activity);
-            self.notifications.end_activity(activity);
-            self.notifications
-                .error(keys::app_notifications::texture_failed(file_label(
-                    &failed_path,
-                )));
-        }
-    }
-
-    /// A decoding or reloading card's Cancel. Whether `activity` was one.
-    pub(crate) fn cancel_texture_decode(&mut self, activity: ActivityId) -> bool {
-        let cancelled = self.textures.cancel_decode(activity);
-        if cancelled {
-            log::info!("texture decode cancelled");
-        }
-        cancelled
+        self.spawn_job(Worker::Decoder, decode, failed);
     }
 
     /// Apply a finished background decode on the main thread: cache + upload the
-    /// pixels and update the slot/binding, or report the failure. Always clears the
-    /// activity toast it was paired with (in `import_texture_path` / `reload_texture_file`).
+    /// pixels and update the slot/binding, or report the failure.
     pub(crate) fn handle_texture_decoded(&mut self, decode: TextureDecode) {
-        // Balanced first and unconditionally: the activity is paired with the
-        // *request*, so a result nobody waits for any more still has to close
-        // the card its request opened.
         let TextureDecode {
             path,
             result,
             activity,
         } = decode;
-        self.notifications.end_activity(activity);
+        self.end_job(activity);
         let name = file_label(&path);
 
         let Some(decoding) = self.textures.finish_decode(&path, activity) else {
@@ -285,12 +258,9 @@ impl App {
             // rescues the common case of an editor's first event arriving
             // mid-save: that read fails or reads a fragment, and this is the
             // read of the finished file.
-            let activity = self
-                .notifications
-                .begin_activity(keys::app_notifications::reloading(name.clone()));
             self.spawn_decode(
                 TextureDecodeRequest::Reload { path: path.clone() },
-                activity,
+                keys::app_notifications::reloading(name.clone()),
             );
         }
 
@@ -369,12 +339,8 @@ impl App {
         if self.textures.join_decode(&request) {
             return;
         }
-        let activity = self
-            .notifications
-            .begin_activity(keys::app_notifications::reloading(file_label(
-                request.path(),
-            )));
-        self.spawn_decode(request, activity);
+        let title = keys::app_notifications::reloading(file_label(request.path()));
+        self.spawn_decode(request, title);
     }
 
     /// Drop the pool, the decodes and the watch (another model opened, or none):
@@ -387,6 +353,7 @@ impl App {
         // replaced. Forgotten, its result is dropped when it lands, and the new
         // scene can ask for the same files without being folded into it.
         self.textures.decoding.clear();
+        self.stop_jobs(JobKind::Texture);
         self.ui.texture_pool = Vec::new();
         self.ui.uv_texture = None;
         self.textures.embedded.clear();
@@ -421,13 +388,8 @@ pub(crate) struct TextureSubsystem {
     /// them used to start its own full decode. Cleared for another model, so a slow
     /// PSD that lands after it was opened does not join the new model's pool.
     decoding: HashMap<PathBuf, Decoding>,
-    /// The model's own textures being found and decoded
-    /// (`imported_textures.rs`): the card they opened, and the counter their
-    /// worker's token reads. The card's Cancel moves it, and a new model takes
-    /// the job out, so what lands for the model before it is known by its card.
-    pub(crate) imported_job: Option<(ActivityId, Arc<AtomicU64>)>,
     /// The threads the decodes run on, started with the first one.
-    workers: DecodeWorkers,
+    pub(crate) workers: DecodeWorkers,
 }
 
 /// One decode, as a worker runs it.
@@ -447,7 +409,7 @@ pub(crate) struct DecodeWorkers {
 
 impl DecodeWorkers {
     /// Queue `job` for the next free worker, starting the workers if this is the first.
-    fn submit(&mut self, job: DecodeJob) -> Result<(), String> {
+    pub(crate) fn submit(&mut self, job: DecodeJob) -> Result<(), String> {
         if self.queue.is_none() {
             self.queue = Some(Self::start().map_err(|error| error.to_string())?);
         }
@@ -530,12 +492,11 @@ impl TextureSubsystem {
         self.decoding.remove(path)
     }
 
-    /// Stop waiting for the decode under the card `activity`. Whether there was one.
-    fn cancel_decode(&mut self, activity: ActivityId) -> bool {
-        let before = self.decoding.len();
+    /// Stop waiting for the decode under the card `activity`, so its file can be asked
+    /// for again at once.
+    pub(crate) fn forget_decode(&mut self, activity: ActivityId) {
         self.decoding
             .retain(|_, decoding| decoding.activity != activity);
-        self.decoding.len() < before
     }
 }
 
@@ -627,12 +588,11 @@ mod tests {
         let scene = TestScene::new("import_again");
         let rust = scene.paint_texture("Rust.png", [200, 80, 20, 255]);
         let mut app = viewer();
-        let first = app.notifications.begin_activity("");
+        let (first, _) = app.begin_job(JobKind::Texture, "");
         let request = TextureDecodeRequest::Import { path: rust.clone() };
         app.textures.start_decode(&request, first);
 
-        assert!(app.cancel_texture_decode(first));
-        assert!(!app.cancel_texture_decode(first), "it is gone");
+        app.cancel_job(first);
         app.import_texture_path(rust.clone());
         assert!(app.textures.pool.contains(&rust));
 

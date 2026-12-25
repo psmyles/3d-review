@@ -8,8 +8,8 @@
 //! on one thread, so the cores are otherwise idle.
 
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use review_import::{
@@ -20,6 +20,7 @@ use review_ui::ActivityId;
 
 use super::{LoadRequest, OpenIntent, file_label};
 use crate::events::UserEvent;
+use crate::jobs::{JobKind, Post, Worker};
 use crate::{App, keys, prof};
 
 /// The shortest gap between two progress reports reaching the event loop. The
@@ -49,12 +50,9 @@ impl std::fmt::Debug for ParsedFile {
 /// loop to be classified and shown.
 #[derive(Debug)]
 pub(crate) struct FilesParsed {
-    /// Which request this is, so the queue knows when its parse is done.
-    pub(super) request: u64,
-    /// The load generation the request was made in. A result whose generation is
-    /// no longer the current one — a newer open, or a Ctrl+N — is stale and
-    /// dropped rather than shown.
-    pub(super) generation: u64,
+    /// The parse's token: one stopped since, by a newer open or a Ctrl+N, is dropped
+    /// rather than shown.
+    pub(super) job: CancelToken,
     pub(super) intent: OpenIntent,
     /// When the request was made, so the success notice can say how long the user
     /// waited for the model to appear.
@@ -67,19 +65,13 @@ pub(crate) struct FilesParsed {
 /// An import reporting where it has got to, posted from a worker thread.
 #[derive(Debug)]
 pub(crate) struct ModelLoadProgress {
-    /// Matched against the generation of whatever sent it — the load generation
-    /// for a parse, exactly as [`FilesParsed`] is, and the measure generation
-    /// for a measuring job — so a superseded job can't retitle the card of the
-    /// one that replaced it.
-    pub(super) generation: u64,
-    /// Whether a measuring job sent it (`measure.rs`) rather than a parse.
-    pub(super) measuring: bool,
     /// The finished stage line, built on the worker: `Reading... 47%`.
     pub(super) message: String,
     /// How far through that stage, when it can be known — the card's bar.
     pub(super) fraction: Option<f32>,
     /// The loading card this import opened: its line is the one rewritten, even
-    /// while another job's card is the one showing.
+    /// while another job's card is the one showing. A job that was stopped has none
+    /// any more, and what it still reports goes nowhere.
     pub(super) activity: ActivityId,
 }
 
@@ -292,116 +284,75 @@ impl App {
     /// Parse `request`'s files on a worker thread and post them back as one
     /// [`FilesParsed`], showing a loading card that names the file — or counts
     /// them — while it runs.
-    pub(super) fn spawn_parse(&mut self, id: u64, request: LoadRequest) {
+    pub(super) fn spawn_parse(&mut self, request: LoadRequest) {
         // The clock the success notice reports runs from here — what the user
         // waited, not what the parse cost.
         let started = Instant::now();
-        let generation = self.model_load_generation();
-        let cancel = CancelToken::new(Arc::clone(&self.model_load_generation), generation);
-        for path in &request.paths {
+        let LoadRequest { paths, intent } = request;
+        for path in &paths {
             log::info!("loading {} ({})", path.display(), file_size_label(path));
         }
-        let title = match request.paths.as_slice() {
+        let title = match paths.as_slice() {
             [path] => keys::app_notifications::loading(file_label(path)),
             paths => keys::app_notifications::loading_files(paths.len() as f64),
         };
-        let activity = self.notifications.begin_activity(title);
-        self.loads.parse_activity = Some(activity);
-        self.redraw.requested = true;
-        let LoadRequest { paths, intent } = request;
-        let first_label = paths
-            .first()
-            .map(|path| file_label(path))
-            .unwrap_or_default();
-
-        let Some(proxy) = self.proxy.clone() else {
-            // No proxy to post back through (never the case once `main` has built
-            // the event loop) — parse in place, so the files still open.
-            let files = parse_files(&paths, &cancel, &|_| {});
-            self.handle_files_parsed(FilesParsed {
-                request: id,
-                generation,
-                intent,
-                started,
-                activity,
-                files,
-            });
-            return;
-        };
-        let spawned = std::thread::Builder::new()
-            .name("model-import".into())
-            .spawn(move || {
-                prof::thread_name("model-import");
-                // Report where the parse has got to, so a 100 MB file shows
-                // movement instead of a silent "Loading...". Two filters keep the
-                // card calm and the event loop idle: the rendered line must have
-                // actually changed (ufbx calls back every 512 KB, which is many
-                // reports per whole percent) and a beat must have passed since the
-                // last one. Behind a lock, since every file's thread reports.
-                let last_sent = Mutex::new((None::<Instant>, String::new()));
-                let progress_proxy = proxy.clone();
-                let report = |progress: ImportProgress| {
-                    let message = progress_message(progress);
-                    let Ok(mut last) = last_sent.lock() else {
-                        return;
-                    };
-                    if last.1 == message
-                        || last
-                            .0
-                            .is_some_and(|sent| sent.elapsed() < PROGRESS_MIN_INTERVAL)
-                    {
-                        return;
-                    }
-                    *last = (Some(Instant::now()), message.clone());
-                    let _ = progress_proxy.send_event(UserEvent::ModelLoadProgress(
-                        ModelLoadProgress {
-                            generation,
-                            measuring: false,
-                            message,
-                            fraction: progress.fraction(),
-                            activity,
-                        },
-                    ));
-                };
-                let files = parse_files(&paths, &cancel, &report);
-                // A send failure only means the event loop has exited.
-                let _ = proxy.send_event(UserEvent::FilesParsed(Box::new(FilesParsed {
-                    request: id,
-                    generation,
+        let (activity, job) = self.begin_job(JobKind::Read, title);
+        let parsed = {
+            let job = job.clone();
+            move |files| {
+                UserEvent::FilesParsed(Box::new(FilesParsed {
+                    job,
                     intent,
                     started,
                     activity,
                     files,
-                })));
-            });
-        if let Err(error) = spawned {
-            // No worker, so no message will ever close the loading card or free
-            // the queue.
-            log::error!("could not start the import thread: {error}");
-            self.loads.parse_activity = None;
-            self.notifications.end_activity(activity);
-            self.notifications.error(
-                keys::app_notifications::CouldntLoad {
-                    file: first_label,
-                    detail: error.to_string(),
+                }))
+            }
+        };
+        let failed = {
+            let (paths, parsed) = (paths.clone(), parsed.clone());
+            move |reason: String| {
+                let failed = |path| ParsedFile {
+                    path,
+                    result: Err(ImportError::LoadFailed(reason.clone())),
+                };
+                parsed(paths.into_iter().map(failed).collect())
+            }
+        };
+        let parse = move |post: Post<'_>| {
+            // Report where the parse has got to, so a 100 MB file shows
+            // movement instead of a silent "Loading...". Two filters keep the
+            // card calm and the event loop idle: the rendered line must have
+            // actually changed (ufbx calls back every 512 KB, which is many
+            // reports per whole percent) and a beat must have passed since the
+            // last one. Behind a lock, since every file's thread reports.
+            let last_sent = Mutex::new((None::<Instant>, String::new()));
+            let report = |progress: ImportProgress| {
+                let message = progress_message(progress);
+                let Ok(mut last) = last_sent.lock() else {
+                    return;
+                };
+                if last.1 == message
+                    || last
+                        .0
+                        .is_some_and(|sent| sent.elapsed() < PROGRESS_MIN_INTERVAL)
+                {
+                    return;
                 }
-                .text(),
-            );
-            self.finish_request(id);
-        }
+                *last = (Some(Instant::now()), message.clone());
+                post(UserEvent::ModelLoadProgress(ModelLoadProgress {
+                    message,
+                    fraction: progress.fraction(),
+                    activity,
+                }));
+            };
+            parsed(parse_files(&paths, &job, &report))
+        };
+        self.spawn_job(Worker::Thread("model-import"), parse, failed);
     }
 
-    /// Rewrite the loading card's stage line from a worker's progress report. A
-    /// report from a superseded load is dropped, exactly as its result would be.
+    /// Rewrite the loading card's stage line from a worker's progress report.
     pub(crate) fn handle_model_load_progress(&mut self, message: ModelLoadProgress) {
-        let current = if message.measuring {
-            self.measure_generation()
-        } else {
-            self.model_load_generation()
-        };
-        if message.generation != current {
-            return;
-        }
         self.notifications
             .update_activity(message.activity, message.message, message.fraction);
         self.request_redraw();

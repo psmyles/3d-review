@@ -72,12 +72,12 @@ impl LatestRun {
     }
 
     /// Stop the run going on, and owe none in its place: its card was cancelled, or the
-    /// model it was about is gone. Returns the card there was, for the caller to end.
-    pub(crate) fn abandon(&mut self) -> Option<ActivityId> {
+    /// model it was about is gone. Its card is no longer its own.
+    pub(crate) fn abandon(&mut self) {
         self.newest.fetch_add(1, Ordering::Relaxed);
         self.owed = false;
         self.since = None;
-        self.card.take()
+        self.card = None;
     }
 
     /// Whether a worker is on a run.
@@ -183,7 +183,7 @@ mod tests {
         let up = card();
         runs.put_up(up);
         assert!(!runs.is_slow(Duration::ZERO), "it has one");
-        assert_eq!(runs.abandon(), Some(up));
+        runs.abandon();
         assert!(!runs.is_slow(Duration::ZERO), "it was told to stop");
     }
 

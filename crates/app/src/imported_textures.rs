@@ -20,25 +20,31 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use review_model::{CancelToken, MaterialMap, ModelData, SourceExtras};
 use review_render::{DecodedImage, ImportedTexture, imported_textures};
 use review_ui::{ActivityId, NoticeKind};
 
 use crate::events::UserEvent;
+use crate::jobs::{JobKind, Post, Worker};
 use crate::loading::file_label;
 use crate::{App, keys, prof};
 
 /// The model's textures, found and decoded on a worker.
 #[derive(Debug)]
 pub(crate) struct ImportedTexturesLoaded {
+    /// The load's token: one stopped since, by its card or by another model, is dropped.
+    job: CancelToken,
+    activity: ActivityId,
+    /// What there was, or why the load broke off.
+    found: Result<FoundTextures, String>,
+}
+
+#[derive(Debug)]
+struct FoundTextures {
     textures: Vec<(ImportedTexture, Result<Arc<DecodedImage>, String>)>,
     /// The authored names of textures that were named but not found.
     missing: Vec<String>,
-    /// The card of the load, which also says which model it was for: a new one
-    /// takes the job (`TextureSubsystem::imported_job`) with it.
-    activity: ActivityId,
 }
 
 /// Whether any material of `model` names a texture at all — a model that names
@@ -65,86 +71,51 @@ impl App {
             return;
         }
         let model_path = self.scene_files.first().cloned();
-        let activity = self.notifications.begin_activity(review_localization::tr(
-            keys::app_notifications::LOADING_TEXTURES,
-        ));
+        let (activity, job) = self.begin_job(
+            JobKind::ModelTextures,
+            review_localization::tr(keys::app_notifications::LOADING_TEXTURES),
+        );
         self.gate_textures_loading();
-        // A counter of this load's own, which its card's Cancel and a new model
-        // move (`cancel_imported_textures`, `supersede_imported_textures`).
-        let stop = Arc::new(AtomicU64::new(0));
-        let cancel = CancelToken::new(Arc::clone(&stop), 0);
-        self.textures.imported_job = Some((activity, stop));
-        let Some(proxy) = self.proxy.clone() else {
-            // No event loop to post back through (a headless run): load in place.
-            let loaded = load(&model, &extras, model_path, activity, &cancel);
-            self.handle_imported_textures_loaded(loaded);
-            return;
-        };
-        let spawned = std::thread::Builder::new()
-            .name("model-textures".into())
-            .spawn(move || {
-                prof::thread_name("model-textures");
-                let loaded = load(&model, &extras, model_path, activity, &cancel);
-                // A send failure only means the event loop has exited.
-                let _ = proxy.send_event(UserEvent::ImportedTexturesLoaded(Box::new(loaded)));
-            });
-        if let Err(error) = spawned {
-            log::error!("could not start the model texture thread: {error}");
-            self.textures.imported_job = None;
-            self.notifications.end_activity(activity);
-            self.gate_textures_abandoned();
-        }
-    }
-
-    /// The model-textures card's Cancel: stop decoding them. Whether `activity`
-    /// was that card.
-    ///
-    /// No further image starts; those already decoding finish, and the whole
-    /// result is dropped when it lands. The model keeps the materials it has:
-    /// untextured, or in the previous version's textures when it was opened
-    /// again after a change.
-    pub(crate) fn cancel_imported_textures(&mut self, activity: ActivityId) -> bool {
-        match &self.textures.imported_job {
-            Some((card, stop)) if *card == activity => {
-                stop.fetch_add(1, Ordering::Relaxed);
-                log::info!("model textures cancelled");
-                true
+        let loaded = {
+            let job = job.clone();
+            move |found| {
+                UserEvent::ImportedTexturesLoaded(Box::new(ImportedTexturesLoaded {
+                    job,
+                    activity,
+                    found,
+                }))
             }
-            _ => false,
-        }
-    }
-
-    /// The model on screen is being replaced: stop finding and decoding its
-    /// textures, and drop what lands of them.
-    pub(crate) fn supersede_imported_textures(&mut self) {
-        if let Some((_, stop)) = self.textures.imported_job.take() {
-            stop.fetch_add(1, Ordering::Relaxed);
-        }
+        };
+        let failed = {
+            let loaded = loaded.clone();
+            move |reason| loaded(Err(reason))
+        };
+        // Stopped, it starts no further image; those already decoding finish.
+        let load = move |_: Post<'_>| loaded(Ok(load(&model, &extras, model_path, &job)));
+        self.spawn_job(Worker::Thread("model-textures"), load, failed);
     }
 
     /// Pool and bind the model's textures, and say which could not be loaded.
     pub(crate) fn handle_imported_textures_loaded(&mut self, message: ImportedTexturesLoaded) {
         let ImportedTexturesLoaded {
-            textures,
-            missing,
+            job,
             activity,
+            found,
         } = message;
-        self.notifications.end_activity(activity);
-        let Some((_, stop)) = self
-            .textures
-            .imported_job
-            .take_if(|(card, _)| *card == activity)
-        else {
-            log::debug!("model textures superseded, dropped");
-            return;
-        };
-        // Read here rather than on the worker: a Cancel clicked after the last
-        // image decoded but before this landed still means "don't".
-        if stop.load(Ordering::Relaxed) != 0 {
-            log::debug!("model textures cancelled, dropped");
-            self.gate_textures_abandoned();
+        self.end_job(activity);
+        if job.is_cancelled() {
+            log::debug!("model textures no longer wanted, dropped");
             return;
         }
+        let FoundTextures { textures, missing } = match found {
+            Ok(found) => found,
+            Err(reason) => {
+                self.gate_textures_abandoned();
+                self.notifications
+                    .warning(keys::app_notifications::model_textures_failed(reason));
+                return;
+            }
+        };
 
         let mut unreadable = Vec::new();
         let mut loaded = Vec::new();
@@ -216,21 +187,20 @@ fn load(
     model: &ModelData,
     extras: &SourceExtras,
     model_path: Option<PathBuf>,
-    activity: ActivityId,
-    cancel: &CancelToken,
-) -> ImportedTexturesLoaded {
+    job: &CancelToken,
+) -> FoundTextures {
     let _z = prof::zone!("Load Model Textures");
     let loaded = imported_textures::load_cancellable(
         &model.materials,
         extras,
         model_path.as_deref(),
         None,
-        Some(cancel),
+        Some(job),
     );
     for name in &loaded.planned.missing {
         log::warn!("model texture not found: {name}");
     }
-    ImportedTexturesLoaded {
+    FoundTextures {
         textures: loaded
             .planned
             .textures
@@ -238,6 +208,5 @@ fn load(
             .zip(loaded.images)
             .collect(),
         missing: loaded.planned.missing,
-        activity,
     }
 }

@@ -21,13 +21,14 @@ mod report;
 use std::sync::Arc;
 use std::time::Duration;
 
-use review_audit::{AuditError, AuditInput, AuditProfile, AuditReport, RunOptions};
+use review_audit::{AuditInput, AuditProfile, AuditReport, RunOptions};
 use review_model::{CancelToken, ModelData, SourceExtras};
-use review_ui::{ActivityId, AuditFocus, AuditIntent};
+use review_ui::{AuditFocus, AuditIntent};
 
 pub(crate) use highlight::{AUDIT_PICK_TOLERANCE_POINTS, AuditHighlight, offender_near};
 
 use crate::events::UserEvent;
+use crate::jobs::{JobKind, Post, Worker};
 use crate::keys;
 use crate::last_used::LastUsed;
 use crate::latest_run::LatestRun;
@@ -45,7 +46,8 @@ type Coverage = (u64, u64);
 pub(crate) struct AuditDone {
     run: CancelToken,
     coverage: Coverage,
-    result: Result<AuditReport, AuditError>,
+    /// The report, or why there is none.
+    result: Result<AuditReport, String>,
 }
 
 /// Everything the audit needs on the app side. Always present — it holds a
@@ -81,12 +83,12 @@ impl AuditSubsystem {
     }
 
     /// Forget the outgoing model, and stop its run without owing another: the next
-    /// model's run waits for its own capture. Returns the card to end.
-    fn forget_model(&mut self) -> Option<ActivityId> {
+    /// model's run waits for its own capture.
+    fn forget_model(&mut self) {
         self.ready_for = None;
         self.covers = None;
         self.report_for = None;
-        self.run.abandon()
+        self.run.abandon();
     }
 }
 
@@ -103,9 +105,8 @@ impl App {
     /// the finding in it stay then, so that fixing a finding and exporting again
     /// shows whether it is fixed.
     pub(crate) fn reset_audit_for_new_model(&mut self, moved: Option<&Rematch>) {
-        if let Some(activity) = self.audit.forget_model() {
-            self.notifications.end_activity(activity);
-        }
+        self.audit.forget_model();
+        self.stop_jobs(JobKind::Audit);
         let (view, focus) = (self.ui.aud.view, self.ui.aud.focus);
         self.ui.aud.reset_for_new_model();
         if let Some(moved) = moved {
@@ -125,10 +126,11 @@ impl App {
         }
 
         if self.audit.run.is_slow(ACTIVITY_NOTICE_AFTER) {
-            self.audit.run.put_up(
-                self.notifications
-                    .begin_activity(review_localization::tr(keys::app_audit::AUDITING)),
+            let (card, _) = self.begin_job(
+                JobKind::Audit,
+                review_localization::tr(keys::app_audit::AUDITING),
             );
+            self.audit.run.put_up(card);
         }
 
         let running = self.audit.run.is_running();
@@ -144,34 +146,18 @@ impl App {
     }
 
     /// The checking card's Cancel: stop the run in flight and start nothing
-    /// until the model or the profile changes. Whether `activity` was that card.
-    ///
-    /// The pair stays covered, so `wants_run` does not start it again.
-    pub(crate) fn cancel_audit(&mut self, activity: ActivityId) -> bool {
-        if self.audit.run.card() != Some(activity) {
-            return false;
-        }
+    /// until the model or the profile changes. The pair stays covered, so
+    /// `wants_run` does not start it again.
+    pub(crate) fn audit_cancelled(&mut self) {
         self.audit.run.abandon();
-        log::info!("audit cancelled");
-        self.notifications
-            .info(review_localization::tr(keys::app_audit::CANCELLED).into_owned());
-        true
     }
 
     /// Start a worker for the model and profile on screen.
     ///
-    /// When none can be started the pair stays covered, as Opt's does: the
-    /// failure is reported once, and the next profile edit or the next model is
-    /// a new pair that tries again. Leaving it uncovered would retry, and
-    /// report, on every frame.
+    /// When the run fails the pair stays covered, as Opt's does: that is reported
+    /// once, and the next profile edit or the next model is a new pair that tries
+    /// again. Leaving it uncovered would retry, and report, on every frame.
     fn spawn_audit(&mut self) {
-        let Some(proxy) = self.proxy.clone() else {
-            log::error!("no event-loop proxy; cannot audit off-thread");
-            self.audit.run.abandon();
-            self.notifications
-                .error(review_localization::tr(keys::app_audit::START_FAILED).into_owned());
-            return;
-        };
         let model: Arc<ModelData> = Arc::clone(&self.scene_model);
         let extras: Option<Arc<SourceExtras>> = self.scene_extras.clone();
         let profile: Arc<AuditProfile> = Arc::clone(&self.ui.aud.profile);
@@ -181,40 +167,40 @@ impl App {
             .then(|| self.ui.aud.report.clone())
             .flatten();
         let run = self.audit.run.start();
-        let asked = run.clone();
         let threads = std::thread::available_parallelism()
             .map_or(1, |cores| cores.get().saturating_sub(2).max(1));
 
-        let spawned = std::thread::Builder::new()
-            .name("model-audit".into())
-            .spawn(move || {
-                prof::thread_name("model-audit");
-                let _z = prof::zone!("Audit");
-                let result = review_audit::run(
-                    AuditInput {
-                        model: &model,
-                        extras: extras.as_deref(),
-                    },
-                    &profile,
-                    reuse.as_deref(),
-                    RunOptions {
-                        cancel: Some(&run),
-                        threads,
-                    },
-                );
-                // A send failure only means the event loop has exited.
-                let _ = proxy.send_event(UserEvent::AuditDone(Box::new(AuditDone {
+        let done = {
+            let run = run.clone();
+            move |result| {
+                UserEvent::AuditDone(Box::new(AuditDone {
                     run,
                     coverage,
                     result,
-                })));
-            });
-        if let Err(error) = spawned {
-            log::error!("could not start the audit thread: {error}");
-            self.audit.run.finish(&asked);
-            self.notifications
-                .error(review_localization::tr(keys::app_audit::START_FAILED).into_owned());
-        }
+                }))
+            }
+        };
+        let failed = {
+            let done = done.clone();
+            move |reason| done(Err(reason))
+        };
+        let audit = move |_: Post<'_>| {
+            let _z = prof::zone!("Audit");
+            let result = review_audit::run(
+                AuditInput {
+                    model: &model,
+                    extras: extras.as_deref(),
+                },
+                &profile,
+                reuse.as_deref(),
+                RunOptions {
+                    cancel: Some(&run),
+                    threads,
+                },
+            );
+            done(result.map_err(|error| review_labels::audit::explain_audit_error(&error)))
+        };
+        self.spawn_job(Worker::Thread("model-audit"), audit, failed);
     }
 
     /// Apply a finished run on the main thread.
@@ -234,21 +220,18 @@ impl App {
                     self.audit.report_for = Some(done.coverage.0);
                     self.ui.aud.report = Some(Arc::new(report));
                 }
-                // Superseded mid-run; the newer request is already scheduled.
-                Err(AuditError::Cancelled) => {}
+                // A run that was told to stop is not one: it is not current.
                 Err(error) => {
                     log::error!("audit failed: {error}");
-                    self.notifications.error(keys::app_audit::failed(
-                        review_labels::audit::explain_audit_error(&error),
-                    ));
+                    self.notifications.error(keys::app_audit::failed(error));
                 }
             }
         }
         if finished.owed {
             self.spawn_audit();
         }
-        if let Some(activity) = self.audit.run.card_left_over() {
-            self.notifications.end_activity(activity);
+        if let Some(card) = self.audit.run.card_left_over() {
+            self.end_job(card);
         }
         self.request_redraw();
     }
@@ -288,9 +271,8 @@ fn carry_focus(focus: AuditFocus, moved: &Rematch) -> Option<AuditFocus> {
 #[cfg(test)]
 mod tests {
     use review_audit::{DiagnosticView, RuleId};
-    use review_ui::AuditFocus;
 
-    use super::AuditSubsystem;
+    use super::*;
     use crate::test_scene::{Paint, Part, TestScene, part, viewer};
 
     /// The artist fixes a finding and exports again, so what they were looking at
@@ -343,6 +325,41 @@ mod tests {
             audit.wants_run((1, 1), true),
             "a profile edit is a new pair"
         );
+    }
+
+    /// The checking card's Cancel leaves the model unchecked until the profile
+    /// changes, and what the worker still sends is not shown.
+    #[test]
+    fn a_cancelled_check_waits_for_a_change_to_the_profile() {
+        let scene = TestScene::new("audit_cancelled");
+        scene.export(
+            &[Part("Body", None, "Wood")],
+            &[Paint("Wood", [0.5; 3], None)],
+        );
+        let mut app = viewer();
+        scene.open_in(&mut app);
+        app.sync_audit();
+        let report = app.ui.aud.report.take().expect("the model is checked");
+
+        app.ui.aud.edit_profile(|_| {});
+        let (card, _) = app.begin_job(JobKind::Audit, "");
+        let coverage = (app.scene_revision, app.ui.aud.profile_revision);
+        app.audit.request(coverage);
+        let run = app.audit.run.start();
+        app.audit.run.put_up(card);
+
+        app.cancel_job(card);
+        app.handle_audit_done(AuditDone {
+            run,
+            coverage,
+            result: Ok(AuditReport::clone(&report)),
+        });
+        app.sync_audit();
+        assert!(app.ui.aud.report.is_none() && app.audit_idle());
+
+        app.ui.aud.edit_profile(|_| {});
+        app.sync_audit();
+        assert!(app.ui.aud.report.is_some());
     }
 
     /// A new model stops the old one's run, and has one of its own once its capture has

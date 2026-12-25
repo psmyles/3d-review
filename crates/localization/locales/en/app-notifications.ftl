@@ -18,6 +18,17 @@ app-notifications-couldnt-reload =
     { $file } changed, but the new version could not be read. The model on screen is
     still the one from before. { $detail }
 
+# The loading card's Cancel was clicked while the file was still being read...
+app-notifications-load-cancelled = Loading cancelled
+# ...and once the model was on screen, while the viewer was still measuring it.
+app-notifications-measuring-cancelled =
+    Stopped measuring the model. It is open, but some numbers in the stats stay empty until
+    you open it again.
+app-notifications-couldnt-measure =
+    Couldn't finish measuring the model: { $detail }
+    It is open, but until you open it again some numbers stay empty and clicking its parts
+    may not select them.
+
 # Animation files attached to the model on screen, so their clips play on it.
 app-notifications-attached = { $clips ->
         [one] Added one animation from { $file }
@@ -83,9 +94,13 @@ app-notifications-reloading = Reloading { $file }...
 app-notifications-texture-loaded = Loaded { $file }
 app-notifications-texture-reloaded = Reloaded { $file }
 app-notifications-texture-failed = Couldn't load { $file }
+app-notifications-texture-cancelled = Loading the texture was cancelled
 # The textures the model's own materials name, found where the file says they are
 # (or beside it) or embedded in it, and bound as the model loads.
 app-notifications-loading-textures = Loading the model's textures...
+app-notifications-model-textures-cancelled =
+    Loading the model's textures was cancelled. Open the model again to load them.
+app-notifications-model-textures-failed = Couldn't load the model's textures: { $detail }
 # A card listing the textures the model names that could not be loaded, one per
 # line under it.
 app-notifications-textures-not-loaded = { $count ->
@@ -189,7 +204,6 @@ app-notifications-dialog-failed = Couldn't open the file dialog
 # Asked for a second file dialog while one is still open, which may be behind
 # another window.
 app-notifications-dialog-already-open = A file dialog is already open. Finish or cancel it first.
-app-notifications-opt-start-failed = Couldn't start mesh optimization
 app-notifications-optimization-failed = Optimization failed: { $detail }
 # The optimizing card's Cancel was clicked; the view goes back to the last result
 # that finished, and nothing runs again on its own.
@@ -198,7 +212,6 @@ app-notifications-optimization-cancelled = Optimization cancelled. Change anythi
 # any file.
 app-notifications-export-cancelled = Export cancelled. Nothing on disk was changed.
 app-notifications-nothing-to-export = Nothing to export yet - add an operation to the list first.
-app-notifications-export-start-failed = Couldn't start the export
 app-notifications-preset-build-failed = Couldn't build the preset: { $detail }
 app-notifications-preset-saved = Saved { $file }
 app-notifications-preset-load-failed = Couldn't load that preset: { $detail }

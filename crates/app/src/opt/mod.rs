@@ -38,6 +38,7 @@ pub(crate) use process::{OptPreviewed, OptProcessed, OptProgressed};
 
 use crate::dialog::Dialog;
 use crate::events::UserEvent;
+use crate::jobs::JobKind;
 use crate::keys;
 use crate::latest_run::LatestRun;
 use crate::{App, prof};
@@ -296,14 +297,13 @@ impl App {
         }
         self.ui.opt.result = None;
         self.ui.opt.processing = false;
+        self.stop_jobs(JobKind::Optimize);
 
         let stack_revision = self.ui.opt.stack_revision;
         let hidden = self.ui.hidden_mesh_nodes();
         if let Some(opt) = self.opt.as_mut() {
             // A run still going is about the previous model.
-            if let Some(activity) = opt.run.abandon() {
-                self.notifications.end_activity(activity);
-            }
+            opt.run.abandon();
             opt.preview = None;
             opt.processed = None;
             // The old model's level indices go with its result rather than stay
@@ -333,9 +333,9 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use review_optimize::OptWarning;
+    use review_optimize::{OpKind, OptWarning};
 
-    use super::OptSubsystem;
+    use super::*;
     use crate::test_scene::{Paint, Part, TestScene, part, viewer};
 
     /// A model exported again is still the one being compared, at the level the
@@ -363,6 +363,54 @@ mod tests {
         scene.open_in(&mut app);
         assert_eq!((app.ui.opt.active_lod, app.ui.opt.lod_pinned), (0, false));
         assert!(app.ui.opt.stack.overrides.is_empty());
+    }
+
+    /// The optimizing card's Cancel goes back to the last result, and nothing runs
+    /// again until something is changed.
+    #[test]
+    fn a_cancelled_run_goes_back_to_the_last_result_and_stays_there() {
+        let scene = TestScene::new("opt_cancelled");
+        scene.export(
+            &[Part("Body", None, "Wood")],
+            &[Paint("Wood", [0.5; 3], None)],
+        );
+        let mut app = viewer();
+        scene.open_in(&mut app);
+        app.ui.opt.edit_stack(|stack| {
+            stack.push_op(OpKind::VertexFetch);
+        });
+        app.sync_opt();
+        let finished = app.opt.as_ref().and_then(|opt| opt.drawn_revision(0));
+        assert!(finished.is_some(), "the stack has run");
+
+        // Another edit, whose run takes long enough for a card and has shown a
+        // preview, and the source capture lands while it goes.
+        app.ui.opt.edit_stack(OptStack::clear_overrides);
+        let revision = app.ui.opt.stack_revision;
+        let (card, _) = app.begin_job(JobKind::Optimize, "");
+        let opt = app.opt.as_mut().expect("the workspace was opened");
+        opt.seen_revision = revision;
+        opt.covers_revision = revision;
+        opt.ran_without_capture = true;
+        opt.run.request();
+        let run = opt.run.start();
+        opt.run.put_up(card);
+        opt.preview = Some(OptPreviewMesh {
+            model: Arc::default(),
+            level: 0,
+            revision: u64::MAX,
+        });
+        app.opt_capture_landed();
+
+        app.cancel_job(card);
+        assert!(run.is_cancelled());
+        app.sync_opt();
+        let opt = app.opt.as_mut().expect("the workspace was opened");
+        assert_eq!(opt.drawn_revision(0), finished);
+        assert!(!opt.run.finish(&run).owed);
+        app.sync_opt();
+        let opt = app.opt.as_ref().expect("the workspace was opened");
+        assert_eq!(opt.drawn_revision(0), finished, "nothing has run");
     }
 
     /// A figure that follows a slider is told whenever it differs from the last
