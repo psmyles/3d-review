@@ -11,8 +11,8 @@ use review_localization::Key;
 use crate::docs::Page;
 use crate::keys;
 use crate::state::{AxisGizmoAction, ViewAxis};
-use crate::theme::{self, color, font, size};
-use crate::widgets::{Tip, bold_text, tip};
+use crate::theme::{color, font, size};
+use crate::widgets::{Tip, bold_text, lerp_color32, tip};
 
 pub(crate) fn draw_axis_gizmo(
     ui: &mut egui::Ui,
@@ -103,29 +103,30 @@ pub(crate) fn draw_axis_gizmo(
                 egui::FontId::proportional(font::GIZMO_LABEL_NEG),
                 color::GIZMO_LABEL,
             );
-        } else if response.hovered() {
-            // Hovered: crisp full-color outline plus the axis label.
-            painter.circle_stroke(
+        } else {
+            // A dark disc in the axis hue with the label in the full color: it
+            // recedes next to the solid positive balls, yet reads at a glance.
+            // The disc is opaque because the viewport background can be anything
+            // from black to white, and because in perspective a ball facing the
+            // viewer sits right over its opposite, whose label would show through.
+            painter.circle_filled(
                 point.position,
                 radius,
-                egui::Stroke::new(size::GIZMO_RING_WIDTH, point.color),
+                lerp_color32(color::GIZMO_LABEL, point.color, size::GIZMO_NEG_TINT),
             );
+            if response.hovered() {
+                painter.circle_stroke(
+                    point.position,
+                    radius,
+                    egui::Stroke::new(size::GIZMO_RING_WIDTH, point.color),
+                );
+            }
             bold_text(
                 painter,
                 point.position,
                 &point.label,
                 egui::FontId::proportional(font::GIZMO_LABEL_NEG),
                 point.color,
-            );
-        } else {
-            // Idle: a translucent filled disc. egui's antialiased closed-path
-            // strokes over-render thin rings, so a faded `circle_stroke` reads
-            // near-opaque; a `circle_filled` honours the alpha and clearly looks
-            // translucent.
-            painter.circle_filled(
-                point.position,
-                radius,
-                theme::with_opacity(point.color, size::GIZMO_NEG_OPACITY),
             );
         }
 

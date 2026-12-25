@@ -292,7 +292,9 @@ pub const GIZMO_BALL_RADIUS: f32 = 9.0;
 pub const GIZMO_CORNER_RADIUS: f32 = 8.0;
 /// View-space depth above which an axis is treated as pointing at the viewer.
 pub const GIZMO_AXIS_ALIGNED_DEPTH: f32 = 0.99;
-pub const GIZMO_NEG_OPACITY: f32 = 0.05;
+/// How far a negative ball's disc is tinted from the label ink toward its axis
+/// color. Low, so the label painted on it in the full axis color stands out.
+pub const GIZMO_NEG_TINT: f32 = 0.22;
 /// Depth-fade ramp for the gizmo axis lines: the floor opacity of a
 /// pointing-away axis and the range up to fully-front (floor + range = 1).
 pub const GIZMO_DEPTH_FADE_FLOOR: f32 = 0.4;

@@ -96,7 +96,7 @@ pub fn color32_to_rgba(color: Color32) -> [f32; 4] {
 }
 
 /// Return `color` with its alpha set to `opacity` (0..=1) of fully opaque,
-/// regardless of the input alpha. Used to fade gizmo rings without dimming hue.
+/// regardless of the input alpha. Fades a color without dimming its hue.
 pub fn with_opacity(color: Color32, opacity: f32) -> Color32 {
     let alpha = (opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
     Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha)
