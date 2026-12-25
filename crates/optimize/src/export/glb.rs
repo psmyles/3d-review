@@ -133,7 +133,7 @@ pub(crate) fn build_file(
     report.mesh_count += writer.meshes.len();
     report.triangle_count += writer.triangles;
     report.notes.append(&mut writer.notes);
-    Ok(writer.finish())
+    writer.finish()
 }
 
 // ---------------------------------------------------------------------------
@@ -866,7 +866,7 @@ impl<'a> Writer<'a> {
         (materials, textures, samplers, images, used)
     }
 
-    fn finish(mut self) -> Vec<u8> {
+    fn finish(mut self) -> Result<Vec<u8>, OptError> {
         let (materials, textures, samplers, images, used) = self.materials();
         let gltf = self.gltf;
         // The source's declared extensions that something written still uses,
@@ -1198,23 +1198,65 @@ pub(crate) fn collect_extensions(text: &str, used: &mut BTreeSet<String>) {
 
 /// The GLB container: header, the JSON chunk padded with spaces, the binary
 /// chunk (when there is one) padded with zeros.
-fn container(json: &[u8], bin: &[u8]) -> Vec<u8> {
-    let json_padded = json.len().next_multiple_of(4);
-    let bin_padded = bin.len().next_multiple_of(4);
-    let total = 12 + 8 + json_padded + if bin.is_empty() { 0 } else { 8 + bin_padded };
-    let mut out = Vec::with_capacity(total);
+fn container(json: &[u8], bin: &[u8]) -> Result<Vec<u8>, OptError> {
+    let [total, json_length, bin_length] = lengths(json.len() as u64, bin.len() as u64)?;
+    let mut out = Vec::with_capacity(total as usize);
     out.extend_from_slice(b"glTF");
     out.extend_from_slice(&2u32.to_le_bytes());
-    out.extend_from_slice(&(total as u32).to_le_bytes());
-    out.extend_from_slice(&(json_padded as u32).to_le_bytes());
+    out.extend_from_slice(&total.to_le_bytes());
+    out.extend_from_slice(&json_length.to_le_bytes());
     out.extend_from_slice(b"JSON");
     out.extend_from_slice(json);
-    out.resize(out.len() + json_padded - json.len(), b' ');
+    out.resize(out.len().next_multiple_of(4), b' ');
     if !bin.is_empty() {
-        out.extend_from_slice(&(bin_padded as u32).to_le_bytes());
+        out.extend_from_slice(&bin_length.to_le_bytes());
         out.extend_from_slice(b"BIN\0");
         out.extend_from_slice(bin);
-        out.resize(out.len() + bin_padded - bin.len(), 0);
+        out.resize(out.len().next_multiple_of(4), 0);
     }
-    out
+    Ok(out)
+}
+
+/// The lengths a glb with so many bytes of JSON and of binary states: its own,
+/// and that of each chunk with its padding. It has 32 bits for each.
+fn lengths(json: u64, bin: u64) -> Result<[u32; 3], OptError> {
+    let padded = |length: u64| length.saturating_add(3) & !3;
+    let (json, bin) = (padded(json), padded(bin));
+    let headers = if bin == 0 { 12 + 8 } else { 12 + 8 + 8 };
+    let total = json.saturating_add(bin).saturating_add(headers);
+    // Neither chunk is longer than the whole.
+    match u32::try_from(total) {
+        Ok(total) => Ok([total, json as u32, bin as u32]),
+        Err(_) => Err(OptError::GlbTooLarge { bytes: total }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The last length that fits is the largest multiple of four in 32 bits. A
+    /// byte more, in either chunk, is refused, and no length wraps round.
+    #[test]
+    fn a_glb_past_four_gibibytes_is_refused() {
+        const LARGEST: u64 = (1 << 32) - 4;
+        let room = LARGEST - 28;
+        assert_eq!(
+            lengths(101, room - 104).expect("it fits exactly"),
+            [LARGEST as u32, 104, (room - 104) as u32]
+        );
+        for (json, bin) in [
+            (101, room - 103),
+            (105, room - 104),
+            (100, 1 << 32),
+            (1 << 32, 0),
+            (100, u64::MAX),
+            (u64::MAX, u64::MAX),
+        ] {
+            let Err(OptError::GlbTooLarge { bytes }) = lengths(json, bin) else {
+                panic!("{json} + {bin} bytes were let through");
+            };
+            assert!(bytes > LARGEST, "{json} + {bin}: said to be {bytes}");
+        }
+    }
 }

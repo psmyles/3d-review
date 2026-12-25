@@ -246,6 +246,8 @@ A glTF model is written as binary glTF 2.0, and with `--format glb` any other is
   material factors. Its textures, custom properties, pivots, smoothing and
   creases are not written, and faces of more than three sides are split.
 - Skins, blend shapes and animation are not written yet.
+- A glb can hold 4 GB at most. A model that needs more fails, and none of its
+  files is written: use `--packaging file-per-lod`, or an FBX.
 
 Whatever a file leaves behind, glb or FBX, is printed once for the model and is
 in the report's `notices`; nothing is mentioned that the model did not have.

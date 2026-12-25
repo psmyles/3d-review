@@ -77,6 +77,7 @@ pub fn explain_opt_error(error: &OptError) -> String {
             supported: f64::from(*supported),
         }
         .text(),
+        OptError::GlbTooLarge { .. } => tr(k::GLB_TOO_LARGE).into_owned(),
         // `ExportIncomplete` is deliberately absent: the viewer gives it a report
         // of its own that names every file the run did replace, and a one-line
         // summary here would say less.
@@ -404,6 +405,9 @@ mod tests {
             supported: 3,
         };
         assert_ne!(explain_opt_error(&versioned), versioned.to_string());
+
+        let too_large = OptError::GlbTooLarge { bytes: 1 << 33 };
+        assert_ne!(explain_opt_error(&too_large), too_large.to_string());
 
         let diagnostic = OptError::IndexCount(7);
         assert_eq!(explain_opt_error(&diagnostic), diagnostic.to_string());

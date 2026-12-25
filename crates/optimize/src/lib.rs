@@ -144,6 +144,9 @@ pub enum OptError {
     #[error("FBX export failed: {0}")]
     Export(String),
 
+    #[error("a glb of {bytes} bytes would be past the 4 GiB one can hold")]
+    GlbTooLarge { bytes: u64 },
+
     /// A multi-file export that wrote everything but could not put all of it in
     /// place. Carries what *was* replaced, because the user needs to know which
     /// of their assets on disk are now from this run and which are not — an
