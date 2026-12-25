@@ -17,6 +17,46 @@ use crate::submesh::NO_FACE;
 
 use super::*;
 
+/// One mesh's worth of a processed level: the triangles owned by a single source
+/// node, and the compacted vertex set they reference.
+pub(crate) struct NodeGroup {
+    /// Index into `ModelData::nodes`, or `None` when the model carries no node
+    /// tags (everything then becomes one mesh).
+    pub(crate) source_node: Option<usize>,
+    /// Triangle indices into the level's index buffer.
+    pub(crate) triangles: Vec<usize>,
+}
+
+/// Split a processed level into per-source-node groups, in first-seen order.
+pub(crate) fn group_by_node(model: &ModelData) -> Vec<NodeGroup> {
+    let triangle_count = model.indices.len() / 3;
+    if triangle_count == 0 {
+        return Vec::new();
+    }
+    if model.triangles.node.len() != triangle_count {
+        return vec![NodeGroup {
+            source_node: None,
+            triangles: (0..triangle_count).collect(),
+        }];
+    }
+
+    // In first-appearance order, found through a map: a linear search of the
+    // groups seen so far is triangles x nodes on a scene of many objects.
+    let mut slot_of: HashMap<u32, usize> = HashMap::new();
+    let mut groups: Vec<NodeGroup> = Vec::new();
+    for (triangle, &node) in model.triangles.node.iter().enumerate() {
+        let slot = *slot_of.entry(node).or_insert_with(|| {
+            groups.push(NodeGroup {
+                source_node: Some(node as usize),
+                triangles: Vec::new(),
+            });
+            groups.len() - 1
+        });
+        groups[slot].triangles.push(triangle);
+    }
+    groups
+}
+
 /// Build one mesh's arrays from `group`'s triangles: the vertices they reach,
 /// and the polygon-vertex stream cut into the source faces the level's carry
 /// preserved — a triangle no face survived for goes out as a triangle.
@@ -367,7 +407,7 @@ pub(crate) fn build_mesh(
         .or_else(|| source_node.map(|node| node.name.clone()))
         .unwrap_or_else(|| model.name.clone());
     let name = match suffix_level {
-        Some(level) => suffixed(&name, level),
+        Some(level) => level_name(&name, level, true),
         None => name,
     };
 

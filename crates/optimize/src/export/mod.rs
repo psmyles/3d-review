@@ -19,10 +19,10 @@
 //! LOD group) with the attribute's own properties, every material with its
 //! full property set on the shader model the file declared, the textures and
 //! embedded videos those materials reference, the scene's settings and
-//! metadata, and the authored tangent basis. Without the capture (an export in
-//! the moments before it lands) the older computed path is used: the mesh
-//! nodes' ancestor chains from their world transforms, and a Phong material
-//! carrying the viewer's PBR figures.
+//! metadata, and the authored tangent basis. Without the capture (a glTF
+//! source, which has none, or an export in the moments before it lands) every
+//! node is written all the same, from the transform the viewer has, and each
+//! material as a Phong one carrying the viewer's PBR figures.
 //!
 //! Materials are the ones the *source file* declared. Material edits made in
 //! the viewer are previews of a look, not authored asset data, so writing them
@@ -32,9 +32,10 @@
 //!
 //! This module is the public face — [`export_fbx`], its report, and the path
 //! each level is written to. Everything below it is one builder per part of the
-//! payload: [`scene`] defines the payload structs, [`build`] sequences the
-//! builders, [`nodes`] / [`mesh`] / [`materials`] / [`deform`] / [`anim`] /
-//! [`settings`] each fill one part of it, and [`write`] hands the whole to C.
+//! payload: [`scene`] defines the payload structs, [`tree`] plans the nodes,
+//! [`build`] sequences the builders, [`nodes`] / [`mesh`] / [`materials`] /
+//! [`deform`] / [`anim`] / [`settings`] each fill one part of it, and [`write`]
+//! hands the whole to C.
 
 use std::path::{Path, PathBuf};
 
@@ -55,6 +56,7 @@ mod mesh;
 mod nodes;
 mod scene;
 mod settings;
+mod tree;
 mod unit;
 mod util;
 mod write;
@@ -68,6 +70,7 @@ pub(crate) use mesh::*;
 pub(crate) use nodes::*;
 pub(crate) use scene::*;
 pub(crate) use settings::*;
+pub(crate) use tree::*;
 pub(crate) use unit::*;
 pub(crate) use util::*;
 pub(crate) use write::*;
@@ -203,7 +206,7 @@ fn fbx(
                 // Each file holds one level, so its meshes and their nodes keep
                 // their plain names rather than a suffix the filename already
                 // carries — and the level goes on the source node itself, not
-                // on a suffixed copy beside it (`place_level_node`).
+                // on a suffixed copy beside it (see [`tree`]).
                 let scene = build_scene(
                     std::slice::from_ref(lod),
                     generated,
@@ -297,15 +300,9 @@ fn level_path(path: &Path, level: usize) -> PathBuf {
 /// by `tests/export_round_trip.rs`, which reads every written file back.
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
     use std::ffi::c_char;
 
-    use glam::{Mat4, Vec3};
-    use review_model::ModelData;
-    use review_model::extras::{AttributeKind, CoordinateAxis, Synthetic};
-
     use super::*;
-    use crate::stack::HierarchyMode;
 
     #[test]
     fn planned_files_name_a_chain_by_level_and_a_lone_level_by_the_path() {
@@ -413,365 +410,5 @@ mod tests {
             error_message(&[0; 8]),
             "the FBX writer failed without reporting a reason"
         );
-    }
-
-    /// Two nodes each claiming the other as parent — what the ancestor walk has
-    /// to survive, since it follows `parent` links to the root.
-    fn cyclic_model() -> ModelData {
-        let node = |name: &str, parent: usize| review_model::SceneNode {
-            name: name.to_owned(),
-            parent: Some(parent),
-            mesh_part: Some(0),
-            source_vertex_count: 0,
-            transform: Mat4::IDENTITY,
-            rest_local: Default::default(),
-            kind: review_model::NodeKind::Mesh,
-            bone: None,
-        };
-        ModelData {
-            name: "Looped".to_owned(),
-            nodes: vec![node("A", 1), node("B", 0)],
-            ..ModelData::default()
-        }
-    }
-
-    fn empty_scene() -> SceneData {
-        SceneData::new(UnitScale::from_source(0.0))
-    }
-
-    #[test]
-    fn place_node_cuts_a_parent_cycle_and_says_so() {
-        let source = cyclic_model();
-        let mut scene = empty_scene();
-        let group = NodeGroup {
-            source_node: Some(0),
-            triangles: Vec::new(),
-        };
-
-        let (node, notes) = place_node(
-            &mut scene,
-            &mut HashMap::new(),
-            &source,
-            &group,
-            HierarchyMode::Rebuild,
-            0,
-            false,
-        );
-
-        assert_eq!(node, 0, "the mesh still attaches to a real node");
-        assert_eq!(
-            scene.nodes.len(),
-            1,
-            "the loop emits one node, not an endless chain"
-        );
-        assert!(
-            notes.contains(&ExportNote::ParentChainLooped),
-            "the user is told the branch was flattened: {notes:?}"
-        );
-    }
-
-    /// A source hierarchy shaped like a game FBX carrying its LOD chain: the
-    /// importer's synthetic file root, a group node, and two sibling mesh
-    /// leaves under it.
-    fn lod_sibling_model() -> ModelData {
-        let node =
-            |name: &str, parent: Option<usize>, mesh: Option<usize>| review_model::SceneNode {
-                name: name.to_owned(),
-                parent,
-                mesh_part: mesh,
-                source_vertex_count: 0,
-                transform: Mat4::IDENTITY,
-                rest_local: Default::default(),
-                kind: if mesh.is_some() {
-                    review_model::NodeKind::Mesh
-                } else {
-                    review_model::NodeKind::Empty
-                },
-                bone: None,
-            };
-        ModelData {
-            name: "Crate".to_owned(),
-            nodes: vec![
-                node("", None, None),
-                node("SM_Crate", Some(0), None),
-                node("SM_Crate_LOD0", Some(1), Some(0)),
-                node("SM_Crate_LOD1", Some(1), Some(1)),
-            ],
-            ..ModelData::default()
-        }
-    }
-
-    fn placed_names(scene: &SceneData) -> Vec<&str> {
-        scene
-            .nodes
-            .iter()
-            .map(|node| node.name.to_str().expect("names are UTF-8"))
-            .collect()
-    }
-
-    /// Sibling meshes under one group come out under a single shared ancestor
-    /// chain — not one copy of it per mesh — and the importer's synthetic file
-    /// root is not re-emitted as a wrapper node.
-    #[test]
-    fn place_node_shares_ancestors_and_drops_the_synthetic_file_root() {
-        let source = lod_sibling_model();
-        let mut scene = empty_scene();
-        let mut placed = HashMap::new();
-
-        for leaf in [2, 3] {
-            let group = NodeGroup {
-                source_node: Some(leaf),
-                triangles: Vec::new(),
-            };
-            let (node, _) = place_node(
-                &mut scene,
-                &mut placed,
-                &source,
-                &group,
-                HierarchyMode::Rebuild,
-                0,
-                false,
-            );
-            assert!(node >= 0, "the mesh attaches to a real node");
-        }
-
-        assert_eq!(
-            placed_names(&scene),
-            ["SM_Crate", "SM_Crate_LOD0", "SM_Crate_LOD1"],
-            "one shared chain, no file-root wrapper"
-        );
-        assert_eq!(scene.nodes[0].parent, NO_PARENT);
-        assert_eq!(scene.nodes[1].parent, 0, "first leaf under the group");
-        assert_eq!(scene.nodes[2].parent, 0, "second leaf beside the first");
-    }
-
-    /// A suffixed chain (several levels in one file) puts each level's leaf as
-    /// a sibling under the same unsuffixed ancestors, mirroring how game FBX
-    /// files lay out their own LOD chains — level 0 suffixed `_LOD0` like the
-    /// rest, or an engine leaves it out of the group.
-    #[test]
-    fn place_node_puts_suffixed_levels_as_siblings_under_one_chain() {
-        let source = lod_sibling_model();
-        let mut scene = empty_scene();
-        let mut placed = HashMap::new();
-        let group = NodeGroup {
-            source_node: Some(2),
-            triangles: Vec::new(),
-        };
-
-        for level in 0..2 {
-            place_node(
-                &mut scene,
-                &mut placed,
-                &source,
-                &group,
-                HierarchyMode::Rebuild,
-                level,
-                true,
-            );
-        }
-
-        assert_eq!(
-            placed_names(&scene),
-            ["SM_Crate", "SM_Crate_LOD0", "SM_Crate_LOD1"],
-            "only the leaf is suffixed, its own suffix renumbered; the ancestors are shared"
-        );
-        assert_eq!(scene.nodes[1].parent, 0);
-        assert_eq!(scene.nodes[2].parent, 0, "the level-1 leaf is a sibling");
-    }
-
-    /// The authored graph: every node except the synthetic root goes out, a
-    /// scale helper is skipped with its children re-parented past it, and a
-    /// later level's mesh node is a suffixed sibling with the same attribute.
-    #[test]
-    fn place_graph_writes_every_authored_node_and_skips_the_helpers() {
-        use review_model::extras::{
-            Application, AttributeExtras, InheritMode, NodeExtras, RotationOrder, SceneExtras,
-            SnapMode, TimeMode, TimeProtocol,
-        };
-
-        let mut source = lod_sibling_model();
-        // A scale helper between the group and its second leaf, and a light.
-        source.nodes.push(review_model::SceneNode {
-            name: "helper".to_owned(),
-            parent: Some(1),
-            ..Default::default()
-        });
-        source.nodes[3].parent = Some(4);
-        source.nodes.push(review_model::SceneNode {
-            name: "Key".to_owned(),
-            parent: Some(1),
-            kind: review_model::NodeKind::Light,
-            ..Default::default()
-        });
-        let node_extras = |synthetic, attribute: Option<AttributeKind>| NodeExtras {
-            props: Vec::new(),
-            rotation_order: RotationOrder::Xyz,
-            inherit_mode: InheritMode::Normal,
-            original_inherit_mode: InheritMode::Normal,
-            geometry_to_node: Mat4::IDENTITY,
-            synthetic,
-            visible: true,
-            attribute: attribute.map(|kind| AttributeExtras {
-                kind,
-                name: String::new(),
-                props: Vec::new(),
-                light: None,
-                camera: None,
-                lod_group: None,
-            }),
-        };
-        let extras = SourceExtras {
-            scene: SceneExtras {
-                creator: String::new(),
-                filename: String::new(),
-                original_file_path: String::new(),
-                version: 7700,
-                ascii: false,
-                original_application: Application::default(),
-                latest_application: Application::default(),
-                scene_props: Vec::new(),
-                settings_props: Vec::new(),
-                axes: [CoordinateAxis::Unknown; 3],
-                original_axis_up: CoordinateAxis::Unknown,
-                unit_meters: 1.0,
-                original_unit_meters: 1.0,
-                frames_per_second: 30.0,
-                ambient_color: Vec3::ZERO,
-                default_camera: String::new(),
-                time_mode: TimeMode::Fps30,
-                time_protocol: TimeProtocol::Default,
-                snap_mode: SnapMode::None,
-            },
-            nodes: vec![
-                node_extras(Synthetic::Root, None),
-                node_extras(Synthetic::None, None),
-                node_extras(Synthetic::None, Some(AttributeKind::Mesh)),
-                node_extras(Synthetic::None, Some(AttributeKind::Mesh)),
-                node_extras(Synthetic::ScaleHelper, None),
-                node_extras(Synthetic::None, Some(AttributeKind::Light)),
-            ],
-            materials: Vec::new(),
-            textures: Vec::new(),
-            videos: Vec::new(),
-            meshes: Vec::new(),
-            poses: Vec::new(),
-            display_layers: Vec::new(),
-            selection_sets: Vec::new(),
-            anim_layers: Vec::new(),
-            animations: Vec::new(),
-        };
-
-        let mut scene = empty_scene();
-        let mut placed = HashMap::new();
-        place_graph(&mut scene, &mut placed, &source, &extras);
-
-        assert_eq!(
-            placed_names(&scene),
-            ["SM_Crate", "SM_Crate_LOD0", "SM_Crate_LOD1", "Key"],
-            "no root, no helper, and the light is there"
-        );
-        assert_eq!(scene.nodes[2].parent, 0, "re-parented past the helper");
-        assert_eq!(scene.nodes[3].attribute_kind, ATTRIB_LIGHT);
-        assert!(scene.nodes.iter().all(|node| node.authored_transform));
-
-        // A generated chain: the file's own `SM_Crate_LOD1` is what the chain
-        // replaces, so it is not written and the generated level takes its name.
-        let mut scene = empty_scene();
-        scene.lod_roles = review_model::naming::lod_roles(&source);
-        let mut placed = HashMap::new();
-        place_graph(&mut scene, &mut placed, &source, &extras);
-        assert_eq!(
-            placed_names(&scene),
-            ["SM_Crate", "SM_Crate_LOD0", "Key"],
-            "the authored LOD1 is replaced"
-        );
-
-        let group = NodeGroup {
-            source_node: Some(2),
-            triangles: Vec::new(),
-        };
-        assert_eq!(
-            place_level_node(&mut scene, &placed, &source, &extras, &group, 0, true),
-            1
-        );
-        assert_eq!(
-            scene.nodes[1].name.to_str().unwrap(),
-            "SM_Crate_LOD0",
-            "level 0 of a chain is the source node, its own suffix kept, not doubled"
-        );
-        let copy = place_level_node(&mut scene, &placed, &source, &extras, &group, 1, true);
-        assert_eq!(copy, 3);
-        assert_eq!(scene.nodes[3].parent, 0, "the level copy is a sibling");
-        assert_eq!(scene.nodes[3].name.to_str().unwrap(), "SM_Crate_LOD1");
-        assert_eq!(
-            place_level_node(&mut scene, &placed, &source, &extras, &group, 1, true),
-            3,
-            "one copy per level"
-        );
-
-        // A file holding one level (one file per LOD) puts any level on the
-        // source node itself: a copy beside it would leave that node empty. Its
-        // authored suffix says which level it is, so it says the right one.
-        let nodes_before = scene.nodes.len();
-        assert_eq!(
-            place_level_node(&mut scene, &placed, &source, &extras, &group, 2, false),
-            1
-        );
-        assert_eq!(scene.nodes.len(), nodes_before, "no copy for a lone level");
-        assert_eq!(scene.nodes[1].name.to_str().unwrap(), "SM_Crate_LOD2");
-    }
-
-    /// A chain whose levels are groups (`Wall_LOD0` holding `Body` and `Trim`)
-    /// carries each generated level on a copy of the group, not on suffixed
-    /// meshes beside the source ones; the meshes below keep their names.
-    #[test]
-    fn a_group_level_is_copied_with_the_meshes_below_it() {
-        let node =
-            |name: &str, parent: Option<usize>, mesh: Option<usize>| review_model::SceneNode {
-                name: name.to_owned(),
-                parent,
-                mesh_part: mesh,
-                ..Default::default()
-            };
-        let source = ModelData {
-            name: "Wall".to_owned(),
-            nodes: vec![
-                node("", None, None),
-                node("Wall_LOD0", Some(0), None),
-                node("Body", Some(1), Some(0)),
-                node("Trim", Some(1), Some(1)),
-                node("Wall_LOD1", Some(0), None),
-                node("Body", Some(4), Some(2)),
-            ],
-            ..ModelData::default()
-        };
-        let mut scene = empty_scene();
-        scene.lod_roles = review_model::naming::lod_roles(&source);
-        let mut placed = HashMap::new();
-        for level in 0..2 {
-            for leaf in [2, 3] {
-                let group = NodeGroup {
-                    source_node: Some(leaf),
-                    triangles: Vec::new(),
-                };
-                place_node(
-                    &mut scene,
-                    &mut placed,
-                    &source,
-                    &group,
-                    HierarchyMode::Rebuild,
-                    level,
-                    true,
-                );
-            }
-        }
-
-        assert_eq!(
-            placed_names(&scene),
-            ["Wall_LOD0", "Body", "Trim", "Wall_LOD1", "Body", "Trim"]
-        );
-        let parents: Vec<i32> = scene.nodes.iter().map(|node| node.parent).collect();
-        assert_eq!(parents, [NO_PARENT, 0, 0, NO_PARENT, 3, 3]);
     }
 }

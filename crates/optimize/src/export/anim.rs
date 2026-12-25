@@ -5,7 +5,6 @@
 //! scale helper under every bone whose `Lcl Scaling` was a default-only curve
 //! node.
 
-use std::collections::HashMap;
 use std::ffi::CString;
 
 use review_model::{ModelData, SourceExtras};
@@ -118,7 +117,7 @@ pub(crate) fn curve_data(curve: &review_model::extras::Curve) -> CurveData {
 /// written above.
 pub(crate) fn build_animation(
     scene: &mut SceneData,
-    placed: &HashMap<usize, i32>,
+    tree: &NodeTree,
     extras: &SourceExtras,
     report: &mut ExportReport,
 ) {
@@ -197,9 +196,9 @@ pub(crate) fn build_animation(
                     };
                     // A later level's copy of the node animates the same way.
                     targets.extend(
-                        placed_and_copies(scene, placed, *node as usize)
+                        tree.every_placed(*node as usize)
                             .into_iter()
-                            .map(|target| (kind, target, 0)),
+                            .map(|target| (kind, target as i32, 0)),
                     );
                 }
                 review_model::extras::ElementRef::Material(material) => {
@@ -273,35 +272,15 @@ pub(crate) fn build_animation(
     }
 }
 
-/// Every scene node a source node went out as: the node itself, then each
-/// suffixed per-level copy a chain made of it. What a layer, a set or a curve
-/// that names the source node applies to — the copies are the same node at
-/// another level, and animation already treated them so.
-pub(crate) fn placed_and_copies(
-    scene: &SceneData,
-    placed: &HashMap<usize, i32>,
-    node: usize,
-) -> Vec<i32> {
-    placed
-        .get(&node)
-        .copied()
-        .into_iter()
-        .chain(scene.level_copies.get(&node).into_iter().flatten().copied())
-        .collect()
-}
-
 /// Display layers over the placed nodes, and over every level copy of them.
-pub(crate) fn build_display_layers(
-    scene: &mut SceneData,
-    placed: &HashMap<usize, i32>,
-    extras: &SourceExtras,
-) {
+pub(crate) fn build_display_layers(scene: &mut SceneData, tree: &NodeTree, extras: &SourceExtras) {
     for layer in &extras.display_layers {
         let props = scene.push_props(&layer.props);
         let nodes = layer
             .nodes
             .iter()
-            .flat_map(|node| placed_and_copies(scene, placed, *node as usize))
+            .flat_map(|&node| tree.every_placed(node as usize))
+            .map(|node| node as i32)
             .collect();
         scene.display_layers.push(DisplayLayerData {
             name: c_string_or_empty(&layer.name),
@@ -316,7 +295,7 @@ pub(crate) fn build_display_layers(
 /// mapped onto the mesh each of those nodes carries, where its polygons survived.
 pub(crate) fn build_selection_sets(
     scene: &mut SceneData,
-    placed: &HashMap<usize, i32>,
+    tree: &NodeTree,
     source: &ModelData,
     extras: &SourceExtras,
     report: &mut ExportReport,
@@ -329,7 +308,8 @@ pub(crate) fn build_selection_sets(
             let Some(node_index) = entry.node else {
                 continue;
             };
-            for node in placed_and_copies(scene, placed, node_index as usize) {
+            for node in tree.every_placed(node_index as usize) {
+                let node = node as i32;
                 let (vertices, edges, faces, lost) =
                     selection_components(scene, source, entry, node);
                 components_dropped += usize::from(lost);

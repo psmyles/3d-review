@@ -863,11 +863,11 @@ failed write never destroys what was there.
 ufbx_write (suffixed siblings in one file or one file per level, rebuilt or
 flattened hierarchy), giving back **every source property the stack did not
 change**: the authored node graph (props, pivots, rotation order, inherit type,
-geometric transforms, user properties with the `U` flag; ufbx's synthetic helper
-nodes are skipped and their children re-parented), bones / lights / cameras /
-nulls / LOD groups, materials as authored (Lambert / Phong / custom shading
-model, every prop, textures with their paths as authored, embedded content,
-layered textures — a source without a capture gets Phong with
+geometric transforms, user properties with the `U` flag; the nodes ufbx adds are
+left out, and what it moved onto a scale helper goes back on its node), bones /
+lights / cameras / nulls / LOD groups, materials as authored (Lambert / Phong /
+custom shading model, every prop, textures with their paths as authored, embedded
+content, layered textures — a source without a capture gets Phong with
 `ShininessExponent = (10·smoothness)²` and `ReflectionFactor = metallic`), quads
 and n-gons wherever no operation rebuilt the buffer, every color set and topology
 layer, authored tangents (synthesized ones are not written), skins with their

@@ -4,8 +4,7 @@
 //! binds to it, so nodes, attributes, materials, textures, channels and layers
 //! are built first and the animation last.
 
-use std::collections::HashMap;
-
+use review_model::hierarchy::is_synthetic;
 use review_model::{ModelData, SourceExtras};
 
 use crate::OptError;
@@ -27,9 +26,6 @@ pub(crate) fn build_scene(
     report: &mut ExportReport,
 ) -> Result<SceneData, OptError> {
     let mut scene = SceneData::new(UnitScale::from_source(source.stats.source_unit_meters));
-    if generated {
-        scene.lod_roles = review_model::naming::lod_roles(source);
-    }
 
     if let Some(extras) = extras {
         build_settings(&mut scene, extras);
@@ -45,17 +41,19 @@ pub(crate) fn build_scene(
     // reads the siblings as one LOD group.
     let suffix_levels = lods.len() > 1;
 
-    // Source node index → scene node index for every node already emitted into
-    // this file, so meshes sharing ancestors share one chain (see `place_node`).
-    let mut placed = HashMap::new();
-
-    // With the capture, the whole authored graph goes out first — every node,
-    // mesh-bearing or not — so lights, cameras, empties and bones survive.
+    // The importer's own nodes stay behind: the written file has a root of its
+    // own, and a reader makes its own scale helpers.
+    let mut tree = NodeTree::new(
+        source,
+        options.hierarchy,
+        suffix_levels,
+        generated,
+        |index| is_synthetic(source, extras, index),
+    );
     if let Some(extras) = extras
         && options.hierarchy == HierarchyMode::Rebuild
     {
-        place_graph(&mut scene, &mut placed, source, extras);
-        build_poses(&mut scene, &mut placed, source, extras, report);
+        build_poses(&mut scene, &tree, extras, report);
     }
     let deforms = source.skin.is_some() || source.morph.is_some();
     if deforms && options.hierarchy == HierarchyMode::FlatBaked {
@@ -65,36 +63,12 @@ pub(crate) fn build_scene(
     for lod in lods {
         let groups = group_by_node(&lod.model);
         for group in groups {
-            let node_index = match (extras, options.hierarchy) {
-                (Some(extras), HierarchyMode::Rebuild) => place_level_node(
-                    &mut scene,
-                    &placed,
-                    source,
-                    extras,
-                    &group,
-                    lod.level,
-                    suffix_levels,
-                ),
-                _ => {
-                    let (node_index, notes) = place_node(
-                        &mut scene,
-                        &mut placed,
-                        source,
-                        &group,
-                        options.hierarchy,
-                        lod.level,
-                        suffix_levels,
-                    );
-                    report.notes.extend(notes);
-                    node_index
-                }
-            };
-
+            let node = tree.mesh_node(group.source_node, lod.level);
             let mut mesh = build_mesh(
                 &lod.model,
                 &lod.carry,
                 &group,
-                node_index,
+                node as i32,
                 suffix_levels.then_some(lod.level),
                 options.hierarchy,
                 source,
@@ -110,14 +84,7 @@ pub(crate) fn build_scene(
             }
             if options.hierarchy == HierarchyMode::Rebuild {
                 build_deform(
-                    &mut scene,
-                    &mut mesh,
-                    &mut placed,
-                    lod,
-                    &group,
-                    source,
-                    extras,
-                    report,
+                    &mut scene, &mut mesh, &tree, lod, &group, source, extras, report,
                 );
             }
             report.triangle_count += mesh.triangle_count;
@@ -128,12 +95,13 @@ pub(crate) fn build_scene(
     if let Some(extras) = extras
         && options.hierarchy == HierarchyMode::Rebuild
     {
-        build_display_layers(&mut scene, &placed, extras);
-        build_selection_sets(&mut scene, &placed, source, extras, report);
-        build_animation(&mut scene, &placed, extras, report);
+        build_display_layers(&mut scene, &tree, extras);
+        build_selection_sets(&mut scene, &tree, source, extras, report);
+        build_animation(&mut scene, &tree, extras, report);
     } else if extras.is_some_and(|extras| !extras.animations.is_empty()) {
         report.notes.push(ExportNote::AnimationNotWrittenFlat);
     }
+    build_nodes(&mut scene, &tree, source, extras, report);
 
     scene.mesh_count_into(report);
     if scene.meshes.is_empty() {

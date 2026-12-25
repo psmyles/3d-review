@@ -27,9 +27,9 @@ pub(crate) const DEFAULT_UNIT_SCALE_CM: f64 = 100.0;
 pub(crate) struct UnitScale {
     /// Exported units per meter — `100.0` for a centimeter file.
     ///
-    /// Applied **once, at the top of the hierarchy**: `place_node` builds the
-    /// chain against a root frame of `1/per_meter` rather than the identity, so
-    /// the factor lands in the topmost emitted node's scale and the whole
+    /// Applied **once, at the top of the hierarchy**: [`super::nodes`] works a
+    /// top node out against a root frame of `1/per_meter` rather than the
+    /// identity, so the factor lands in that node's scale and the whole
     /// subtree rides it. Uniform scaling acts on an affine transform by
     /// conjugation, so scaling the root by `s` scales the assembled scene by
     /// `s` exactly — no scale node injected, and rotations and normals

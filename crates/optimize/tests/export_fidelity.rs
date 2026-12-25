@@ -15,8 +15,8 @@
 use std::path::{Path, PathBuf};
 
 use glam::{Vec3, Vec4};
-use review_model::extras::TextureKind;
-use review_model::{ModelData, SourceExtras};
+use review_model::extras::{Synthetic, TextureKind};
+use review_model::{ModelData, NodeKind, SourceExtras};
 use review_optimize::{
     ExportOptions, FbxFormat, LodLevel, LodPackaging, LodParams, OpKind, OptStack,
     SimplifyAlgorithm, SimplifySettings, export_fbx,
@@ -956,4 +956,189 @@ fn embedded_content_round_trips_on_its_video() {
             .all(|texture| texture.content.is_empty()),
         "the texture's content is its video's"
     );
+}
+
+/// A joint named `name` with its skeleton attribute (`id + 100`) and
+/// `properties` lines.
+fn joint(id: u64, name: &str, properties: &str) -> String {
+    format!(
+        r#"	NodeAttribute: {attribute}, "NodeAttribute::{name}", "LimbNode" {{
+		TypeFlags: "Skeleton"
+	}}
+	Model: {id}, "Model::{name}", "LimbNode" {{
+		Version: 232
+		Properties70:  {{
+{properties}		}}
+	}}
+"#,
+        attribute = id + 100,
+    )
+}
+
+/// `InheritType`: 1 passes a parent's scale on as usual, 0 and 2 do not (a
+/// Maya joint with segment scale compensation).
+fn inherit(kind: u32) -> String {
+    format!("\t\t\tP: \"InheritType\", \"enum\", \"\", \"\",{kind}\n")
+}
+
+/// A scaled part whose child ignores the scale, and a scaled joint that skins a
+/// mesh and has such a child. ufbx reads each as two nodes: the scale, and the
+/// mesh, the bone and the skin cluster with it, go to a helper below the node.
+/// The export left the helper out with everything on it: a file with the part
+/// failed ("a mesh references a node outside the scene"), and the joint lost
+/// its scale and stopped being a bone.
+#[test]
+fn a_scaled_node_whose_child_ignores_the_scale_comes_back_whole() {
+    let normals = &[(0, &["LayerElementNormal"][..])];
+    let diagonal = |scale: f64| format!("{scale},0,0,0,0,{scale},0,0,0,0,{scale},0,0,0,0,1");
+    let objects = quad(1000, "", normals)
+        + &quad(1001, "", normals)
+        + &quad(1002, "", normals)
+        + &model(2000, "Trunk", &(inherit(1) + &scaling([2.0, 1.0, 1.0])))
+        + &model(2001, "Branch", &inherit(0))
+        + &model(2002, "Sleeve", "")
+        + &joint(3000, "Upper", &(inherit(1) + &scaling([1.5, 1.5, 1.5])))
+        + &joint(3001, "Lower", &inherit(2))
+        + &format!(
+            r#"	Deformer: 5000, "Deformer::Skin", "Skin" {{
+		Version: 101
+	}}
+	Deformer: 5001, "SubDeformer::Upper", "Cluster" {{
+		Version: 100
+		Indexes: *4 {{
+			a: 0,1,2,3
+		}}
+		Weights: *4 {{
+			a: 1,1,1,1
+		}}
+		Transform: *16 {{
+			a: {}
+		}}
+		TransformLink: *16 {{
+			a: {}
+		}}
+	}}
+"#,
+            diagonal(1.0 / 1.5),
+            diagonal(1.5)
+        );
+    let text = scene(
+        100.0,
+        &objects,
+        &links(&[
+            (1000, 2000),
+            (2000, 0),
+            (1001, 2001),
+            (2001, 2000),
+            (1002, 2002),
+            (2002, 0),
+            (3000, 0),
+            (3100, 3000),
+            (3001, 3000),
+            (3101, 3001),
+            (5000, 1002),
+            (5001, 5000),
+            (3000, 5001),
+        ]),
+    );
+    let dir = temp_dir("fidelity_scale_helper");
+    let Some((source, extras)) = import(&dir, "helper", &text) else {
+        return;
+    };
+    let helped = |name: &str| {
+        source.nodes.iter().enumerate().any(|(index, node)| {
+            extras.nodes[index].synthetic == Synthetic::ScaleHelper
+                && node.parent.is_some_and(|up| source.nodes[up].name == name)
+        })
+    };
+    assert!(
+        helped("Trunk") && helped("Upper"),
+        "the scene needs helpers"
+    );
+
+    let path = dir.join("helper_out.fbx");
+    export(
+        &source,
+        &extras,
+        &passthrough(),
+        &path,
+        &ExportOptions::default(),
+    );
+    let (loaded, _) = reload_full(&path);
+    assert_eq!(loaded.nodes.len(), source.nodes.len());
+    for (before, after) in source.nodes.iter().zip(&loaded.nodes) {
+        assert_eq!(after.name, before.name);
+        assert_eq!(after.parent, before.parent, "{}", before.name);
+        assert_eq!(after.kind, before.kind, "{}", before.name);
+        assert!(
+            after.transform.abs_diff_eq(before.transform, 1e-5),
+            "{}: {:?}, was {:?}",
+            before.name,
+            after.transform,
+            before.transform
+        );
+    }
+    let bones = |model: &ModelData| -> Vec<u32> {
+        let skin = model.skin.as_ref().expect("the sleeve is skinned");
+        skin.clusters.iter().map(|cluster| cluster.bone).collect()
+    };
+    assert_eq!(bones(&loaded), bones(&source));
+    let (before, after) = (source.bounds.unwrap(), loaded.bounds.unwrap());
+    assert!(
+        after.min.abs_diff_eq(before.min, 1e-5) && after.max.abs_diff_eq(before.max, 1e-5),
+        "{after:?}, was {before:?}"
+    );
+}
+
+/// A light keeps being a light, with the settings the file gave it.
+#[test]
+fn a_light_comes_back_with_its_settings() {
+    let objects = quad(1000, "", &[(0, &["LayerElementNormal"])])
+        + &model(2000, "Panel", "")
+        + r#"	NodeAttribute: 2100, "NodeAttribute::Key", "Light" {
+		Properties70:  {
+			P: "Color", "Color", "", "A",1,0.5,0.25
+			P: "Intensity", "Number", "", "A",250
+		}
+		TypeFlags: "Light"
+	}
+	Model: 2001, "Model::Key", "Light" {
+		Version: 232
+	}
+"#;
+    let text = scene(
+        100.0,
+        &objects,
+        &links(&[(1000, 2000), (2000, 0), (2001, 0), (2100, 2001)]),
+    );
+    let dir = temp_dir("fidelity_light");
+    let Some((source, extras)) = import(&dir, "light", &text) else {
+        return;
+    };
+    let path = dir.join("light_out.fbx");
+    export(
+        &source,
+        &extras,
+        &passthrough(),
+        &path,
+        &ExportOptions::default(),
+    );
+    let (loaded, written) = reload_full(&path);
+    let light = |model: &ModelData, extras: &SourceExtras| {
+        let node = model
+            .nodes
+            .iter()
+            .position(|node| node.name == "Key")
+            .expect("the light's node");
+        assert_eq!(model.nodes[node].kind, NodeKind::Light);
+        let attribute = extras.nodes[node].attribute.clone();
+        attribute.expect("its attribute").props
+    };
+    let before = light(&source, &extras);
+    assert_eq!(
+        before.len(),
+        2,
+        "the scene gives it a colour and a strength"
+    );
+    common::extras::assert_props_survive(&before, &light(&loaded, &written), "Key");
 }

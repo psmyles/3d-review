@@ -23,7 +23,7 @@
 //!
 //! ## LOD chains
 //!
-//! As the FBX export lays them out (`nodes::place_level_node`): one file per
+//! As the FBX export lays them out ([`super::tree`]): one file per
 //! level puts each level's meshes on the source nodes; one file for the chain
 //! names each level's root `<name>_LOD<n>`, level 0 on the source nodes and each
 //! further level on a copy of the path from that root down to the mesh, beside
