@@ -79,12 +79,12 @@ impl Capture {
         camera
     }
 
-    /// Render `subject` from `camera` - posed, with its overlays, when `posed` is
-    /// given - and read the frame back.
+    /// Render `subject` from `camera`, in its pose and with its overlays, and read the
+    /// frame back.
     pub fn render(
         &mut self,
         subject: &Subject,
-        posed: Option<&Posed>,
+        posed: &Posed,
         camera: OrbitCamera,
         look: Look,
     ) -> Result<RgbaImage> {
@@ -111,23 +111,19 @@ impl Capture {
         let scene = SceneFrame {
             hidden_meshes: &surface_hidden,
             wire_meshes: &subject.wire,
-            selected_bones: posed.map_or(&[], |posed| &posed.selected_bones),
-            selected_nodes: posed.map_or(&[], |posed| &posed.selected_nodes),
+            selected_bones: &posed.selected_bones,
+            selected_nodes: &posed.selected_nodes,
             // One pose per subject, and the palette lives with the subject's own
             // mesh, so a fixed revision is enough to upload it once.
-            pose: posed.map(|posed| &posed.deform),
+            pose: posed.deform.as_ref(),
             pose_revision: 1,
-            scene_bounds: posed
-                .and_then(|posed| posed.envelope)
-                .or_else(|| subject.bounds()),
+            scene_bounds: posed.envelope.or_else(|| subject.bounds()),
             // Keyed on the subject's revision: each has its own paths.
-            trajectories: posed.filter(|posed| !posed.paths.is_empty()).map(|posed| {
-                TrajectoryOverlay {
-                    revision,
-                    paths: &posed.paths,
-                    shown: &posed.shown,
-                    style: self.curve_style,
-                }
+            trajectories: (!posed.paths.is_empty()).then(|| TrajectoryOverlay {
+                revision,
+                paths: &posed.paths,
+                shown: &posed.shown,
+                style: self.curve_style,
             }),
             ..SceneFrame::new(&subject.model, revision, &scene_look)
         };

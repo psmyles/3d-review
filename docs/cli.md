@@ -490,6 +490,10 @@ contact sheet per look, a row per model (labelled with its size in metres) and a
 column per view. It needs a GPU, or on Linux a software Vulkan driver such as
 Mesa's lavapipe; one call starts it once for every model given.
 
+Each model is drawn as the viewer opens it. A skinned one stands in the pose its
+file leaves it in, not the pose it was bound to its bones in, unless
+`--clip <n>[:<frame>]` poses it on a frame of one of its animations.
+
 The drawing is done by the render engine, `review3d-render`, installed beside
 `review3d-cli`; every other command works without it, and without a GPU. The
 arguments after `render` are the engine's (`review3d-cli render --help` lists

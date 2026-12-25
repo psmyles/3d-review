@@ -1,12 +1,14 @@
-//! A model loaded for previewing: the mesh, its textures decoded, and its rest
-//! pose.
+//! A model loaded for previewing: the mesh, its textures decoded, the pose it rests
+//! in and which of its parts are collision meshes.
 
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use review_import::{Import, ImportError};
-use review_model::{AnimContext, Bounds, DeformPose, ModelData, Pose, anim};
+use review_model::glob::GlobSet;
+use review_model::naming::{COLLIDER_NAMES, collider_nodes};
+use review_model::{Bounds, DeformPose, ModelData, anim};
 use review_render::{LoadedTextures, imported_textures};
 
 /// Where a preview's model comes from.
@@ -47,6 +49,10 @@ pub struct PreviewScene {
     /// The rest pose a skinned or blend-shaped model is shown in, as the viewer
     /// shows it; `None` for a static model, which draws its own buffers.
     pub(crate) pose: Option<DeformPose>,
+    /// The collision meshes, known by name (sorted node indices). The viewer starts
+    /// out drawing them as their edges, so a preview does too: drawn solid, a hull
+    /// hides the model inside it.
+    pub(crate) colliders: Vec<u32>,
 }
 
 impl PreviewScene {
@@ -95,13 +101,21 @@ impl PreviewScene {
                 texture.key.display()
             );
         }
-        let pose = model.needs_deform().then(|| rest_pose(&model));
-        Ok(Self {
+        Ok(Self::new(model, textures))
+    }
+
+    /// `model` as the viewer opens it.
+    pub(crate) fn new(model: ModelData, textures: LoadedTextures) -> Self {
+        let colliders = GlobSet::new(COLLIDER_NAMES)
+            .map(|names| collider_nodes(&model, &names))
+            .unwrap_or_default();
+        Self {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            pose: anim::rest_deform(&model),
+            colliders,
             model: Arc::new(model),
             textures,
-            pose,
-        })
+        }
     }
 
     /// The model's name: its file name without the extension.
@@ -118,17 +132,6 @@ impl PreviewScene {
     pub fn missing_textures(&self) -> &[String] {
         &self.textures.planned.missing
     }
-}
-
-/// The palette that draws `model` in the pose it rests in — the file's default
-/// pose, not the bind pose its buffers hold — exactly as the viewer shows it.
-fn rest_pose(model: &ModelData) -> DeformPose {
-    let context = AnimContext::new(model);
-    let mut pose = Pose::new(model);
-    anim::rest_pose(model, &context, &mut pose);
-    let mut deform = DeformPose::default();
-    anim::build_palette(model, &context, &pose, &mut deform);
-    deform
 }
 
 #[cfg(test)]

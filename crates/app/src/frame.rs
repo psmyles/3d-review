@@ -939,6 +939,7 @@ mod tests {
         AuditReport, DiagnosticView, ElementSet, Offender, RangeSet, RuleId, RuleResult, Severity,
         Status, Threshold,
     };
+    use review_model::anim;
     use review_render::{GpuError, OptView, SceneFrame};
     use review_ui::{AuditFocus, OptLayout, WorkspaceMode};
     use std::path::PathBuf;
@@ -1029,6 +1030,21 @@ mod tests {
             let inputs = app.scene_inputs(1.0);
             assert_eq!(scene(&app, &inputs).pose.is_some(), posed, "{mode:?}");
         }
+    }
+
+    /// With no clip on, the viewer stands a skinned model in the pose the render
+    /// engine and the file browsers draw it in.
+    #[test]
+    fn a_skinned_model_opens_in_the_pose_every_host_draws_it_in() {
+        let model = review_model::demo_skinned_cube_model();
+        let rest = anim::rest_deform(&model).expect("a skinned model is posed at rest");
+        let mut app = App {
+            scene_model: Arc::new(model),
+            ..App::default()
+        };
+        app.tick_animation();
+        let inputs = app.scene_inputs(1.0);
+        assert_eq!(scene(&app, &inputs).pose, Some(&rest));
     }
 
     /// A focused UV finding tints its offenders on the model and lays the set its

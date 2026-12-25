@@ -1100,15 +1100,18 @@ windowless GPU: the safe, host-agnostic core of the shell extensions.
 
 - `scene.rs` — `PreviewScene::load` from a path or from bytes (`SceneSource`):
   the model, its textures decoded through `imported_textures` (halved to a size
-  the caller gives — a thumbnail has no use for a 4K map), its rest pose. The
-  source capture is dropped once the textures are found. Every scene's id is also
-  its mesh revision, unique across the process.
+  the caller gives — a thumbnail has no use for a 4K map), its rest pose and its
+  collision meshes, known by the names the viewer starts out with. The source
+  capture is dropped once the textures are found. Every scene's id is also its mesh
+  revision, unique across the process.
 - `viewport.rs` — `Host`, the process's GPU and every `Viewport` drawing through
   it. sokol_gfx is a process singleton and a resource id from a device since shut
   down can alias the next one's, so viewports live *inside* the host: they can
   never outlive the device, and the one `&mut Host` a shell holds under its lock
   serializes every GPU call. Each viewport has its own camera (two preview panes
-  in one host). Frames are read back as straight-alpha `Image`s.
+  in one host). `scene_frame` draws a model as the viewer opens it — at rest, its
+  collision meshes as their edges — in the viewer's look less the grid. Frames are
+  read back as straight-alpha `Image`s.
 - `thumbnail.rs` — one still at the viewer's default angle, drawn at twice the
   size and halved alpha-weighted, AO converged.
 - `interaction.rs` — pointer input to camera moves at the viewer's own rates
@@ -1245,8 +1248,9 @@ was matched against a commercial tool's output, and they are the way to check a
 change to it: e.g. `review-snapshot --look matte --compare src.fbx src.fbx@lods`.
 `--chrome l,t,r,b` frames each view into what the viewer's panels and bars would
 leave, at their pixel sizes, and dims the covered bands. That is how framing is
-checked against a real model without the window. `--clip n[:frame]` poses every
-subject on one frame of a clip and frames on its whole motion, and `--curves`,
+checked against a real model without the window. A subject is drawn in the pose it
+rests in, as the viewer opens it (`anim::rest_deform`); `--clip n[:frame]` poses it
+on one frame of a clip instead and frames on the whole motion, and `--curves`,
 `--skeleton` and `--select names` draw the animation curves, the skeleton and a
 selection over it (`animation.rs`, through the same `selected_paths` rule the
 viewer uses): e.g. `review-snapshot --clip 4:6 --curves --skeleton dog.fbx`.

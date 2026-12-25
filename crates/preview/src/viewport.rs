@@ -286,13 +286,7 @@ impl Viewport {
             self.bound = Some(scene.id);
         }
         let look = preview_look();
-        let frame = SceneFrame {
-            pose: scene.pose.as_ref(),
-            // One pose per scene, so its id identifies it.
-            pose_revision: scene.id,
-            scene_bounds: scene.bounds(),
-            ..SceneFrame::new(&scene.model, scene.id, &look)
-        };
+        let frame = scene_frame(scene, &look);
         let mut gpu_frame = gpu
             .begin_frame()
             .ok_or_else(|| GpuError::Backend("the offscreen target refused a frame".into()))?;
@@ -307,6 +301,21 @@ impl Viewport {
         self.renderer.set_camera_aspect_ratio(aspect(size));
         self.renderer
             .set_framing_area(framing_area(size), CameraProjection::Perspective);
+    }
+}
+
+/// `scene` as the viewer shows a model it has just opened: at rest, its collision
+/// meshes as their edges.
+fn scene_frame<'a>(scene: &'a PreviewScene, look: &'a SceneLook) -> SceneFrame<'a> {
+    SceneFrame {
+        pose: scene.pose.as_ref(),
+        // One pose per scene, so its id identifies it.
+        pose_revision: scene.id,
+        // The edges take the place of the surfaces.
+        hidden_meshes: &scene.colliders,
+        wire_meshes: &scene.colliders,
+        scene_bounds: scene.bounds(),
+        ..SceneFrame::new(&scene.model, scene.id, look)
     }
 }
 
@@ -340,6 +349,35 @@ fn framing_area(size: (u32, u32)) -> FramingArea {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use glam::Vec3;
+    use review_model::{demo_cube_model, demo_skinned_cube_model};
+    use review_render::LoadedTextures;
+
+    /// A hull drawn solid would hide the model inside it, in a tile as in the viewer.
+    #[test]
+    fn a_collision_mesh_is_drawn_as_its_edges() {
+        let look = preview_look();
+        for (name, drawn_as_edges) in [("UCX_Crate_01", &[0][..]), ("Crate_01", &[])] {
+            let mut model = demo_cube_model();
+            model.nodes[0].name = name.to_owned();
+            let scene = PreviewScene::new(model, LoadedTextures::default());
+            let frame = scene_frame(&scene, &look);
+            assert_eq!(frame.wire_meshes, drawn_as_edges, "{name}");
+            assert_eq!(frame.hidden_meshes, drawn_as_edges, "{name}");
+        }
+    }
+
+    /// A skinned model's buffers hold the pose it was bound in, which is not the one
+    /// the file leaves it in.
+    #[test]
+    fn a_skinned_model_is_drawn_in_the_pose_it_rests_in() {
+        let scene = PreviewScene::new(demo_skinned_cube_model(), LoadedTextures::default());
+        let look = preview_look();
+        let pose = scene_frame(&scene, &look).pose.expect("a pose");
+        // The palette ends with what the skin moves by.
+        let skin = pose.palette.last().expect("a skinned model has a palette");
+        assert_eq!(skin.w_axis.truncate(), Vec3::X * 10.0);
+    }
 
     /// A shell keeps the one host behind a lock that any of its threads can
     /// take, and loads scenes on workers.

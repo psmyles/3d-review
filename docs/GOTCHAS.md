@@ -129,6 +129,12 @@ bake, `recompute_bounds` — therefore sees the bind pose. `model.bounds` is mea
 through `review_model::anim` at import, and the Opt workspace (which shows the bind
 pose on purpose) passes no pose.
 
+Passing no pose draws the buffers, so a program that forgets one shows every skinned
+model as it was bound: a character lying flat, limbs splayed, where the viewer has it
+standing. With no clip on, hand over `anim::rest_deform`, which is `None` only for a
+model that needs none. The viewer evaluates the same pose on buffers it keeps for
+playback, and a test in `frame.rs` holds the two equal.
+
 Every *box* is measured in the pose on screen, never from the buffer: for a model
 that deforms, `ModelData::visible_bounds` (Visible Only) goes through
 `anim::visible_rest_bounds` and `selection_bounds` (Only Selection, and `F` on a

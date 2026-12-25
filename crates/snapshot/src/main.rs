@@ -8,9 +8,9 @@
 //! exactly as the viewer does into a texture it then reads back.
 //!
 //! Each look writes one contact sheet (a row per subject, a column per view).
-//! `--clip` poses every subject on one frame of a clip instead of its bind pose,
-//! and `--curves` / `--skeleton` / `--select` draw what the viewer draws over an
-//! animation - see [`animation`].
+//! Every subject is drawn in the pose it rests in, as the viewer opens it; `--clip`
+//! poses it on one frame of a clip instead, and `--curves` / `--skeleton` /
+//! `--select` draw what the viewer draws over an animation - see [`animation`].
 //! `--compare` additionally renders every subject's interpolated vertex normals
 //! and reports how far each one's are from the first subject's, pixel by pixel
 //! from the same cameras — see [`compare`].
@@ -33,6 +33,7 @@ use review_model::Bounds;
 use review_model::glob::GlobSet;
 use review_model::naming::collider_nodes;
 
+use crate::animation::Posed;
 use crate::capture::Capture;
 use crate::compare::NormalError;
 use crate::look::{Look, LookOptions};
@@ -114,31 +115,22 @@ fn run() -> Result<()> {
     }
 
     let attachments = animation::load_attachments(&args.attach)?;
-    let posed: Vec<Option<animation::Posed>> = subjects
+    let posed: Vec<Posed> = subjects
         .iter()
         .map(|subject| {
             let attached = animation::attach(&subject.model, &attachments);
-            args.clip
-                .map(|clip| {
-                    animation::pose(
-                        &subject.model,
-                        &attached,
-                        clip,
-                        args.curves,
-                        &args.select,
-                        &subject.hidden,
-                    )
-                })
-                .transpose()
+            animation::pose(
+                &subject.model,
+                &attached,
+                args.clip,
+                args.curves,
+                &args.select,
+                &subject.hidden,
+            )
         })
         .collect::<Result<_>>()?;
-    // A posed subject frames on its clip's whole motion, as the viewer does.
-    let bounds = |index: usize| {
-        posed[index]
-            .as_ref()
-            .and_then(|posed| posed.envelope)
-            .or_else(|| subjects[index].bounds())
-    };
+    // A subject on a clip frames on its whole motion, as the viewer does.
+    let bounds = |index: usize| posed[index].envelope.or_else(|| subjects[index].bounds());
     let shared = match args.frame_on {
         cli::FrameOn::Subject(index) if index < subjects.len() => bounds(index),
         cli::FrameOn::Subject(index) => bail!(
@@ -204,7 +196,7 @@ fn run() -> Result<()> {
             let cameras = cameras_for(&capture, index);
             let mut cells = Vec::with_capacity(cameras.len());
             for (view, &camera) in cameras.iter().enumerate() {
-                let image = capture.render(subject, posed[index].as_ref(), camera, look)?;
+                let image = capture.render(subject, &posed[index], camera, look)?;
                 if args.singles {
                     let single = args.out.join(format!(
                         "{}_{}_s{index}_v{view}.png",
@@ -239,7 +231,7 @@ fn run() -> Result<()> {
     if args.compare && subjects.len() > 1 {
         let reference: Vec<_> = cameras
             .iter()
-            .map(|&camera| capture.render(&subjects[0], posed[0].as_ref(), camera, Look::Normals))
+            .map(|&camera| capture.render(&subjects[0], &posed[0], camera, Look::Normals))
             .collect::<Result<_>>()?;
         let mut rows = Vec::with_capacity(subjects.len() - 1);
         println!("shading normals against [0] {}:", subjects[0].label);
@@ -247,8 +239,7 @@ fn run() -> Result<()> {
             let mut error = NormalError::default();
             let mut cells = Vec::with_capacity(cameras.len());
             for (view, &camera) in cameras.iter().enumerate() {
-                let candidate =
-                    capture.render(subject, posed[index].as_ref(), camera, Look::Normals)?;
+                let candidate = capture.render(subject, &posed[index], camera, Look::Normals)?;
                 cells.push(error.add_view(&reference[view], &candidate));
             }
             println!("  [{index}] {}", error.summary());
