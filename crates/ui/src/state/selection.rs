@@ -94,8 +94,9 @@ impl UiState {
     /// and [`UiState::select_stack_item`] / [`UiState::select_texture`] clear or
     /// outrank the scene selection the same way. Without it a selected operation
     /// simply outranked the Outliner and kept the panel however much the user
-    /// clicked around the tree.
-    fn release_stack_selection(&mut self) {
+    /// clicked around the tree. Public for the one selection made outside this
+    /// module: a part Undo selects again.
+    pub fn release_stack_selection(&mut self) {
         self.opt.selected = None;
         self.texture_view.inspected = false;
         self.aud.focus = None;
