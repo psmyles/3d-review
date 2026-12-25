@@ -1,11 +1,10 @@
 //! `render`: headless pictures of models through the viewer's own renderer.
 //!
-//! The GPU work is the render engine's (`crates/snapshot`), a binary shipped
-//! beside this one (`review3d-render`; `review-snapshot` in a development
-//! build). It is a separate process so that every other command stays free of
-//! a GPU: linking the renderer here would make `optimize` on a headless build
-//! machine need a Vulkan loader it never uses. One call still starts the GPU
-//! once for every model it is given.
+//! The GPU work is the render engine's (`crates/snapshot`), a program of its own
+//! beside this one. It is a separate process so that every other command stays
+//! free of a GPU: linking the renderer here would make `optimize` on a headless
+//! build machine need a Vulkan loader it never uses. One call still starts the
+//! GPU once for every model it is given.
 //!
 //! The arguments after `render` go to the engine as they are; its exit status
 //! is this command's. `review3d-cli render --help` is the engine's own help.
@@ -18,16 +17,14 @@ use review_batch::console;
 
 use crate::keys::cli as k;
 
-/// The engine's names, as shipped and as a development build makes it.
-const ENGINES: [&str; 2] = ["review3d-render", "review-snapshot"];
+/// The engine, by the one name every build gives it.
+const ENGINE: &str = "review3d-render";
 
 /// The render engine beside this binary, if there is one.
 fn engine() -> Option<PathBuf> {
-    let folder = std::env::current_exe().ok()?.parent()?.to_path_buf();
-    ENGINES.iter().find_map(|name| {
-        let path = folder.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
-        path.is_file().then_some(path)
-    })
+    let name = format!("{ENGINE}{}", std::env::consts::EXE_SUFFIX);
+    let path = std::env::current_exe().ok()?.with_file_name(name);
+    path.is_file().then_some(path)
 }
 
 /// Run `render` with the arguments after it.

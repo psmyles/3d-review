@@ -177,5 +177,5 @@ cli-info-up = Up: { $axis }
 cli-info-size = Size: { $x } x { $y } x { $z } m
 cli-info-failed = Couldn't read { $file }: { $problem }
 cli-info-done = Done: { $done } read, { $failed } didn't work.
-cli-render-no-engine = The render engine is missing: review3d-render should be beside review3d-cli. Reinstall, or build it (cargo build -p review-snapshot).
+cli-render-no-engine = The render engine is missing: review3d-render should be beside review3d-cli. Reinstall, or build it (cargo build --bin review3d-render).
 cli-render-engine-failed = Couldn't start the render engine ({ $engine }): { $error }

@@ -6,9 +6,9 @@ use anyhow::{Context, Result, anyhow, bail};
 use review_render::{TrajectoryStyle, ViewportBackground};
 
 pub const USAGE: &str = "\
-review-snapshot - headless renders through the viewer's own renderer
+review3d-render - headless renders through the viewer's own renderer
 
-USAGE: review-snapshot [OPTIONS] <INPUT>...
+USAGE: review3d-cli render [OPTIONS] <INPUT>...
 
 INPUT   <file.fbx|.glb|.gltf>[@<stack>][#<level>]
         @<preset.json>      run an Opt preset (as saved from the Opt workspace)
