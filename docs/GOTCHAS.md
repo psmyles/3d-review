@@ -553,15 +553,29 @@ coordinates, or the reverse, and the geometry reads back off by their ratio,
 which no error reports.
 
 The matching coordinate scale is applied **once, at the top of the hierarchy**:
-`place_node` builds the chain against a root frame of `1/per_meter` instead of
-the identity. Applying it per *local* value double-counts, because import parks
-the unit normalization in the node transforms themselves — so the node inverse
-`build_mesh` runs the geometry through already returns the source's unit. That
-double-count cancelled in the positions (a 100× subtree under a 100× too-small
-node scale) and passed every bounds round trip, but it left the reimported
-`geometry_to_world` at 1e-4 and the cofactor matrix ufbx derives normals from at
-1e-8 — under the reader's epsilon, so every normal fell back to a constant
-`(0, 1, 0)` and the exported mesh came back lit but featureless.
+`export/nodes.rs` works a top node out against a root frame of `1/per_meter`
+instead of the identity. Applying it per *local* value double-counts, because
+import parks the unit normalization in the node transforms themselves — so the
+node inverse `build_mesh` runs the geometry through already returns the source's
+unit. That double-count cancelled in the positions (a 100× subtree under a 100×
+too-small node scale) and passed every bounds round trip, but it left the
+reimported `geometry_to_world` at 1e-4 and the cofactor matrix ufbx derives
+normals from at 1e-8 — under the reader's epsilon, so every normal fell back to a
+constant `(0, 1, 0)` and the exported mesh came back lit but featureless.
+
+### A scaled node whose child ignores the scale is read as two
+
+A child with `InheritType` 0 (`RrSs`) or 2 (`Rrs`, Maya's segment scale
+compensation) does not get its parent's scale, so ufbx gives the parent an
+unnamed *scale helper* below it and moves onto that the node's `Lcl Scaling` with
+its curves, its `Geometric*` properties and its attribute: the mesh, the bone, and
+the skin clusters that name it. The node itself is left with the defaults.
+
+The helper is not written, since a reader makes its own from the `InheritType` it
+finds. So `authored_node` puts what the helper holds back on the node, and
+whatever names the helper finds the node it was added to (`NodeTree::placed`).
+Leaving it out with everything on it lost the scale of every such joint, and a
+scaled part with a mesh of its own could not be exported at all.
 
 ### A normal transposes the forward matrix, not the inverse
 
@@ -609,9 +623,9 @@ silently re-skins vertices to a neighbour's bones.
 its corners; an operation that keeps triangles whole (filter, prune, the
 cache/overdraw reorders) reconciles it by canonical triangle content, dropping
 faces that lost a triangle; a simplify clears it, and the export writes that
-level as triangles — with a note naming the operation only when the source part
-actually had quads or n-gons, since most game assets are triangles already and
-lose nothing. The processed `ModelData`
+level as triangles, without a note: that is what a simplify does. A glb holds
+only triangles, so there a level that still has quads does get one. The processed
+`ModelData`
 still carries no `faces` / `to_face` — the renderer assumes the corner-split
 layout — so the polygons live in `ProcessedLod::carry`, which only the exporter
 reads. `face_group` there is the group *id* (`face_groups[i].id`), not ufbx's
@@ -1690,7 +1704,8 @@ It can land one unit in the last place away from the number it read. The
 next run's results, so a cached run's figures differed from the fresh run's in
 their last digit (`0.9209926312659023` against `...024`) until `review3d-cli`
 switched on serde_json's `float_roundtrip`. Anything that writes a value as JSON
-and compares or republishes what it reads back needs the same feature.
+and compares or republishes what it reads back needs the same feature, as the FBX
+export does for the numbers in a glTF's `extras`.
 
 ### The static CRT lives in `.cargo/config.toml`, and `RUSTFLAGS` replaces it
 

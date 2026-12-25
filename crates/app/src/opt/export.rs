@@ -195,14 +195,11 @@ impl App {
                     }
                     .text()
                 };
-                // The notes describe the genuine losses (a level written as
-                // triangles because a simplify rebuilt it, an animation target
-                // that has no element in the file, an export before the source
-                // capture landed), which the user should learn now rather than
-                // when the file reaches an engine. They ride the success notice
-                // as its body rather than one notice each: a chain of several
-                // meshes has a note per mesh, and that used to bury the export's
-                // own result under a column of near-identical boxes.
+                // The notes say what the model had that the file does not, which
+                // the user should learn now rather than when the file reaches an
+                // engine. They ride the success notice as its body rather than one
+                // notice each, which would bury the export's own result under a
+                // column of boxes.
                 for note in &report.notes {
                     log::info!("export: {note}");
                 }

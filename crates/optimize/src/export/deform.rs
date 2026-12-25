@@ -12,7 +12,6 @@ use review_model::{ModelData, SourceExtras, exact};
 
 use crate::notice::ExportNote;
 use crate::process::ProcessedLod;
-use crate::stack::HierarchyMode;
 
 use super::*;
 
@@ -34,48 +33,11 @@ pub(crate) fn skinning_type_code(method: review_model::SkinningMethod) -> u32 {
     }
 }
 
-/// The scene node a source node was placed at, placing its ancestor chain on
-/// the computed path if nothing has yet (bones are rarely mesh ancestors).
-pub(crate) fn placed_or_place(
-    scene: &mut SceneData,
-    placed: &mut HashMap<usize, i32>,
-    source: &ModelData,
-    node: usize,
-    extras: Option<&SourceExtras>,
-) -> Option<i32> {
-    if let Some(&existing) = placed.get(&node) {
-        return Some(existing);
-    }
-    if scene.replaced(node) {
-        return None;
-    }
-    match extras {
-        Some(extras) => emit_authored_node(scene, placed, source, extras, node, 0),
-        None => {
-            let group = NodeGroup {
-                source_node: Some(node),
-                triangles: Vec::new(),
-            };
-            let (index, _) = place_node(
-                scene,
-                placed,
-                source,
-                &group,
-                HierarchyMode::Rebuild,
-                0,
-                false,
-            );
-            (index >= 0).then_some(index)
-        }
-    }
-}
-
 /// The authored bind poses, placed. Only the file's *bind* poses have a writer
 /// (a rest pose is a different element the vendored writer does not emit).
 pub(crate) fn build_poses(
     scene: &mut SceneData,
-    placed: &mut HashMap<usize, i32>,
-    source: &ModelData,
+    tree: &NodeTree,
     extras: &SourceExtras,
     report: &mut ExportReport,
 ) {
@@ -88,13 +50,11 @@ pub(crate) fn build_poses(
         let per_meter = scene.unit.per_meter;
         let mut nodes = Vec::with_capacity(pose.entries.len());
         for entry in &pose.entries {
-            let Some(node) =
-                placed_or_place(scene, placed, source, entry.node as usize, Some(extras))
-            else {
+            let Some(node) = tree.placed(entry.node as usize) else {
                 continue;
             };
             nodes.push((
-                node,
+                node as i32,
                 world_matrix_in_file_units(entry.bone_to_world, per_meter),
             ));
         }
@@ -116,7 +76,7 @@ pub(crate) fn build_poses(
 pub(crate) fn build_deform(
     scene: &mut SceneData,
     mesh: &mut MeshData,
-    placed: &mut HashMap<usize, i32>,
+    tree: &NodeTree,
     lod: &ProcessedLod,
     group: &NodeGroup,
     source: &ModelData,
@@ -184,14 +144,13 @@ pub(crate) fn build_deform(
             if cluster.mesh_node as usize != node_index {
                 continue;
             }
-            let Some(bone) = placed_or_place(scene, placed, source, cluster.bone as usize, extras)
-            else {
+            let Some(bone) = tree.placed(cluster.bone as usize) else {
                 unplaced += 1;
                 continue;
             };
             cluster_slot.insert(index as u32, clusters.len());
             clusters.push(ClusterData {
-                bone,
+                bone: bone as i32,
                 name: c_string_or_empty(&cluster.name),
                 // `Transform` is authored in the file's units and read verbatim;
                 // `TransformLink` is a world matrix ufbx normalized to meters.
@@ -267,11 +226,9 @@ pub(crate) fn build_deform(
             let mut clusters: Vec<ClusterData> = Vec::new();
             let mut slot_of: Vec<Option<usize>> = Vec::with_capacity(authored.clusters.len());
             for cluster in &authored.clusters {
-                let placed_bone =
-                    placed_or_place(scene, placed, source, cluster.bone as usize, extras);
-                slot_of.push(placed_bone.map(|bone| {
+                slot_of.push(tree.placed(cluster.bone as usize).map(|bone| {
                     clusters.push(ClusterData {
-                        bone,
+                        bone: bone as i32,
                         name: c_string_or_empty(&cluster.name),
                         transform: cluster.mesh_node_to_bone.as_dmat4().to_cols_array(),
                         transform_link: world_matrix_in_file_units(

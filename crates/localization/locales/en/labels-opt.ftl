@@ -191,14 +191,24 @@ labels-opt-warning-remesh-few-quads =
 ## Notes on an export
 
 labels-opt-note-capture-not-loaded =
-    The source's properties had not finished loading: node transforms, materials and scene
-    settings were written from what the viewer shows, without textures or user properties.
+    The model's own properties were not loaded, so the file holds only what the viewer shows:
+    quads, smoothing, textures, animation and custom properties may be missing from it.
 labels-opt-note-gltf-into-fbx =
-    The source is glTF: its nodes and material factors were written, its extras and textures
-    were not, since FBX has no place for them. Export as glb to keep them.
+    The FBX does not have these parts of the glTF file: { $lost }. Export as glb to keep them.
+labels-opt-note-custom-attributes-left-out = { $count ->
+        [one] The custom vertex attribute { $names } was not written: FBX has no place for it. Export as glb to keep it.
+       *[other] The custom vertex attributes { $names } were not written: FBX has no place for them. Export as glb to keep them.
+    }
 labels-opt-note-fbx-into-glb =
-    The source is not glTF: its nodes, geometry and material factors were written, its user
-    properties and textures were not.
+    The glb does not have these parts of the model: { $lost }. Export as FBX to keep them.
+labels-opt-note-not-written = These could not be written: { $lost }.
+labels-opt-note-extensions-left-out = { $count ->
+        [one] What the glTF extension { $names } adds to the file was not written.
+       *[other] What the glTF extensions { $names } add to the file was not written.
+    }
+labels-opt-note-plain-nodes = Written as plain empties, in the same place: { $lost }.
+labels-opt-note-glb-triangles =
+    A glb holds only triangles, so faces with four or more sides were split into them.
 labels-opt-note-glb-no-deform =
     Skinning, blend shapes and animation were not written: the glb export does not write them yet.
 labels-opt-note-glb-extra-color-sets =
@@ -211,6 +221,14 @@ labels-opt-note-deform-not-written-flat =
     world space, which has no bones to bind to.
 labels-opt-note-animation-not-written-flat =
     Animation was not written: a flat hierarchy has no nodes for the curves to drive.
+labels-opt-note-flat-nodes-left-out = { $count ->
+        [one] One node without a mesh, such as a socket, a bone or a light, was left out: a flat file holds only meshes.
+       *[other] { $count } nodes without a mesh, such as sockets, bones and lights, were left out: a flat file holds only meshes.
+    }
+labels-opt-note-hidden-parts-shown = { $count ->
+        [one] One part that is hidden in the model shows in the file.
+       *[other] { $count } parts that are hidden in the model show in the file.
+    }
 labels-opt-note-orphaned-animation-layers = { $count ->
         [one] One animation layer belonged to no stack and was not written.
        *[other] { $count } animation layers belonged to no stack and were not written.
@@ -236,9 +254,31 @@ labels-opt-note-nested-layered-textures = { $count ->
        *[other] { $count } layered textures whose layers could not be placed were not written.
     }
 labels-opt-note-parent-chain-looped = A node's parent chain looped; that branch was exported flat.
-labels-opt-note-non-invertible-transform =
-    '{ $node }' has a non-invertible transform; its children were exported relative to it
-    without it.
+labels-opt-note-squashed = { $count ->
+        [one] '{ $node }' is scaled to zero, which squashes it flat, and it was written that way.
+       *[other] { $count } parts are scaled to zero, which squashes them flat, and they were written that way. The first is '{ $node }'.
+    }
+
+# What an export left behind: the items of the list in the notes above.
+labels-opt-lost-textures = textures
+labels-opt-lost-material-settings = advanced material settings
+labels-opt-lost-custom-properties = custom properties
+labels-opt-lost-file-info = file information such as the copyright
+labels-opt-lost-pivots = pivots set away from the origin
+labels-opt-lost-smoothing = smoothing groups and hard edges (the normals still show them)
+labels-opt-lost-creases = creases
+labels-opt-lost-holes = faces marked as holes
+labels-opt-lost-polygon-groups = polygon groups
+labels-opt-lost-hidden-edges = hidden edges
+labels-opt-lost-uv-set-names = the names of the UV sets
+labels-opt-lost-display-layers = display layers
+labels-opt-lost-selection-sets = selection sets
+labels-opt-lost-smooth-preview = the smooth mesh preview
+labels-opt-lost-loose-points = loose points
+labels-opt-lost-lights = lights
+labels-opt-lost-cameras = cameras
+labels-opt-lost-lod-groups = LOD groups
+labels-opt-lost-special-objects = curves and other special objects
 
 ## Errors a user can act on
 

@@ -14,7 +14,8 @@ own), or a separate file for each level.
 
 **Hierarchy** - rebuild the original tree of parts, so the exported file
 behaves just like the original, or write every part flat at the top level,
-placed where it sits in the world.
+placed where it sits in the world. A flat file holds only the meshes: sockets,
+bones, lights and cameras stay behind, and so do rigs and animation.
 
 **Format** - for FBX, binary or text (ASCII).
 
@@ -32,7 +33,7 @@ turned into those axes.
 
 ## What the export keeps
 
-For an FBX, everything the operations did not change:
+For an FBX, from an FBX model, everything the operations did not change:
 
 - **Shape** - four-sided and many-sided faces survive wherever no operation
   rebuilt the surface. A simplified level is written as triangles.
@@ -45,6 +46,19 @@ For an FBX, everything the operations did not change:
 - **Extra data** - color sets, smoothing, creases, holes, polygon groups,
   display layers, selection sets, and the scene's own settings.
 
+For an FBX, from a glTF model:
+
+- **Structure** - every node with its name and its own transform: groups,
+  sockets and bones as well as meshes. A light or a camera becomes an empty in
+  the same place.
+- **Custom properties** - the ones on nodes, meshes and materials, as user
+  properties. One called the same as a property of FBX's own, such as
+  `Visibility`, gets `_custom` after its name.
+- **Materials** - their colours, roughness and metalness, on a Phong material.
+- **Vertex data** - every UV set, the vertex colour, and tangents where the file
+  had them. Custom vertex attributes, such as a CAD face id, stay behind: FBX has
+  no place for them.
+
 For a glb, from a glTF model:
 
 - **Structure** - every node with its transform and its extras (the custom
@@ -55,9 +69,23 @@ For a glb, from a glTF model:
   A vertex the operations left alone is written exactly as the file stored it,
   so a model put through a stack that changes nothing comes out the same.
 
+For a glb, from an FBX model:
+
+- **Structure** - every node with its name and its transform. A light or a camera
+  becomes an empty in the same place.
+- **Materials** - their colour, metalness, roughness and glow. Their textures
+  stay behind.
+- **Vertex data** - the normals, every UV set, the first vertex colour, and
+  tangents where the file had them. Faces with four or more sides are split into
+  triangles.
+
+Custom properties, pivots, smoothing, creases, polygon groups, display layers and
+selection sets have no place in that glb.
+
 A glb does not carry skins, blend shapes or animation yet.
 
-The export report lists only things that were genuinely lost.
+When the file is written, the export tells you what it had to leave behind. It
+only mentions things your model really had.
 
 ## Presets
 

@@ -84,17 +84,20 @@ pub(crate) fn write_scene(
     let nodes: Vec<RvoExportNode> = scene
         .nodes
         .iter()
-        .map(|node| RvoExportNode {
-            name: node.name.as_ptr(),
-            parent: node.parent,
-            translation: node.translation,
-            rotation: node.rotation,
-            scaling: node.scaling,
-            authored_transform: i32::from(node.authored_transform),
-            props: range(node.props),
-            attribute_kind: node.attribute_kind,
-            attribute_name: node.attribute_name.as_ptr(),
-            attribute_props: range(node.attribute_props),
+        .map(|node| {
+            let local = node.local.unwrap_or_default();
+            RvoExportNode {
+                name: node.name.as_ptr(),
+                parent: node.parent,
+                translation: local.translation.to_array().map(f64::from),
+                rotation: local.rotation.to_array().map(f64::from),
+                scaling: local.scale.to_array().map(f64::from),
+                authored_transform: i32::from(node.local.is_none()),
+                props: range(node.props),
+                attribute_kind: node.attribute_kind,
+                attribute_name: node.attribute_name.as_ptr(),
+                attribute_props: range(node.attribute_props),
+            }
         })
         .collect();
     let material_textures: Vec<Vec<RvoExportMaterialTexture>> = scene

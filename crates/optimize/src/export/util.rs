@@ -3,6 +3,13 @@
 use std::ffi::CString;
 
 use glam::Mat4;
+use review_model::{GltfNode, ModelData};
+
+/// What the glTF `source` was read from said of node `index`; `None` for any
+/// other source.
+pub(crate) fn gltf_node(source: &ModelData, index: Option<usize>) -> Option<&GltfNode> {
+    source.gltf.as_deref()?.nodes.get(index?)
+}
 
 /// A C string from `text`, falling back to `fallback` when the text is empty or
 /// contains an interior NUL (which a name read from a file legitimately might).

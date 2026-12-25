@@ -14,7 +14,7 @@
 //! trait spread across four crates.
 
 use review_localization::{Key, tr};
-use review_optimize::{ExportNote, OpKind, OptError, OptWarning, RebindReport, StackRepairs};
+use review_optimize::{ExportNote, Lost, OpKind, OptError, OptWarning, RebindReport, StackRepairs};
 
 use crate::keys::labels_opt as k;
 
@@ -239,13 +239,28 @@ pub fn explain_export_note(note: &ExportNote) -> String {
     let count = |value: usize| value as f64;
     match note {
         ExportNote::CaptureNotLoaded => tr(k::NOTE_CAPTURE_NOT_LOADED).into_owned(),
-        ExportNote::GltfIntoFbx => tr(k::NOTE_GLTF_INTO_FBX).into_owned(),
-        ExportNote::FbxIntoGlb => tr(k::NOTE_FBX_INTO_GLB).into_owned(),
+        ExportNote::GltfIntoFbx { lost } => k::note_gltf_into_fbx(lost_list(lost)),
+        ExportNote::CustomAttributesLeftOut { names } => k::NoteCustomAttributesLeftOut {
+            count: count(names.len()),
+            names: names.join(", "),
+        }
+        .text(),
+        ExportNote::FbxIntoGlb { lost } => k::note_fbx_into_glb(lost_list(lost)),
+        ExportNote::NotWritten { lost } => k::note_not_written(lost_list(lost)),
+        ExportNote::ExtensionsLeftOut { names } => k::NoteExtensionsLeftOut {
+            count: count(names.len()),
+            names: names.join(", "),
+        }
+        .text(),
+        ExportNote::PlainNodes { lost } => k::note_plain_nodes(lost_list(lost)),
+        ExportNote::GlbTriangles => tr(k::NOTE_GLB_TRIANGLES).into_owned(),
         ExportNote::GlbNoDeform => tr(k::NOTE_GLB_NO_DEFORM).into_owned(),
         ExportNote::GlbExtraColorSets => tr(k::NOTE_GLB_EXTRA_COLOR_SETS).into_owned(),
         ExportNote::GlbAxesMirrored => tr(k::NOTE_GLB_AXES_MIRRORED).into_owned(),
         ExportNote::DeformNotWrittenFlat => tr(k::NOTE_DEFORM_NOT_WRITTEN_FLAT).into_owned(),
         ExportNote::AnimationNotWrittenFlat => tr(k::NOTE_ANIMATION_NOT_WRITTEN_FLAT).into_owned(),
+        ExportNote::FlatNodesLeftOut { count: nodes } => k::note_flat_nodes_left_out(count(*nodes)),
+        ExportNote::HiddenPartsShown { count: parts } => k::note_hidden_parts_shown(count(*parts)),
         ExportNote::OrphanedAnimationLayers { count: layers } => {
             k::note_orphaned_animation_layers(count(*layers))
         }
@@ -270,10 +285,40 @@ pub fn explain_export_note(note: &ExportNote) -> String {
             k::note_nested_layered_textures(count(*textures))
         }
         ExportNote::ParentChainLooped => tr(k::NOTE_PARENT_CHAIN_LOOPED).into_owned(),
-        ExportNote::NonInvertibleTransform { node } => {
-            k::note_non_invertible_transform(node.clone())
+        ExportNote::Squashed { node, count: parts } => k::NoteSquashed {
+            count: count(*parts),
+            node: node.clone(),
         }
+        .text(),
     }
+}
+
+/// The things an export left behind, as a list in a sentence.
+fn lost_list(lost: &[Lost]) -> String {
+    let phrase = |lost: &Lost| {
+        tr(match lost {
+            Lost::Textures => k::LOST_TEXTURES,
+            Lost::MaterialSettings => k::LOST_MATERIAL_SETTINGS,
+            Lost::CustomProperties => k::LOST_CUSTOM_PROPERTIES,
+            Lost::FileInfo => k::LOST_FILE_INFO,
+            Lost::Pivots => k::LOST_PIVOTS,
+            Lost::Smoothing => k::LOST_SMOOTHING,
+            Lost::Creases => k::LOST_CREASES,
+            Lost::Holes => k::LOST_HOLES,
+            Lost::PolygonGroups => k::LOST_POLYGON_GROUPS,
+            Lost::HiddenEdges => k::LOST_HIDDEN_EDGES,
+            Lost::UvSetNames => k::LOST_UV_SET_NAMES,
+            Lost::DisplayLayers => k::LOST_DISPLAY_LAYERS,
+            Lost::SelectionSets => k::LOST_SELECTION_SETS,
+            Lost::SmoothPreview => k::LOST_SMOOTH_PREVIEW,
+            Lost::LoosePoints => k::LOST_LOOSE_POINTS,
+            Lost::Lights => k::LOST_LIGHTS,
+            Lost::Cameras => k::LOST_CAMERAS,
+            Lost::LodGroups => k::LOST_LOD_GROUPS,
+            Lost::SpecialObjects => k::LOST_SPECIAL_OBJECTS,
+        })
+    };
+    lost.iter().map(phrase).collect::<Vec<_>>().join(", ")
 }
 
 /// What to tell the user about a loaded preset's per-object overrides, one line

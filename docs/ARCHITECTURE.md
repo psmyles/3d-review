@@ -897,21 +897,26 @@ failed write never destroys what was there.
 ufbx_write (suffixed siblings in one file or one file per level, rebuilt or
 flattened hierarchy), giving back **every source property the stack did not
 change**: the authored node graph (props, pivots, rotation order, inherit type,
-geometric transforms, user properties with the `U` flag; ufbx's synthetic helper
-nodes are skipped and their children re-parented), bones / lights / cameras /
-nulls / LOD groups, materials as authored (Lambert / Phong / custom shading
-model, every prop, textures with their paths as authored, embedded content,
-layered textures — a source without a capture gets Phong with
+geometric transforms, user properties with the `U` flag; the nodes ufbx adds are
+left out, and what it moved onto a scale helper goes back on its node), bones /
+lights / cameras / nulls / LOD groups, materials as authored (Lambert / Phong /
+custom shading model, every prop, textures with their paths as authored, embedded
+content, layered textures — a source without a capture gets Phong with
 `ShininessExponent = (10·smoothness)²` and `ReflectionFactor = metallic`), quads
 and n-gons wherever no operation rebuilt the buffer, every color set and topology
 layer, authored tangents (synthesized ones are not written), skins with their
 authored cluster matrices, extra layers, DQ weights and bind poses, blend shapes,
 the authored animation curves of every animated property, display layers,
 selection sets, and the scene settings and metadata. The FBX version is always
-7700. `ExportReport.notes` lists only genuine losses: a level written as
-triangles because a simplify rebuilt it, an unmapped animation target, an export
-issued before the capture landed. Output is written in the source file's own
-unit (`UnitScale`), since import normalizes every file to meters.
+7700. `ExportReport.notes` says what a file could not hold, once for the whole
+export and only when the source had it: `losses.rs` compares the source with what
+the file type and the layout have a place for, and a builder adds what only it
+can see (an animation curve with nothing to drive). What an operation did away
+with is not a loss of the export. Output is written in the source file's own
+unit (`UnitScale`), since import normalizes every file to meters. A glTF source
+has no capture: every node is written all the same, named and placed as the glTF
+stored it, a light or a camera as an empty, and the `extras` of its nodes, meshes
+and materials go out as user properties (`user_props.rs`).
 
 `unwrap/` is the Unwrap operation, a seams / unfold / layout pipeline of our
 own that uses the vendored xatlas only to pack (`xatlas/`, whose `ffi.rs` is
@@ -974,9 +979,12 @@ material, each primitive's vertices compacted in first-use order, `COLOR_0` in
 the format `GltfSource` recorded (`f32` for a colour the stack made), the custom
 attributes in their own types unless `strip_custom_attributes`, and a glTF
 source's materials, textures, samplers and images verbatim (images in the
-binary chunk are re-homed in this file's). The LOD layout is the FBX one: level
-roots renamed `<name>_LOD<n>`, further levels on copies of the root-to-mesh path
-beside the root, the authored lower levels of a generated chain left out. A
+binary chunk are re-homed in this file's). `export/tree.rs` plans the nodes of
+both kinds of file: which of the source's are written, under which parent and by
+what name, and where each level goes - level roots renamed `<name>_LOD<n>`,
+further levels on copies of the root-to-mesh path beside the root, the authored
+lower levels of a generated chain left out. The nodes ufbx adds stay in a glb,
+whose transforms are relative to them and whose format has no inherit type. A
 vertex still bit-identical to its source corner (`LevelCarry::source_corner`) is
 written with the values the file stored (`GltfVertices`); only one an operation
 changed is taken back out of world space and turned V-down. A primitive gets a UV

@@ -15,7 +15,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 
-use review_model::{ComponentType, ModelData};
+use glam::{Mat4, Vec3};
+use review_model::{ComponentType, ModelData, SceneNode};
 use review_optimize::{
     CancelToken, ExportFileType, ExportOptions, GlbTangents, HierarchyMode, LodLevel, LodPackaging,
     LodParams, OpKind, OptError, OptStack, ReduceParams, TargetMode, WeldParams, export,
@@ -296,28 +297,17 @@ fn custom_attributes_can_be_left_out() {
     );
 }
 
+/// Where every corner of `model` is, in the order its triangles name them.
+fn corners(model: &ModelData) -> Vec<Vec3> {
+    let position = |&index: &u32| model.vertices[index as usize].position;
+    model.indices.iter().map(position).collect()
+}
+
 #[test]
 fn an_fbx_is_written_in_gltf_axes() {
     let Some(source) = common::fixture("monkey.fbx") else {
         return;
     };
-    let options = ExportOptions {
-        hierarchy: HierarchyMode::Rebuild,
-        ..glb()
-    };
-    let written = load(
-        &write(
-            &source,
-            &no_op(),
-            &options,
-            &temp_dir("glb_fbx"),
-            "monkey.glb",
-        )[0],
-    );
-    let (Some(before), Some(after)) = (source.bounds, written.bounds) else {
-        panic!("both have bounds");
-    };
-    // The same extent, turned from the file's axes into glTF's.
     let axes = source
         .stats
         .source_axes
@@ -325,14 +315,103 @@ fn an_fbx_is_written_in_gltf_axes() {
     let rotation = axes
         .rotation_to(review_import::gltf::AXES)
         .expect("a rotation, not a mirror");
-    let turned = (rotation * before.size()).abs();
-    assert!(
-        (turned - after.size()).abs().max_element() < 1.0e-4 * turned.max_element(),
-        "{turned} vs {}",
-        after.size()
+    // The turn is on the root of a rebuilt file and in the geometry of a flat
+    // one: either way the model stands as it did.
+    let turned: Vec<Vec3> = corners(&source)
+        .iter()
+        .map(|&corner| rotation * corner)
+        .collect();
+    let dir = temp_dir("glb_fbx");
+    for hierarchy in [HierarchyMode::Rebuild, HierarchyMode::FlatBaked] {
+        let options = ExportOptions { hierarchy, ..glb() };
+        let name = format!("{hierarchy:?}.glb");
+        let written = load(&write(&source, &no_op(), &options, &dir, &name)[0]);
+        let back = corners(&written);
+        assert_eq!(back.len(), turned.len(), "{hierarchy:?}");
+        for (back, turned) in back.iter().zip(&turned) {
+            assert!(
+                back.abs_diff_eq(*turned, 1.0e-4),
+                "{hierarchy:?}: a corner is at {back}, not {turned}"
+            );
+        }
+        assert_eq!(written.materials.len(), source.materials.len());
+    }
+}
+
+/// A flat file is the meshes and nothing else, each a root of its own whose
+/// geometry is where the scene had it.
+#[test]
+fn a_flat_glb_is_the_meshes_where_they_were() {
+    let source = hierarchy();
+    let options = ExportOptions {
+        hierarchy: HierarchyMode::FlatBaked,
+        ..glb()
+    };
+    let dir = temp_dir("glb_flat");
+    let written = load(&write(&source, &no_op(), &options, &dir, "h.glb")[0]);
+    let nodes: Vec<_> = written
+        .nodes
+        .iter()
+        .map(|node| (node.name.as_str(), node.parent, node.transform))
+        .collect();
+    assert_eq!(
+        nodes,
+        [
+            ("mirror", None, Mat4::IDENTITY),
+            ("panel", None, Mat4::IDENTITY)
+        ]
     );
-    assert_eq!(written.stats.triangle_count, source.stats.triangle_count);
-    assert_eq!(written.materials.len(), source.materials.len());
+    let (back, before) = (corners(&written), corners(&source));
+    assert_eq!(back.len(), before.len());
+    for (back, before) in back.iter().zip(&before) {
+        assert!(
+            back.abs_diff_eq(*before, 1.0e-6),
+            "a corner is at {back}, was at {before}"
+        );
+    }
+}
+
+/// A part with a chain of its own inside a level that the generated chain
+/// replaces is not one of that level's meshes, so it is written.
+#[test]
+fn a_chain_inside_a_replaced_level_is_still_written() {
+    let mut source = hierarchy();
+    source.nodes[1].name = "Wall_LOD0".to_owned();
+    source.nodes[2].name = "Sign_LOD0".to_owned();
+    source.nodes[2].parent = Some(3);
+    source.nodes.push(SceneNode {
+        name: "Wall_LOD1".to_owned(),
+        parent: Some(0),
+        transform: source.nodes[0].transform,
+        ..SceneNode::default()
+    });
+    let mut stack = no_op();
+    stack.push_op(OpKind::SimplifyLod(LodParams {
+        levels: vec![LodLevel::default()],
+        ..LodParams::default()
+    }));
+    let dir = temp_dir("glb_nested_chain");
+    let written = load(&write(&source, &stack, &glb(), &dir, "h.glb")[0]);
+    let mut listed: Vec<String> = written
+        .nodes
+        .iter()
+        .map(|node| match node.parent {
+            Some(parent) => format!("{} < {}", node.name, written.nodes[parent].name),
+            None => node.name.clone(),
+        })
+        .collect();
+    listed.sort();
+    assert_eq!(
+        listed,
+        [
+            "Sign_LOD0 < Wall_LOD1",
+            "Sign_LOD1 < Wall_LOD1",
+            "Wall_LOD0 < rig",
+            "Wall_LOD1 < rig",
+            "Wall_LOD1 < rig",
+            "rig"
+        ]
+    );
 }
 
 /// How many triangles of `model` face away from every one of their own normals.
