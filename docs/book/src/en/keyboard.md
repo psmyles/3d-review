@@ -1,8 +1,8 @@
 # Keyboard and mouse
 
 File commands use the key your computer normally uses for them: `Ctrl` on
-Windows and `Cmd` on macOS. We call that the primary modifier, and the labels
-on screen show whichever one applies to you.
+Windows and Linux, and `Cmd` on macOS. We call that the primary modifier, and the
+labels on screen show whichever one applies to you.
 
 ## Mouse
 
@@ -14,15 +14,19 @@ Double-clicking the empty view opens a file.
 
 In [Select mode](selection.md) a left **click** - a press and release that does
 not move - picks whatever is under the pointer, while left-**drag** still turns
-the camera. Ctrl-click adds or removes a part, and Shift-click adds one.
+the camera. Primary-click adds or removes a part, and Shift-click adds one.
 
 **UV and Texture viewports** - left-drag slides, right-drag zooms, and the
 wheel zooms.
 
 Pinching on a trackpad zooms in all three.
 
-Right-click any tool button in the toolbar or status bar to open its options
-panel.
+**Outliner** - Primary-click adds a row to the selection or takes it out, and
+Shift-click takes every row up to the one you click. Primary-click on a part's eye
+shows only that part; the same again brings the others back.
+
+**Tool buttons** - right-click one to open its options. Not every button has some:
+those that do say so when you point at them.
 
 ## Keys
 
@@ -33,11 +37,12 @@ panel.
 - `I` - show or hide the stats card.
 - `G` - show or hide the grid.
 - `F` - frame the model, or the selected part. In Aud, with a finding picked,
-  frame the parts it marks.
+  frame the parts it marks. In UV and Tex, fit the layout or the image to the
+  view.
 - `Q` - switch between turning the camera and
   [selecting by clicking](selection.md). While the right mouse button is held it
   keeps its flying meaning instead, and moves you down.
-- `R` - put the camera back where it started. In UV and Tex, refit the image.
+- `R` - put the camera back where it started. In UV and Tex, the same as `F`.
 - `W` `A` `S` `D` `Q` `E` - fly the camera, while the right mouse button is
   held.
 
@@ -45,6 +50,14 @@ panel.
 
 - `Space` - play or pause the selected animation.
 - `,` / `.` - step one frame back or forward.
+
+### The Outliner
+
+These work after you click a row, or while the pointer is over the panel.
+
+- Up / Down arrow - select the row above or below.
+- Left arrow - fold the selected row, or go up to the one it is attached to.
+- Right arrow - unfold the selected row, or go down to the first one inside it.
 
 ### Everything else
 
@@ -64,6 +77,8 @@ panel.
 - Primary + `W` - close the viewer.
 - Primary + `Z` - undo.
 - Primary + `Y`, or Primary + Shift + `Z` - redo.
+- Primary + `+` or `-` - make the buttons, panels and text larger or smaller.
+  Primary + `0` brings them back to their normal size.
 
 ## What undo covers
 

@@ -32,7 +32,7 @@ Clicking a row selects that part. The part lights up in the view, the
 Inspector shows its details, and the bounding box and `F` framing follow it.
 The arrow keys move up and down the rows.
 
-Hold the primary modifier (`Ctrl` on Windows, `Cmd` on macOS) while clicking to
+Hold the primary modifier (`Ctrl`, or `Cmd` on a Mac) while clicking to
 add a row to the selection or take it back out, and Shift to take every row
 between the last one you clicked and this one. You can build the same selection
 by [clicking in the viewport](selection.md), and mix the two freely.
