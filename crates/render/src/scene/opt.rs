@@ -340,13 +340,17 @@ impl SceneGpu {
     /// Carried across the release like the ghost wireframe, so a steady frame
     /// rebuilds neither.
     fn sync_ghost(&mut self, scene: &SceneFrame<'_>) -> GpuResult<()> {
-        self.sync_unique_parts(scene.model, scene.model_revision, scene.debug.material_mode);
+        self.sync_unique_parts(
+            scene.model,
+            scene.model_revision,
+            scene.look.debug.material_mode,
+        );
         // The ghost is drawn in its bind pose: no pose is ever handed over for it.
         self.sync_mesh(
             scene.model,
             scene.model_revision,
-            scene.debug.uv_channel,
-            scene.debug.material_mode,
+            scene.look.debug.uv_channel,
+            scene.look.debug.material_mode,
             false,
         )?;
         let slot = &mut self.active;
@@ -372,7 +376,7 @@ impl SceneGpu {
             scene.model,
             scene.model_revision,
             scene.hidden_meshes,
-            scene.debug.material_mode,
+            scene.look.debug.material_mode,
         )
     }
 

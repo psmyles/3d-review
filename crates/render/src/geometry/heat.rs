@@ -12,10 +12,18 @@ use review_model::ModelData;
 use review_model::measure::{SurfaceMeasure, node_bounds};
 
 use crate::HeatMap;
+use crate::config::scene_colors::{self, display_rgb};
 use crate::scene::SceneVertex;
 
 use super::deform::corner_deform;
 use super::vertex::push_shaded_vertex;
+
+/// The ramp every map is drawn on: below the target, on it, above it.
+const STOPS: [[f32; 3]; 3] = [
+    display_rgb(scene_colors::HEAT_LOW),
+    display_rgb(scene_colors::HEAT_TARGET),
+    display_rgb(scene_colors::HEAT_HIGH),
+];
 
 /// Blend the three ramp stops at `x` in `-1..=1` (low → on target → high).
 pub(crate) fn heat_ramp(stops: [[f32; 3]; 3], x: f32) -> [f32; 3] {
@@ -148,7 +156,6 @@ pub(crate) fn heat_vertices(
     model: &ModelData,
     lanes: &[[u32; 4]],
     heat: HeatMap,
-    stops: [[f32; 3]; 3],
 ) -> Vec<SceneVertex> {
     if !heat.is_active() {
         return Vec::new();
@@ -185,8 +192,8 @@ pub(crate) fn heat_vertices(
     let mut vertices = Vec::with_capacity(model.vertices.len());
     for (index, vertex) in model.vertices.iter().enumerate() {
         let (rgb, alpha) = match corner_faces[index] {
-            0 => (stops[1], 0.0),
-            faces => (heat_ramp(stops, corner_sum[index] / faces as f32), 1.0),
+            0 => (STOPS[1], 0.0),
+            faces => (heat_ramp(STOPS, corner_sum[index] / faces as f32), 1.0),
         };
         push_shaded_vertex(
             &mut vertices,
@@ -242,19 +249,18 @@ mod tests {
             target: 1024.0,
             tolerance: 2.0,
         };
-        let stops = [[0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]];
         let values = face_values(&model, heat);
         let (first, second) = (values[0].expect("measured"), values[1].expect("measured"));
         assert!(second > first, "the second face is the denser");
 
-        let vertices = heat_vertices(&model, &[], heat, stops);
+        let vertices = heat_vertices(&model, &[], heat);
         let color = |index: usize| {
             let [r, g, b, _] = vertices[index].vertex_color;
             [r, g, b]
         };
-        assert_eq!(color(0), heat_ramp(stops, first), "only the first face");
-        assert_eq!(color(3), heat_ramp(stops, second), "only the second face");
-        let mean = heat_ramp(stops, (first + second) * 0.5);
+        assert_eq!(color(0), heat_ramp(STOPS, first), "only the first face");
+        assert_eq!(color(3), heat_ramp(STOPS, second), "only the second face");
+        let mean = heat_ramp(STOPS, (first + second) * 0.5);
         assert_eq!(color(1), mean, "on the shared edge");
         assert_eq!(color(2), mean, "on the shared edge");
     }

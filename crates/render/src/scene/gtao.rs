@@ -48,10 +48,10 @@ impl SceneGpu {
     /// turning the view off showed the occlusion from before the camera last moved,
     /// and after a resize, targets nothing had ever written.
     pub(super) fn gtao_active(&self, scene: &SceneFrame<'_>) -> bool {
-        scene.gtao.enabled
+        scene.look.gtao.enabled
             && self.active.has_mesh()
             && !flat_display(scene)
-            && !scene.debug.overdraw.is_active()
+            && !scene.look.debug.overdraw.is_active()
     }
 
     /// Decide what this frame's occlusion should do — average another sample into the
@@ -100,7 +100,7 @@ impl SceneGpu {
         targets: &'t TargetSet,
         scene_uniforms: &SceneUniforms,
     ) -> &'t ColorTarget {
-        let gtao = scene.gtao;
+        let gtao = scene.look.gtao;
         let plan = targets.ao_plan;
         let output = targets.ao_output(gtao.quality);
         if !plan.run {
@@ -111,7 +111,7 @@ impl SceneGpu {
 
         let uniforms = build_gtao_uniforms(
             camera,
-            scene.projection,
+            scene.look.projection,
             gtao,
             targets.gtao_raw_size(),
             plan,
@@ -158,7 +158,7 @@ impl SceneGpu {
                 Some((&mesh.indices, mesh.ranges.as_slice()))
             };
             if let Some((index, ranges)) = list {
-                let pipeline = if scene.debug.render_backfaces {
+                let pipeline = if scene.look.debug.render_backfaces {
                     &self.gtao_gbuffer_double_sided
                 } else {
                     &self.gtao_gbuffer_pipeline

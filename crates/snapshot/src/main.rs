@@ -23,6 +23,7 @@ mod cli;
 mod compare;
 mod inputs;
 mod inspect;
+mod look;
 mod sheet;
 
 use std::process::ExitCode;
@@ -33,8 +34,8 @@ use review_model::glob::GlobSet;
 use review_model::naming::collider_nodes;
 
 use crate::capture::Capture;
-use crate::cli::Look;
 use crate::compare::NormalError;
+use crate::look::{Look, LookOptions};
 use crate::sheet::Row;
 
 /// Warnings and errors, to standard error. Without a logger the `log` facade drops
@@ -174,17 +175,19 @@ fn run() -> Result<()> {
     let mut capture = Capture::new(
         args.size,
         args.chrome,
-        args.background,
-        args.transparent,
-        args.grid,
-        args.skeleton,
+        LookOptions {
+            background: args.background,
+            transparent: args.transparent,
+            grid: args.grid,
+            skeleton: args.skeleton,
+            checker_tiling: args.checker_square.map_or(16.0, |square| {
+                1.0 / (review_render::CHECKER_SQUARES * square * args.uv_density)
+            }),
+            uv_density: args.uv_density,
+            index: args.index,
+        },
         args.curve_style,
     )?;
-    capture.uv_density = args.uv_density;
-    capture.index = args.index;
-    if let Some(square) = args.checker_square {
-        capture.checker_tiling = 1.0 / (review_render::CHECKER_SQUARES * square * args.uv_density);
-    }
     let columns: Vec<String> = args.views.iter().map(|view| view.name.clone()).collect();
     let cameras_for = |capture: &Capture, index: usize| -> Vec<_> {
         args.views

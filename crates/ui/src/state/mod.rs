@@ -2,17 +2,17 @@
 //!
 //! Per invariant 2 this crate holds plain values + displayed stats and emits
 //! [`UiOutput`] *intents*; it never owns or mutates renderer/model internals.
-//! [`sync_debug_state`] funnels the panel values into the
-//! [`SceneDebugOptions`] the renderer reads.
 //!
 //! ## Layout
 //!
-//! [`UiState`] itself is here, with the slider ranges and the debug-state funnel.
+//! [`UiState`] itself is here, with the slider ranges.
 //! Its parts are grouped below, one module per concern: [`view`], [`panels`],
 //! [`texture_view`], [`animation`], [`outliner`], [`panels_open`] and [`caches`]
 //! — the same split `opt_state` already had — plus [`remembered`], which turns
-//! the option-window values into the text **Remember settings** saves, and
-//! [`view_rules`], which says which view settings the view on screen overrides.
+//! the option-window values into the text **Remember settings** saves,
+//! [`scene_look`], which turns the settings into what the renderer draws the 3D
+//! views with, and [`view_rules`], which says which of them the view on screen
+//! overrides.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -20,9 +20,9 @@ use std::sync::Arc;
 
 use review_model::{AttachedAnimation, Bounds, MeshGroupStats, ModelData, ModelStats, StatsScope};
 use review_render::{
-    ActiveMaterial, AntiAliasing, BoundingBoxScope, EnvironmentSettings, GtaoSettings,
-    MaterialEdit, MaterialSnapshot, SceneDebugOptions, Selection, ShadingMode, TonemapSettings,
-    UvShadingMode, ViewportBackground, selection_bounds,
+    ActiveMaterial, AntiAliasing, EnvironmentSettings, GtaoSettings, MaterialEdit,
+    MaterialSnapshot, Selection, ShadingMode, TonemapSettings, UvShadingMode, ViewportBackground,
+    selection_bounds,
 };
 
 use crate::aud_state::{AudUiState, AuditIntent};
@@ -35,6 +35,7 @@ mod outliner;
 mod panels;
 mod panels_open;
 mod remembered;
+mod scene_look;
 mod selection;
 mod texture_view;
 mod view;
@@ -45,6 +46,7 @@ pub use caches::*;
 pub use outliner::*;
 pub use panels::*;
 pub use panels_open::*;
+pub use scene_look::DebugToggles;
 pub(crate) use selection::SelectionKind;
 pub use selection::{SelectMode, apply_pick};
 pub use texture_view::*;
@@ -212,7 +214,9 @@ pub enum MenuIntent {
 #[derive(Debug, Clone)]
 pub struct UiState {
     pub mode: WorkspaceMode,
-    pub debug: SceneDebugOptions,
+    /// The toolbar's material and overlay switches. How each is drawn is its
+    /// panel's state, below; the two meet in [`Self::scene_look`].
+    pub debug: DebugToggles,
     pub shading_mode: ShadingMode,
     pub projection_mode: ViewProjectionMode,
     /// The 3D cameras' field of view and gesture speeds, edited by the Camera
@@ -299,27 +303,24 @@ pub struct UiState {
     /// [`AnimationUiState::show_curves`].
     pub curves: CurvesPanelState,
     pub vertex_colors: VertexColorPanelState,
-    /// Scene antialiasing (MSAA level). Read straight by the viewport callback —
-    /// not a debug option — and edited by the Anti Aliasing panel.
+    /// Scene antialiasing (MSAA level), edited by the Anti Aliasing panel.
     pub anti_aliasing: AntiAliasing,
     /// What this build and the active adapter can do — established once at
     /// startup and read-only afterwards (see [`Capabilities`]).
     pub capabilities: Capabilities,
-    /// Image-based lighting / environment selection. Read straight by the
-    /// viewport callback (not a debug option) and edited by the Environment
+    /// Image-based lighting / environment selection, edited by the Environment
     /// panel. Default is IBL on, HDR 01, no background (see [`EnvironmentSettings`]).
     pub environment: EnvironmentSettings,
-    /// Ambient occlusion (GTAO) settings. Read straight by the viewport
-    /// callback and edited by the Ambient Occlusion panel; the AO status-bar
-    /// button toggles `gtao.enabled`. Default is on (see [`GtaoSettings`]).
+    /// Ambient occlusion (GTAO) settings, edited by the Ambient Occlusion panel;
+    /// the AO status-bar button toggles `gtao.enabled`. Default is on (see
+    /// [`GtaoSettings`]).
     pub gtao: GtaoSettings,
-    /// Tone-mapping settings. Read straight by the viewport callback (not a debug
-    /// option) and edited by the Tonemapper panel; the status-bar tonemapper button
-    /// toggles `tonemap.enabled`. Default is on with Khronos PBR Neutral (see
-    /// [`TonemapSettings`]).
+    /// Tone-mapping settings, edited by the Tonemapper panel; the status-bar
+    /// tonemapper button toggles `tonemap.enabled`. Default is on with Khronos PBR
+    /// Neutral (see [`TonemapSettings`]).
     pub tonemap: TonemapSettings,
-    /// Viewport background fill preset, read straight by the viewport callback. The
-    /// status-bar Background button left-clicks to cycle the presets and right-clicks
+    /// Viewport background fill preset. The status-bar Background button
+    /// left-clicks to cycle the presets and right-clicks
     /// to open the Background options panel. Default is black; the IBL skybox
     /// (Environment → show background) overrides it when shown.
     pub viewport_background: ViewportBackground,
@@ -479,7 +480,7 @@ impl Default for UiState {
             about: crate::AboutState::default(),
             log: crate::LogWindowState::default(),
             mode: WorkspaceMode::ThreeD,
-            debug: SceneDebugOptions::default(),
+            debug: DebugToggles::default(),
             shading_mode: ShadingMode::Shaded,
             projection_mode: ViewProjectionMode::Perspective,
             camera: CameraPanelState::default(),
@@ -904,58 +905,6 @@ impl UiState {
         self.outliner.ensure_tree(model);
         self.outliner.children.get(node).map_or(0, Vec::len)
     }
-}
-
-/// Copy the panel values into the [`SceneDebugOptions`] the renderer reads.
-/// Called once per frame before the overlay is drawn.
-pub(crate) fn sync_debug_state(state: &mut UiState) {
-    state.debug.shading_mode = state.shading_mode;
-    state.debug.show_grid = state.show_grid;
-    state.debug.uv_checker_texture = state.uv_checker.texture;
-    state.debug.uv_checker_tiling = state.uv_checker.tiling();
-    state.debug.uv_channel = state.uv_checker.uv_channel;
-    state.debug.vertex_color_mode = state.vertex_colors.mode;
-    state.debug.indexed_color = review_render::IndexedColor {
-        channel: state.vertex_colors.index_channel.min(3),
-        srgb: state.vertex_colors.index_srgb,
-    };
-    state.debug.face_normal_length = state.face_normals.length;
-    state.debug.vertex_normal_length = state.vertex_normals.length;
-    state.debug.face_normal_color = theme::color32_to_rgba(state.face_normals.color);
-    state.debug.vertex_normal_color = theme::color32_to_rgba(state.vertex_normals.color);
-    state.debug.uv_seam_color = theme::color32_to_rgba(state.uv_seams.color);
-    // A reload can shrink the UV-set list under a channel the panel still points
-    // at; the renderer falls back to `Vertex::uv` for an out-of-range channel, so
-    // clamping here is what keeps the panel's readout honest about that.
-    if !state.uv_sets.is_empty() && state.uv_seams.uv_channel >= state.uv_sets.len() as u32 {
-        state.uv_seams.uv_channel = 0;
-    }
-    state.debug.uv_seam_channel = state.uv_seams.uv_channel;
-    state.debug.wireframe_color = theme::color32_to_rgba(state.wireframe.color);
-    state.debug.wireframe_width = state.wireframe.width;
-    state.debug.wire_mesh_color = theme::color32_to_rgba(state.colliders.color);
-    state.debug.bounding_box_color = theme::color32_to_rgba(state.bounding_box.color);
-    state.debug.bounding_box_scope = match state.bounding_box.scope {
-        BoundsScope::AllMeshes => BoundingBoxScope::AllMeshes,
-        BoundsScope::OnlySelection => BoundingBoxScope::OnlySelection,
-        BoundsScope::VisibleOnly => BoundingBoxScope::VisibleOnly,
-    };
-    state.debug.bounding_box_selection = state.selection;
-    state.debug.hover_color = {
-        let [r, g, b, _] = theme::color32_to_rgba(theme::color::HOVER_HIGHLIGHT);
-        [r, g, b, theme::color::HOVER_FILL_OPACITY]
-    };
-    // The skeleton bakes its tints into vertex colours, so the hover one goes
-    // over opaque — the overlay's own fill alpha is applied on top of it.
-    state.debug.skeleton_hover_color = {
-        let [r, g, b, _] = theme::color32_to_rgba(theme::color::HOVER_HIGHLIGHT);
-        [r, g, b, 1.0]
-    };
-    state.debug.skeleton_joint_scale = state.skeleton.scale;
-    state.debug.skeleton_color = theme::color32_to_rgba(state.skeleton.color);
-    // The selected-bone tint reuses the viewport's selection color, so a bone
-    // highlights the same hue as a selected mesh part.
-    state.debug.skeleton_selected_color = theme::color32_to_rgba(theme::color::SELECTION_OUTLINE);
 }
 
 #[cfg(test)]

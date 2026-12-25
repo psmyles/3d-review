@@ -31,7 +31,7 @@ use review_audit::{AuditError, AuditInput, AuditProfile, AuditReport, RunOptions
 use review_model::{CancelToken, ModelData, SourceExtras};
 use review_ui::{ActivityId, AuditIntent};
 
-pub(crate) use highlight::{AUDIT_PICK_TOLERANCE_POINTS, offender_near};
+pub(crate) use highlight::{AUDIT_PICK_TOLERANCE_POINTS, AuditHighlight, offender_near};
 pub(crate) use profile::restore_saved_profile;
 
 use crate::events::UserEvent;

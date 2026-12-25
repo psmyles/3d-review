@@ -29,12 +29,12 @@ use super::gpu_types::{
 /// untone-mapped, so a wireframe would look different for a material it does not
 /// draw. `ui`'s `UiState::flat_view` is the same rule, for the chrome.
 pub(super) fn flat_display(frame: &SceneFrame<'_>) -> bool {
-    !matches!(frame.debug.shading_mode, ShadingMode::Wireframe)
+    !matches!(frame.look.debug.shading_mode, ShadingMode::Wireframe)
         && (matches!(
-            frame.debug.active_material,
+            frame.look.debug.active_material,
             ActiveMaterial::Buffers | ActiveMaterial::SkinWeights
-        ) || frame.debug.heat_map.is_active()
-            || frame.debug.vertex_color_buffer())
+        ) || frame.look.debug.heat_map.is_active()
+            || frame.look.debug.vertex_color_buffer())
 }
 
 /// Build the composite pass's [`PostUniforms`] from the live settings. With
@@ -165,7 +165,7 @@ impl LineWidths {
         Self {
             wireframe: line_uniforms(
                 target_size,
-                scene.debug.wireframe_width,
+                scene.look.debug.wireframe_width,
                 scene.pixels_per_point,
             ),
             overlay: line_uniforms(target_size, OVERLAY_LINE_WIDTH, scene.pixels_per_point),

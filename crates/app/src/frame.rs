@@ -18,20 +18,25 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use review_model::ModelData;
+use review_audit::DiagnosticView;
+use review_model::{Bounds, ModelData};
 use review_render::{
-    ActiveMaterial, CameraProjection, GpuError, OptSceneFrame, OptView, ProcessedModelRef,
-    Renderer, SceneFrame, SceneViewport, TexBackground, TexImage, TrajectoryOverlay, UvFrame,
-    UvTexture,
+    ActiveMaterial, AuditOverlay, DecodedImage, Frame, Gpu, GpuError, GpuResult, OptSceneFrame,
+    OptView, PresentStatus, ProcessedModelRef, Renderer, SceneFrame, SceneLook, SceneViewport,
+    SelectionView, TexBackground, TexImage, TrajectoryOverlay, TrajectoryStyle, UvAuditOverlay,
+    UvFrame, UvShadingMode, UvTexture,
 };
 use review_ui::{
-    ComparisonSide, NoticeKind, OptLayout, OptOverlayLevel, OptOverlayView, TextureBackground,
-    UiOutput, WorkspaceMode, draw_overlay, theme,
+    ComparisonSide, HoverTarget, NoticeKind, OptLayout, OptOverlayLevel, OptOverlayView,
+    TextureBackground, UiOutput, WorkspaceMode, draw_overlay, theme,
 };
 
 use crate::App;
+use crate::animation::AnimationSubsystem;
+use crate::audit::AuditHighlight;
 use crate::keys;
 use crate::loading::file_label;
+use crate::opt::OptSubsystem;
 use crate::prof;
 
 /// egui's texture changes that have not reached the renderer yet.
@@ -365,11 +370,10 @@ impl App {
         };
     }
 
-    /// Record and present the frame: resolve this frame's scene inputs from the
-    /// UI state, have the renderer draw the active workspace, paint the chrome
-    /// over it, present, and report any GPU fault. Returns when the CPU side of
-    /// the frame ended (for the gate), or `None` when there was nothing to draw
-    /// into.
+    /// Record and present the frame: resolve what the viewport shows, have the
+    /// renderer draw it, paint the chrome over it, present, and report any GPU
+    /// fault. Returns when the CPU side of the frame ended (for the gate), or `None`
+    /// when there was nothing to draw into.
     fn paint(
         &mut self,
         mut full_output: egui::FullOutput,
@@ -381,238 +385,11 @@ impl App {
         // change over once, and a frame that ends early must not take it along.
         self.undelivered_textures
             .bank(std::mem::take(&mut full_output.textures_delta));
-        let (backbuffer_width, backbuffer_height) =
-            self.gpu.as_ref().map_or((0, 0), review_render::Gpu::size);
-        // The synced scene inputs the renderer draws this frame (read before the
-        // disjoint renderer/gpu borrows below). `debug` carries show_grid / shading
-        // / overlay flags (synced during the egui pass); `projection` the
-        // perspective/orthographic toggle; the model + revision drive the mesh.
-        let mut debug = self.ui.debug;
-        let workspace_is_opt_uv =
-            self.ui.mode == WorkspaceMode::Opt && self.ui.opt.layout == OptLayout::Uv;
-        let opt_uv_set = self.ui.opt.shown_uv_set(self.ui.uv_checker.uv_channel);
-        // Aud's Issues view: the model in neutral clay, so a highlighted
-        // finding's severity colours are the only colour on it. It is a tile of
-        // its own, one choice with the material tiles (none of which is lit
-        // while it is), so overriding the material here contradicts nothing on
-        // the toolbar.
-        let issues_view = self.ui.shown_diagnostic() == Some(review_audit::DiagnosticView::Issues);
-        if issues_view {
-            debug.material_mode = review_render::MaterialMode::Standard;
-            debug.active_material = ActiveMaterial::Source;
-        }
-        // The diagnostic views, with the matching checks' own parameters so the
-        // map and the findings measure the same thing. Opt draws them too, over
-        // both meshes it compares, from the same toolbar setting; every other
-        // workspace has none (`shown_diagnostic`).
-        {
-            let stop = |token: egui::Color32| {
-                let [r, g, b, _] = token.to_normalized_gamma_f32();
-                [r, g, b]
-            };
-            debug.heat_map = self.audit_heat_map();
-            if debug.heat_map.is_active() {
-                debug.active_material = ActiveMaterial::Source;
-                debug.heat_ramp = [
-                    stop(theme::color::HEAT_LOW),
-                    stop(theme::color::HEAT_TARGET),
-                    stop(theme::color::HEAT_HIGH),
-                ];
-            }
-            // The Opt UV view shows the processed mesh under the checker, in the
-            // set its layout half lays out - unless a diagnostic view is up,
-            // which is a picture of its own.
-            if workspace_is_opt_uv && !debug.heat_map.is_active() {
-                debug.active_material = ActiveMaterial::UvChecker;
-                debug.uv_channel = opt_uv_set;
-            }
-            debug.overdraw = self.audit_overdraw_view();
-            if debug.overdraw.is_active() {
-                debug.overdraw_ramp = review_render::OverdrawRamp {
-                    stops: [
-                        stop(theme::color::OVERDRAW_1),
-                        stop(theme::color::OVERDRAW_2),
-                        stop(theme::color::OVERDRAW_3),
-                        stop(theme::color::OVERDRAW_4),
-                    ],
-                    empty: stop(theme::color::OVERDRAW_EMPTY),
-                };
-            }
-        }
-        let projection: CameraProjection = self.ui.projection_mode.into();
-        let environment = self.ui.environment;
-        let gtao = self.ui.gtao;
-        let tonemap = self.ui.tonemap;
-        let background = self.ui.viewport_background;
-        let anti_aliasing = self.ui.anti_aliasing;
-        let selection = self.ui.selection_view();
-        let hidden_meshes = self.surface_hidden_nodes();
-        let wire_meshes = self.wire_mesh_nodes();
-        let palette = self.ui.vertex_colors.palette.clone();
-        let selected_bones = self.ui.selected_bone_nodes();
-        let selected_nodes = self.ui.selected_node_set();
-        // The pick's preview, split by what it targets: the skeleton overlay
-        // decides whether a click would take a bone or a mesh part, so only one
-        // of the two is ever `Some`.
-        let (hover, hover_bone) = match self.ui.hover {
-            Some(review_ui::HoverTarget::Node(node)) => (Some(node as u32), None),
-            Some(review_ui::HoverTarget::Bone(bone)) => (None, Some(bone as u32)),
-            None => (None, None),
-        };
-        let workspace = self.ui.mode;
-        let uv_channel = self.ui.uv_view_channel;
-        // What the UV workspace lays out: the Outliner's mesh/group selection, or
-        // every visible node when there is none. Built only for that workspace.
-        let uv_nodes = if workspace == WorkspaceMode::Uv {
-            self.ui.uv_scope_nodes()
-        } else {
-            Vec::new()
-        };
-        // The texture picked in the Textures tab, which the UV workspace draws
-        // behind the layout until another is picked or `Esc` clears it. Cloned handles (a path and an `Arc`), so nothing of
-        // `self.ui` stays borrowed across the paint.
-        let uv_texture = (workspace == WorkspaceMode::Uv)
-            .then_some(self.ui.uv_texture.as_ref())
-            .flatten()
-            .and_then(|path| {
-                self.ui
-                    .texture_pool
-                    .iter()
-                    .find(|entry| &entry.path == path)
-            })
-            .map(|entry| (entry.path.clone(), Arc::clone(&entry.image)));
-        let uv_background = tex_background(self.ui.uv_background, full_output.pixels_per_point);
-        let uv_shading = self.ui.uv_shading_mode;
-        // The Tex viewport's draw inputs (background + placed image), resolved from
-        // the live UI state only in Texture mode. Built before the renderer borrow
-        // below; `pixels_per_point` converts the canvas/placement from egui points to
-        // physical pixels for the renderer's image draw.
-        let texture_draw = (workspace == WorkspaceMode::Texture)
-            .then(|| self.build_texture_draw(full_output.pixels_per_point));
+        let ppp = full_output.pixels_per_point;
+        let inputs = self.scene_inputs(ppp);
+        let contents = self.viewport_contents(ppp);
+        let scene = inputs.frame(&self.animation, &self.audit.highlight);
 
-        // The Opt workspace hands the renderer both meshes and lets it lay them
-        // out; every other workspace draws the source alone. The processed mesh
-        // goes through the same `SceneFrame` settings as the source, so shading,
-        // wireframe, normals, selection, AA, AO and tone mapping all apply to it
-        // unchanged.
-        let opt_revision = (workspace == WorkspaceMode::Opt)
-            .then(|| self.opt_processed_revision())
-            .flatten();
-        // The `Arc` is cloned so the borrow below outlives the `self` reborrow the
-        // renderer takes, exactly as the source model's is.
-        let opt_result = opt_revision
-            .and(self.opt.as_ref())
-            .and_then(|opt| opt.processed.clone());
-        // A run in flight publishes the level on screen as it improves it (level 0
-        // above the LOD fan-out, the shown level below it), and that is what the
-        // viewport shows until the run lands — so a rebuild or an unwrap is
-        // watched settling rather than waited out. Held as its own `Arc` for the same
-        // reason the result is: the borrow below outlives the `self` reborrow.
-        let opt_preview = opt_revision
-            .and(self.opt.as_ref())
-            .and_then(|opt| opt.level_mesh(self.ui.opt.active_lod));
-        // The chrome-free area the split lays its two views out in, in physical
-        // pixels. The UI measures it in points during the pass above; without it
-        // (the first frame, before the chrome has been laid out) the whole
-        // backbuffer stands in.
-        let gpu_size = (backbuffer_width, backbuffer_height);
-        let opt_viewport = self
-            .ui
-            .scene_viewport
-            .map(|rect| scene_viewport_px(rect, full_output.pixels_per_point, gpu_size))
-            .unwrap_or_else(|| SceneViewport::full(gpu_size));
-        let active_lod = self.ui.opt.active_lod;
-        let opt_layout = self.ui.opt.layout;
-        let opt_ghost = self.ui.opt.ghost_style;
-        // The chrome owns the ghost's colour (invariant 8) and shows the same one
-        // in the overlay legend; the renderer decides its alpha.
-        let ghost_tint = {
-            let [r, g, b, _] = theme::color::GHOST_XRAY.to_normalized_gamma_f32();
-            [r, g, b]
-        };
-        let opt_swap = self.ui.opt.side == ComparisonSide::Source;
-
-        let source_model = self.scene_model.clone();
-        let model: &ModelData = &source_model;
-        let model_revision = self.scene_revision;
-        // The evaluated pose, for the 3D workspace only: Opt compares static
-        // geometry and deliberately shows the bind pose. Borrowed as a disjoint
-        // field so it can outlive the renderer borrow below.
-        let pose =
-            (workspace.shows_pose() && self.animation.active).then_some(&self.animation.deform);
-        let pose_revision = self.animation.pose_revision;
-        let scene_bounds = self.ui.bounds;
-        // The selected clip's animation curves, narrowed to the selection. They
-        // exist only where the pose is drawn (`sync_animation_paths` drops them
-        // elsewhere — Opt shows the bind pose). Borrowed as a disjoint field, like
-        // the pose.
-        let shown_paths = self.shown_animation_paths();
-        let trajectories = self
-            .animation
-            .paths
-            .as_ref()
-            .map(|sampled| TrajectoryOverlay {
-                revision: self.animation.paths_revision,
-                paths: &sampled.paths,
-                shown: &shown_paths,
-                style: self.ui.curves.style(),
-            });
-
-        // The Aud focus's offenders, borrowed from the highlight `app` resolved.
-        // Only in the Issues view: a density or overdraw view is itself the
-        // picture of the finding, and a severity tint over it would misread as
-        // part of its ramp.
-        let highlight = &self.audit.highlight;
-        let audit_overlay = (issues_view && !highlight.is_empty()).then(|| {
-            let color = |token: egui::Color32| {
-                let [r, g, b, _] = token.to_normalized_gamma_f32();
-                [r, g, b, theme::color::AUDIT_FILL_OPACITY]
-            };
-            review_render::AuditOverlay {
-                revision: highlight.revision,
-                fills: [
-                    &highlight.fills[0],
-                    &highlight.fills[1],
-                    &highlight.fills[2],
-                ],
-                edges: [
-                    &highlight.edges[0],
-                    &highlight.edges[1],
-                    &highlight.edges[2],
-                ],
-                corner_dots: [
-                    &highlight.corner_dots[0],
-                    &highlight.corner_dots[1],
-                    &highlight.corner_dots[2],
-                ],
-                point_dots: [
-                    &highlight.point_dots[0],
-                    &highlight.point_dots[1],
-                    &highlight.point_dots[2],
-                ],
-                colors: [
-                    color(theme::color::SEVERITY_INFO),
-                    color(theme::color::SEVERITY_WARNING),
-                    color(theme::color::SEVERITY_ERROR),
-                ],
-                hidden_alpha: theme::color::AUDIT_HIDDEN_OPACITY,
-            }
-        });
-        // The Aud split's UV half: the focused rule's UV set, laid out for the
-        // objects it names, with its offending triangles tinted.
-        let aud_split = audit_overlay
-            .filter(|_| self.ui.aud.split())
-            .map(|overlay| {
-                (
-                    self.audit_uv_channel(),
-                    self.audit_focus_nodes(),
-                    review_render::UvAuditOverlay {
-                        revision: overlay.revision,
-                        fills: overlay.fills,
-                        colors: overlay.colors,
-                    },
-                )
-            });
         let renderer = self.renderer.as_mut()?;
         let gpu = self.gpu.as_mut()?;
         let egui_renderer = self.egui_renderer.as_mut()?;
@@ -631,136 +408,9 @@ impl App {
             // texture changes stay banked for the next frame that does draw.
             let mut frame = gpu.begin_frame()?;
 
-            // The renderer records its offscreen passes and leaves the composite for
-            // the swapchain pass below (§3.2).
-            let render_result = match workspace {
-                WorkspaceMode::Uv => renderer.render_uv_scene(
-                    &mut frame,
-                    &UvFrame {
-                        model,
-                        model_revision,
-                        channel: uv_channel,
-                        shading_mode: uv_shading,
-                        anti_aliasing,
-                        background: uv_background,
-                        selected_nodes: &uv_nodes,
-                        hidden_meshes: &hidden_meshes,
-                        texture: uv_texture.as_ref().map(|(path, image)| UvTexture {
-                            path: path.as_path(),
-                            image,
-                        }),
-                        pixels_per_point: full_output.pixels_per_point,
-                        audit: None,
-                    },
-                ),
-                WorkspaceMode::Texture => {
-                    let (image, background) = texture_draw.unwrap_or((None, TexBackground::Black));
-                    renderer.render_texture(&mut frame, image, background)
-                }
-                WorkspaceMode::ThreeD | WorkspaceMode::Opt | WorkspaceMode::Aud => {
-                    let scene_frame = SceneFrame {
-                        model,
-                        model_revision,
-                        debug,
-                        projection,
-                        environment,
-                        gtao,
-                        tonemap,
-                        anti_aliasing,
-                        selection,
-                        hidden_meshes: &hidden_meshes,
-                        wire_meshes: &wire_meshes,
-                        palette: &palette,
-                        selected_bones: &selected_bones,
-                        selected_nodes: &selected_nodes,
-                        hover,
-                        hover_bone,
-                        background,
-                        // The swapchain shows no alpha; a thumbnail is what wants it.
-                        transparent_background: false,
-                        pose,
-                        pose_revision,
-                        scene_bounds,
-                        pixels_per_point: full_output.pixels_per_point,
-                        audit: audit_overlay,
-                        trajectories,
-                    };
-                    if let Some((channel, nodes, overlay)) = aud_split.as_ref() {
-                        let uv = UvFrame {
-                            model,
-                            model_revision,
-                            channel: *channel,
-                            shading_mode: review_render::UvShadingMode::Wire,
-                            anti_aliasing,
-                            background: uv_background,
-                            selected_nodes: nodes,
-                            hidden_meshes: &hidden_meshes,
-                            texture: None,
-                            pixels_per_point: full_output.pixels_per_point,
-                            audit: Some(*overlay),
-                        };
-                        renderer.render_aud_split(&mut frame, &scene_frame, &uv, opt_viewport)
-                    } else if workspace == WorkspaceMode::Opt {
-                        // Read the cameras out before the call: the arguments are
-                        // evaluated after the `&mut renderer` receiver is borrowed.
-                        let source_camera = renderer.camera;
-                        let processed_camera = renderer.opt_camera;
-                        let processed = opt_preview
-                            .as_deref()
-                            .or_else(|| {
-                                opt_result
-                                    .as_ref()
-                                    .and_then(|result| result.lod(active_lod))
-                                    .map(|lod| &lod.model)
-                            })
-                            .zip(opt_revision)
-                            .map(|(model, revision)| ProcessedModelRef { model, revision });
-                        // The UV view's layout half: the mesh its 3D half shows.
-                        let opt_uv = (opt_layout == OptLayout::Uv).then(|| {
-                            let (uv_model, uv_revision) = processed
-                                .map_or((model, model_revision), |processed| {
-                                    (processed.model, processed.revision)
-                                });
-                            UvFrame {
-                                model: uv_model,
-                                model_revision: uv_revision,
-                                channel: opt_uv_set,
-                                shading_mode: uv_shading,
-                                anti_aliasing,
-                                background: uv_background,
-                                selected_nodes: &[],
-                                hidden_meshes: &hidden_meshes,
-                                texture: None,
-                                pixels_per_point: full_output.pixels_per_point,
-                                audit: None,
-                            }
-                        });
-                        renderer.render_opt_scene(
-                            &mut frame,
-                            &OptSceneFrame {
-                                base: scene_frame,
-                                processed,
-                                viewport: opt_viewport,
-                                view: match opt_layout {
-                                    OptLayout::Split => OptView::Split,
-                                    OptLayout::Uv => OptView::Uv,
-                                    OptLayout::Overlay => OptView::Overlay {
-                                        ghost: opt_ghost.into(),
-                                        swap: opt_swap,
-                                        tint: ghost_tint,
-                                    },
-                                },
-                                source_camera,
-                                processed_camera,
-                                uv: opt_uv,
-                            },
-                        )
-                    } else {
-                        renderer.render_scene(&mut frame, &scene_frame)
-                    }
-                }
-            };
-            if let Err(err) = render_result {
+            if let Err(err) =
+                draw_viewport(renderer, &mut frame, &scene, contents, self.opt.as_ref())
+            {
                 faults.push(GpuFault::Scene(err));
             }
             let refused = renderer.take_refused_textures();
@@ -771,12 +421,12 @@ impl App {
             // Ambient occlusion averages frames whenever the view holds still, and
             // asks for one more until it has converged (~0.4 s at 60 Hz, then it
             // stops on its own). This is a continuous-redraw source like a camera
-            // transition, but it cannot join the disjunction above: that runs before
-            // the render, so it would read the state from *before* this frame reset
-            // the average — and a one-off redraw, like the frame after a slider tick,
-            // would never schedule the follow-up that converges it. Requesting here
-            // routes it through the same coalescing path input events use, so it is
-            // paced to the refresh rate exactly as `camera_animating` is.
+            // transition, but it cannot join those in `schedule_next_frame`: that
+            // runs before the render, so it would read the state from *before* this
+            // frame reset the average — and a one-off redraw, like the frame after a
+            // slider tick, would never schedule the follow-up that converges it.
+            // Requesting here routes it through the same coalescing path input events
+            // use, so it is paced to the refresh rate exactly as those are.
             if renderer.is_ao_converging() {
                 self.redraw.requested = true;
             }
@@ -788,7 +438,7 @@ impl App {
                 egui_ctx,
                 full_output.shapes,
                 self.undelivered_textures.take(),
-                full_output.pixels_per_point,
+                ppp,
                 frame.size(),
             ) {
                 faults.push(GpuFault::Ui(err));
@@ -797,11 +447,11 @@ impl App {
             // The one swapchain pass: it owns the clear, replays whatever the
             // renderer composited, and then the chrome paints over that.
             frame.begin_swapchain_pass();
-            egui_renderer.paint(&frame, full_output.pixels_per_point);
+            egui_renderer.paint(&frame, ppp);
             // The CPU half of the gate's frame figure ends here: everything after
             // this is the present itself.
             before_present = gate_active.then(Instant::now);
-            if let review_render::PresentStatus::DeviceLost { reason } = frame.finish(vsync) {
+            if let PresentStatus::DeviceLost { reason } = frame.finish(vsync) {
                 faults.push(GpuFault::DeviceLost { reason });
             }
             // After the frame: a texture egui freed may still have been drawn from it.
@@ -811,6 +461,107 @@ impl App {
             self.report_gpu_fault(&fault);
         }
         Some(before_present)
+    }
+
+    /// Everything the scene is drawn from that has to be worked out, or copied,
+    /// before the renderer is borrowed.
+    fn scene_inputs(&mut self, ppp: f32) -> SceneInputs {
+        SceneInputs {
+            model: Arc::clone(&self.scene_model),
+            model_revision: self.scene_revision,
+            look: self.ui.scene_look(),
+            selection: self.ui.selection_view(),
+            hidden_meshes: self.surface_hidden_nodes(),
+            wire_meshes: self.wire_mesh_nodes(),
+            selected_bones: self.ui.selected_bone_nodes(),
+            selected_nodes: self.ui.selected_node_set(),
+            hover: self.ui.hover,
+            shows_pose: self.ui.mode.shows_pose(),
+            shows_findings: self.ui.shown_diagnostic() == Some(DiagnosticView::Issues),
+            shown_paths: self.shown_animation_paths(),
+            curve_style: self.ui.curves.style(),
+            scene_bounds: self.ui.bounds,
+            pixels_per_point: ppp,
+        }
+    }
+
+    /// What the active workspace fills the viewport with.
+    fn viewport_contents(&mut self, ppp: f32) -> ViewportContents {
+        let ui = &self.ui;
+        let uv_background = tex_background(ui.uv_background, ppp);
+        match ui.mode {
+            WorkspaceMode::ThreeD => ViewportContents::Scene,
+            WorkspaceMode::Aud if ui.aud.split() && !self.audit.highlight.is_empty() => {
+                ViewportContents::AudSplit {
+                    uv: UvLayout {
+                        channel: self.audit_uv_channel(),
+                        shading: UvShadingMode::Wire,
+                        background: uv_background,
+                        nodes: self.audit_focus_nodes(),
+                        texture: None,
+                    },
+                    area: self.scene_area(ppp),
+                }
+            }
+            WorkspaceMode::Aud => ViewportContents::Scene,
+            WorkspaceMode::Opt => ViewportContents::Opt {
+                view: match ui.opt.layout {
+                    OptLayout::Split => OptView::Split,
+                    OptLayout::Uv => OptView::Uv,
+                    OptLayout::Overlay => OptView::Overlay {
+                        ghost: ui.opt.ghost_style.into(),
+                        swap: ui.opt.side == ComparisonSide::Source,
+                        // The chrome owns the ghost's colour (invariant 8) and shows
+                        // the same one in the overlay legend; the renderer decides
+                        // its alpha.
+                        tint: {
+                            let [r, g, b, _] = theme::color32_to_rgba(theme::color::GHOST_XRAY);
+                            [r, g, b]
+                        },
+                    },
+                },
+                uv: (ui.opt.layout == OptLayout::Uv).then(|| UvLayout {
+                    channel: ui.opt.shown_uv_set(ui.uv_checker.uv_channel),
+                    shading: ui.uv_shading_mode,
+                    background: uv_background,
+                    nodes: Vec::new(),
+                    texture: None,
+                }),
+                area: self.scene_area(ppp),
+                level: ui.opt.active_lod,
+                revision: self.opt_processed_revision(),
+            },
+            WorkspaceMode::Uv => ViewportContents::Uv(UvLayout {
+                channel: ui.uv_view_channel,
+                shading: ui.uv_shading_mode,
+                background: uv_background,
+                // The Outliner's mesh/group selection, or every visible node when
+                // there is none.
+                nodes: ui.uv_scope_nodes(),
+                // The texture picked in the Textures tab, drawn behind the layout
+                // until another is picked or `Esc` clears it.
+                texture: ui
+                    .uv_texture
+                    .as_ref()
+                    .and_then(|path| ui.texture_pool.iter().find(|entry| &entry.path == path))
+                    .map(|entry| (entry.path.clone(), Arc::clone(&entry.image))),
+            }),
+            WorkspaceMode::Texture => {
+                let (image, background) = self.build_texture_draw(ppp);
+                ViewportContents::Texture { image, background }
+            }
+        }
+    }
+
+    /// The chrome-free area, for the views that divide it, in physical pixels. The
+    /// UI measures it in points while it lays itself out; before the first time it
+    /// has, the whole backbuffer stands in.
+    fn scene_area(&self, ppp: f32) -> SceneViewport {
+        let size = self.gpu.as_ref().map_or((0, 0), Gpu::size);
+        self.ui
+            .scene_viewport
+            .map(|rect| scene_viewport_px(rect, ppp, size))
+            .unwrap_or_else(|| SceneViewport::full(size))
     }
 
     /// Report a GPU fault: on screen and in the log the first time it is said, down
@@ -876,6 +627,213 @@ impl App {
             size_px: [size_pts.x * ppp, size_pts.y * ppp],
         };
         (Some(tex_image), background)
+    }
+}
+
+/// What the scene is drawn from, owned, so it outlives the borrow the renderer takes
+/// of [`App`]. The pose, the curves and the findings highlight are not copied: they
+/// join it from where they live, in [`Self::frame`].
+struct SceneInputs {
+    model: Arc<ModelData>,
+    model_revision: u64,
+    look: SceneLook,
+    selection: SelectionView,
+    hidden_meshes: Vec<u32>,
+    wire_meshes: Vec<u32>,
+    selected_bones: Vec<u32>,
+    selected_nodes: Vec<u32>,
+    hover: Option<HoverTarget>,
+    /// Whether the model is drawn posed. Opt compares static geometry and
+    /// deliberately shows the bind pose.
+    shows_pose: bool,
+    /// Whether a focused finding's offenders are tinted: only in the Issues view. A
+    /// density or overdraw view is itself the picture of the finding, and a severity
+    /// tint over it would misread as part of its ramp.
+    shows_findings: bool,
+    /// Which of the sampled animation curves are drawn, and how.
+    shown_paths: Vec<u32>,
+    curve_style: TrajectoryStyle,
+    scene_bounds: Option<Bounds>,
+    pixels_per_point: f32,
+}
+
+impl SceneInputs {
+    fn frame<'a>(
+        &'a self,
+        animation: &'a AnimationSubsystem,
+        highlight: &'a AuditHighlight,
+    ) -> SceneFrame<'a> {
+        // The skeleton overlay decides whether a click would take a bone or a mesh
+        // part, so only one of the two is ever hovered.
+        let (hover, hover_bone) = match self.hover {
+            Some(HoverTarget::Node(node)) => (Some(node as u32), None),
+            Some(HoverTarget::Bone(bone)) => (None, Some(bone as u32)),
+            None => (None, None),
+        };
+        SceneFrame {
+            selection: self.selection,
+            hidden_meshes: &self.hidden_meshes,
+            wire_meshes: &self.wire_meshes,
+            selected_bones: &self.selected_bones,
+            selected_nodes: &self.selected_nodes,
+            hover,
+            hover_bone,
+            pose: (self.shows_pose && animation.active).then_some(&animation.deform),
+            pose_revision: animation.pose_revision,
+            scene_bounds: self.scene_bounds,
+            pixels_per_point: self.pixels_per_point,
+            audit: (self.shows_findings && !highlight.is_empty()).then(|| audit_overlay(highlight)),
+            // They exist only where the pose is drawn (`sync_animation_paths` drops
+            // them elsewhere).
+            trajectories: animation.paths.as_ref().map(|sampled| TrajectoryOverlay {
+                revision: animation.paths_revision,
+                paths: &sampled.paths,
+                shown: &self.shown_paths,
+                style: self.curve_style,
+            }),
+            ..SceneFrame::new(&self.model, self.model_revision, &self.look)
+        }
+    }
+}
+
+/// The focused finding's offenders as the renderer draws them, borrowed from the
+/// highlight `app` resolved.
+fn audit_overlay(highlight: &AuditHighlight) -> AuditOverlay<'_> {
+    let tint = |token: egui::Color32| {
+        let [r, g, b, _] = theme::color32_to_rgba(token);
+        [r, g, b, theme::color::AUDIT_FILL_OPACITY]
+    };
+    AuditOverlay {
+        revision: highlight.revision,
+        fills: highlight.fills.each_ref().map(Vec::as_slice),
+        edges: highlight.edges.each_ref().map(Vec::as_slice),
+        corner_dots: highlight.corner_dots.each_ref().map(Vec::as_slice),
+        point_dots: highlight.point_dots.each_ref().map(Vec::as_slice),
+        colors: [
+            tint(theme::color::SEVERITY_INFO),
+            tint(theme::color::SEVERITY_WARNING),
+            tint(theme::color::SEVERITY_ERROR),
+        ],
+        hidden_alpha: theme::color::AUDIT_HIDDEN_OPACITY,
+    }
+}
+
+/// What a workspace fills the viewport with.
+enum ViewportContents {
+    /// The scene alone: the 3D workspace, and Aud unless it is split.
+    Scene,
+    /// The scene beside the UV set a focused finding is about.
+    AudSplit {
+        uv: UvLayout,
+        area: SceneViewport,
+    },
+    /// The source compared with the processed mesh.
+    Opt {
+        view: OptView,
+        /// What [`OptView::Uv`] lays out beside the model.
+        uv: Option<UvLayout>,
+        area: SceneViewport,
+        /// The level shown, and the revision it is drawn under once a run has
+        /// produced something.
+        level: usize,
+        revision: Option<u64>,
+    },
+    Uv(UvLayout),
+    Texture {
+        image: Option<TexImage>,
+        background: TexBackground,
+    },
+}
+
+/// A UV layout of the model on screen.
+struct UvLayout {
+    channel: u32,
+    shading: UvShadingMode,
+    background: TexBackground,
+    /// The nodes laid out; every visible one when empty.
+    nodes: Vec<u32>,
+    /// An image drawn behind it.
+    texture: Option<(PathBuf, Arc<DecodedImage>)>,
+}
+
+impl UvLayout {
+    /// This layout of `scene`'s model, its offenders tinted where the scene's are.
+    fn frame<'a>(&'a self, scene: &SceneFrame<'a>) -> UvFrame<'a> {
+        UvFrame {
+            model: scene.model,
+            model_revision: scene.model_revision,
+            channel: self.channel,
+            shading_mode: self.shading,
+            anti_aliasing: scene.look.anti_aliasing,
+            background: self.background,
+            selected_nodes: &self.nodes,
+            hidden_meshes: scene.hidden_meshes,
+            texture: self
+                .texture
+                .as_ref()
+                .map(|(path, image)| UvTexture { path, image }),
+            pixels_per_point: scene.pixels_per_point,
+            audit: scene.audit.map(|overlay| UvAuditOverlay {
+                revision: overlay.revision,
+                fills: overlay.fills,
+                colors: overlay.colors,
+            }),
+        }
+    }
+}
+
+/// Have the renderer draw the viewport: it records its offscreen passes now and
+/// leaves the composite for the swapchain pass.
+fn draw_viewport(
+    renderer: &mut Renderer,
+    frame: &mut Frame<'_>,
+    scene: &SceneFrame<'_>,
+    contents: ViewportContents,
+    opt: Option<&OptSubsystem>,
+) -> GpuResult<()> {
+    match contents {
+        ViewportContents::Scene => renderer.render_scene(frame, scene),
+        ViewportContents::AudSplit { uv, area } => {
+            renderer.render_aud_split(frame, scene, &uv.frame(scene), area)
+        }
+        ViewportContents::Opt {
+            view,
+            uv,
+            area,
+            level,
+            revision,
+        } => {
+            // A run in flight publishes the level on screen as it improves it, and
+            // that is what is drawn until the run lands - so a rebuild or an unwrap
+            // is watched settling rather than waited out.
+            let processed = opt
+                .and_then(|opt| opt.level_model(level))
+                .zip(revision)
+                .map(|(model, revision)| ProcessedModelRef { model, revision });
+            // The layout is of the mesh the 3D half shows.
+            let shown = processed.map_or(*scene, |processed| {
+                scene.with_model(processed.model, processed.revision)
+            });
+            // Read out before the call: the arguments are evaluated after the
+            // `&mut renderer` receiver is borrowed.
+            let (source_camera, processed_camera) = (renderer.camera, renderer.opt_camera);
+            renderer.render_opt_scene(
+                frame,
+                &OptSceneFrame {
+                    base: *scene,
+                    processed,
+                    viewport: area,
+                    view,
+                    source_camera,
+                    processed_camera,
+                    uv: uv.as_ref().map(|uv| uv.frame(&shown)),
+                },
+            )
+        }
+        ViewportContents::Uv(uv) => renderer.render_uv_scene(frame, &uv.frame(scene)),
+        ViewportContents::Texture { image, background } => {
+            renderer.render_texture(frame, image, background)
+        }
     }
 }
 
@@ -973,10 +931,18 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::{GpuFault, UndeliveredTextures, scene_viewport_px};
+    use super::{
+        GpuFault, SceneInputs, UndeliveredTextures, UvLayout, ViewportContents, scene_viewport_px,
+    };
     use crate::App;
-    use review_render::GpuError;
+    use review_audit::{
+        AuditReport, DiagnosticView, ElementSet, Offender, RangeSet, RuleId, RuleResult, Severity,
+        Status, Threshold,
+    };
+    use review_render::{GpuError, OptView, SceneFrame};
+    use review_ui::{AuditFocus, OptLayout, WorkspaceMode};
     use std::path::PathBuf;
+    use std::sync::Arc;
 
     /// The words of every notice on screen.
     fn notices(app: &mut App) -> Vec<String> {
@@ -1041,6 +1007,105 @@ mod tests {
         for file in ["hull.png", "deck.png"] {
             assert!(shown.iter().any(|text| text == file), "{shown:?}");
         }
+    }
+
+    /// The scene the app hands the renderer now.
+    fn scene<'a>(app: &'a App, inputs: &'a SceneInputs) -> SceneFrame<'a> {
+        inputs.frame(&app.animation, &app.audit.highlight)
+    }
+
+    /// Opt compares static geometry, so it draws the model as its buffers hold it.
+    /// Everywhere else the model is on screen, it is drawn posed.
+    #[test]
+    fn only_opt_draws_the_model_unposed() {
+        let mut app = App::default();
+        app.animation.active = true;
+        for (mode, posed) in [
+            (WorkspaceMode::ThreeD, true),
+            (WorkspaceMode::Aud, true),
+            (WorkspaceMode::Opt, false),
+        ] {
+            app.ui.mode = mode;
+            let inputs = app.scene_inputs(1.0);
+            assert_eq!(scene(&app, &inputs).pose.is_some(), posed, "{mode:?}");
+        }
+    }
+
+    /// A focused UV finding tints its offenders on the model and lays the set its
+    /// check reads out beside it, tinted the same. A density or overdraw view is
+    /// itself the picture of the finding, so there it does neither.
+    #[test]
+    fn a_uv_finding_is_shown_on_both_halves_of_the_issues_view_only() {
+        let mut app = App {
+            scene_model: Arc::new(review_model::demo_cube_model()),
+            ..App::default()
+        };
+        app.ui.mode = WorkspaceMode::Aud;
+        app.ui.aud.report = Some(Arc::new(AuditReport {
+            results: vec![RuleResult {
+                rule: RuleId::LightmapOverlap,
+                status: Status::Fail,
+                severity: Severity::Error,
+                measured: None,
+                threshold: Threshold::None,
+                offenders: vec![Offender::elements(
+                    Some(0),
+                    ElementSet::Triangles(RangeSet::from_sorted([2, 3])),
+                )],
+                total: 2,
+                truncated: false,
+                measure_key: 0,
+            }],
+            ..AuditReport::default()
+        }));
+        app.ui.aud.focus = Some(AuditFocus::Rule(RuleId::LightmapOverlap));
+        app.sync_audit_highlight();
+
+        app.ui.aud.view = Some(DiagnosticView::Issues);
+        let inputs = app.scene_inputs(1.0);
+        let ViewportContents::AudSplit { uv, .. } = app.viewport_contents(1.0) else {
+            panic!("a UV finding splits the view");
+        };
+        assert_eq!(uv.channel, 1, "the set the lightmap checks read");
+        assert_eq!(uv.nodes, [0]);
+        let scene = scene(&app, &inputs);
+        let tinted = scene.audit.expect("the offenders are tinted").fills;
+        assert_eq!(tinted[Severity::Error.index()], [2, 3]);
+        assert_eq!(uv.frame(&scene).audit.map(|tint| tint.fills), Some(tinted));
+
+        for view in [None, Some(DiagnosticView::TexelDensity)] {
+            app.ui.aud.view = view;
+            let inputs = app.scene_inputs(1.0);
+            assert!(self::scene(&app, &inputs).audit.is_none(), "{view:?}");
+            assert!(
+                matches!(app.viewport_contents(1.0), ViewportContents::Scene),
+                "{view:?}"
+            );
+        }
+    }
+
+    /// Opt's UV layout lays out the set the checker on the model beside it is drawn
+    /// in; the other layouts have no such half.
+    #[test]
+    fn opt_lays_out_the_set_its_checker_is_in() {
+        let mut app = App::default();
+        app.ui.mode = WorkspaceMode::Opt;
+        app.ui.opt.uv_set = Some(2);
+        let layout = |app: &mut App, layout| -> (OptView, Option<UvLayout>) {
+            app.ui.opt.layout = layout;
+            match app.viewport_contents(1.0) {
+                ViewportContents::Opt { view, uv, .. } => (view, uv),
+                _ => panic!("Opt draws its comparison"),
+            }
+        };
+        let (view, uv) = layout(&mut app, OptLayout::Uv);
+        assert!(matches!(view, OptView::Uv));
+        let uv = uv.expect("the UV view has a layout half");
+        assert_eq!(uv.channel, app.ui.scene_look().debug.uv_channel);
+        assert_eq!(uv.channel, 2);
+
+        let (view, uv) = layout(&mut app, OptLayout::Split);
+        assert!(matches!(view, OptView::Split) && uv.is_none());
     }
 
     /// A refused frame's texture changes reach the renderer with the next

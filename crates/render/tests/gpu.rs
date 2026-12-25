@@ -17,10 +17,9 @@ use review_model::{
     TriangleData, Vertex,
 };
 use review_render::{
-    AntiAliasing, CameraProjection, ChannelSelect, DecodedImage, EguiRenderer, EnvironmentSettings,
-    FramingArea, Gpu, GpuResult, GtaoSettings, MaterialChange, MaterialEdit, MsaaSamples,
-    OrbitCamera, Renderer, RendererConfig, SceneDebugOptions, SceneFrame, SelectionView,
-    ShadingMode, TextureSlot, TonemapSettings, ViewportBackground,
+    CameraProjection, ChannelSelect, DecodedImage, EguiRenderer, FramingArea, Gpu, GpuResult,
+    MaterialChange, MaterialEdit, MsaaSamples, OrbitCamera, Renderer, RendererConfig, SceneFrame,
+    SceneLook, ShadingMode, TextureSlot,
 };
 use sokol::gfx as sg;
 
@@ -30,7 +29,7 @@ static DEVICE: Mutex<()> = Mutex::new(());
 /// A windowless GPU, a renderer, and this test's turn with the device.
 struct Stage {
     renderer: Renderer,
-    anti_aliasing: AntiAliasing,
+    look: SceneLook,
     gpu: Gpu,
     _turn: MutexGuard<'static, ()>,
 }
@@ -44,7 +43,7 @@ impl Stage {
         match Gpu::headless(width, height) {
             Ok(gpu) => Some(Self {
                 renderer: Renderer::new(RendererConfig::default()),
-                anti_aliasing: AntiAliasing::default(),
+                look: flat_look(),
                 gpu,
                 _turn: turn,
             }),
@@ -79,42 +78,7 @@ impl Stage {
             FramingArea::whole(aspect_ratio),
             CameraProjection::Perspective,
         );
-        let scene = SceneFrame {
-            model,
-            model_revision: 1,
-            debug: SceneDebugOptions {
-                shading_mode: ShadingMode::Unlit,
-                show_grid: false,
-                ..SceneDebugOptions::default()
-            },
-            projection: CameraProjection::Perspective,
-            environment: EnvironmentSettings::default(),
-            gtao: GtaoSettings {
-                enabled: false,
-                ..GtaoSettings::default()
-            },
-            tonemap: TonemapSettings {
-                enabled: false,
-                ..TonemapSettings::default()
-            },
-            anti_aliasing: self.anti_aliasing,
-            selection: SelectionView::default(),
-            hidden_meshes: &[],
-            wire_meshes: &[],
-            palette: &[],
-            selected_bones: &[],
-            selected_nodes: &[],
-            hover: None,
-            hover_bone: None,
-            background: ViewportBackground::Black,
-            transparent_background: false,
-            pose: None,
-            pose_revision: 0,
-            scene_bounds: None,
-            pixels_per_point: 1.0,
-            audit: None,
-            trajectories: None,
-        };
+        let scene = SceneFrame::new(model, 1, &self.look);
         {
             let mut frame = self.gpu.begin_frame().expect("the backbuffer has a size");
             self.renderer.render_scene(&mut frame, &scene)?;
@@ -153,6 +117,17 @@ impl Stage {
             Picture(self.gpu.read_back().expect("the frame reads back")),
         )
     }
+}
+
+/// A look that shows a model's textures as they are: no light, no occlusion, no tone
+/// curve and no grid.
+fn flat_look() -> SceneLook {
+    let mut look = SceneLook::default();
+    look.debug.shading_mode = ShadingMode::Unlit;
+    look.debug.show_grid = false;
+    look.gtao.enabled = false;
+    look.tonemap.enabled = false;
+    look
 }
 
 /// Take the device's image slots until `left` are free, so that one image more than
@@ -376,7 +351,7 @@ fn new_render_targets_need_no_room_beside_the_old() {
     let picture = stage.draw_flat(&wall);
     assert_eq!(untextured_tiles(&picture, &wall), Vec::<usize>::new());
 
-    stage.anti_aliasing.msaa = MsaaSamples::X4;
+    stage.look.anti_aliasing.msaa = MsaaSamples::X4;
     let picture = stage.draw_flat(&wall);
     assert_eq!(untextured_tiles(&picture, &wall), Vec::<usize>::new());
 }
@@ -390,12 +365,12 @@ fn refused_render_targets_fail_the_frame_and_are_asked_for_again() {
     };
     let wall = tiled_wall(4);
     bind_swatches(&mut stage.renderer, &wall);
-    stage.anti_aliasing.enabled = false;
+    stage.look.anti_aliasing.enabled = false;
     stage.draw_flat(&wall);
 
     // Anti-aliased targets take more images than the plain ones they replace.
     let taken = take_image_slots(0);
-    stage.anti_aliasing.enabled = true;
+    stage.look.anti_aliasing.enabled = true;
     assert!(stage.try_draw_flat(&wall).is_err());
 
     taken.into_iter().for_each(sg::dealloc_image);

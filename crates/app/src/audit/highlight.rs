@@ -352,45 +352,6 @@ impl App {
         }
     }
 
-    /// The density view on screen (Aud's or Opt's — `UiState::shown_diagnostic`),
-    /// as the renderer's heat map, parameterised by the checks it mirrors.
-    pub(crate) fn audit_heat_map(&self) -> review_render::HeatMap {
-        let profile = &self.ui.aud.profile;
-        let number = |rule: RuleId, key: &str, fallback: f64| {
-            profile.rule(rule).number(key).unwrap_or(fallback) as f32
-        };
-        match self.ui.shown_diagnostic() {
-            Some(review_audit::DiagnosticView::TexelDensity) => {
-                review_render::HeatMap::TexelDensity {
-                    texture_size: number(RuleId::TexelDensity, "texture_size", 1024.0),
-                    target: number(RuleId::TexelDensity, "target", 1024.0),
-                    tolerance: number(RuleId::TexelDensity, "tolerance", 2.0),
-                }
-            }
-            Some(review_audit::DiagnosticView::TriangleDensity) => {
-                review_render::HeatMap::TriangleDensity {
-                    min_pixel_area: number(RuleId::TriangleLod, "min_pixel_area", 10.0),
-                    screen_height: number(RuleId::TriangleLod, "screen_height", 1080.0),
-                }
-            }
-            Some(review_audit::DiagnosticView::UvStretch) => review_render::HeatMap::UvStretch {
-                limit: review_render::UV_STRETCH_LIMIT,
-            },
-            _ => review_render::HeatMap::None,
-        }
-    }
-
-    /// The overdraw view on screen (Aud's or Opt's), as the renderer's.
-    /// `shown_diagnostic` already leaves out one the adapter cannot draw
-    /// (invariant 4), whatever the state says.
-    pub(crate) fn audit_overdraw_view(&self) -> review_render::OverdrawView {
-        match self.ui.shown_diagnostic() {
-            Some(review_audit::DiagnosticView::Overdraw) => review_render::OverdrawView::Layered,
-            Some(review_audit::DiagnosticView::QuadOverdraw) => review_render::OverdrawView::Quad,
-            _ => review_render::OverdrawView::None,
-        }
-    }
-
     /// Ease the camera onto the focused offenders, but only when none of them is
     /// in view — a click that already shows its problem should not move the view.
     fn frame_audit_if_off_screen(&mut self) {

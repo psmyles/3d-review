@@ -6,9 +6,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use glam::Vec2;
 use review_render::{
-    AntiAliasing, CameraProjection, EnvironmentSettings, FramingArea, Gpu, GpuError, GpuResult,
-    GtaoSettings, MsaaSamples, OrbitCamera, Renderer, RendererConfig, SceneDebugOptions,
-    SceneFrame, SelectionView, TonemapSettings, ViewportBackground,
+    AntiAliasing, CameraProjection, FramingArea, Gpu, GpuError, GpuResult, MsaaSamples,
+    OrbitCamera, Renderer, RendererConfig, SceneDebugOptions, SceneFrame, SceneLook,
+    ViewportBackground,
 };
 
 use crate::PreviewScene;
@@ -285,39 +285,13 @@ impl Viewport {
             self.renderer.bind_imported_textures(&scene.textures);
             self.bound = Some(scene.id);
         }
+        let look = preview_look();
         let frame = SceneFrame {
-            model: &scene.model,
-            model_revision: scene.id,
-            debug: SceneDebugOptions {
-                // A model alone: no floor under it in a tile or a pane.
-                show_grid: false,
-                ..SceneDebugOptions::default()
-            },
-            projection: CameraProjection::Perspective,
-            environment: EnvironmentSettings::default(),
-            gtao: GtaoSettings::default(),
-            tonemap: TonemapSettings::default(),
-            anti_aliasing: AntiAliasing {
-                enabled: true,
-                msaa: MsaaSamples::X4,
-            },
-            selection: SelectionView::default(),
-            hidden_meshes: &[],
-            wire_meshes: &[],
-            palette: &[],
-            selected_bones: &[],
-            selected_nodes: &[],
-            hover: None,
-            hover_bone: None,
-            background: ViewportBackground::Black,
-            transparent_background: true,
             pose: scene.pose.as_ref(),
             // One pose per scene, so its id identifies it.
             pose_revision: scene.id,
             scene_bounds: scene.bounds(),
-            pixels_per_point: 1.0,
-            audit: None,
-            trajectories: None,
+            ..SceneFrame::new(&scene.model, scene.id, &look)
         };
         let mut gpu_frame = gpu
             .begin_frame()
@@ -333,6 +307,25 @@ impl Viewport {
         self.renderer.set_camera_aspect_ratio(aspect(size));
         self.renderer
             .set_framing_area(framing_area(size), CameraProjection::Perspective);
+    }
+}
+
+/// The viewer's own look, less what only makes sense in the viewer.
+fn preview_look() -> SceneLook {
+    SceneLook {
+        debug: SceneDebugOptions {
+            // A model alone: no floor under it in a tile or a pane.
+            show_grid: false,
+            ..SceneDebugOptions::default()
+        },
+        // A tile is small, and drawn once: its edges are worth more than its cost.
+        anti_aliasing: AntiAliasing {
+            enabled: true,
+            msaa: MsaaSamples::X4,
+        },
+        background: ViewportBackground::Black,
+        transparent_background: true,
+        ..SceneLook::default()
     }
 }
 

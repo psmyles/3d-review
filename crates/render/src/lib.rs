@@ -238,19 +238,20 @@ impl Default for TrajectoryStyle {
     }
 }
 
-/// Per-frame inputs for the 3D scene render — everything `app` resolves from the
-/// live UI state each frame, bundled in one struct so the render entry points
-/// stay self-documenting and immune to argument-order mistakes among their many
-/// same-typed inputs.
+/// Per-frame inputs for the 3D scene render: a model, how it is drawn, and what
+/// only the host knows about it this frame.
+///
+/// Start from [`Self::new`] and name what is different:
+/// `SceneFrame { hidden_meshes, pose, ..SceneFrame::new(model, revision, &look) }`.
+/// The fields are named rather than passed as arguments because so many of them
+/// share a type.
+#[derive(Clone, Copy)]
 pub struct SceneFrame<'a> {
     pub model: &'a ModelData,
     pub model_revision: u64,
-    pub debug: SceneDebugOptions,
-    pub projection: CameraProjection,
-    pub environment: EnvironmentSettings,
-    pub gtao: GtaoSettings,
-    pub tonemap: TonemapSettings,
-    pub anti_aliasing: AntiAliasing,
+    /// How the scene is drawn: every setting that is a choice rather than part of
+    /// the model.
+    pub look: &'a SceneLook,
     pub selection: SelectionView,
     pub hidden_meshes: &'a [u32],
     /// Mesh nodes drawn as their edges only (sorted, deduplicated), in
@@ -259,10 +260,6 @@ pub struct SceneFrame<'a> {
     /// `hidden_meshes` too, which is what keeps their surfaces out; one hidden
     /// outright is in `hidden_meshes` alone. The viewer's collision meshes.
     pub wire_meshes: &'a [u32],
-    /// The palette [`VertexColorMode::Indexed`] looks indices up in, as gamma
-    /// rgb, entry 0 first; empty for the built-in one
-    /// ([`default_palette_color`]).
-    pub palette: &'a [[f32; 3]],
     /// Bone nodes selected in the Outliner (sorted, deduplicated node indices).
     /// Drives the skeleton overlay's persistent highlight and the skin-weight heat
     /// map; empty when no bone is selected.
@@ -279,12 +276,6 @@ pub struct SceneFrame<'a> {
     /// The bone the pointer is over, when the skeleton overlay has made bones the
     /// pick target instead of the mesh. Mutually exclusive with `hover`.
     pub hover_bone: Option<u32>,
-    pub background: ViewportBackground,
-    /// Leave the background out: the frame's alpha is the scene's coverage and
-    /// its color the surface's own (straight alpha), for an image composited
-    /// over something else — a file thumbnail. `false` everywhere in the viewer,
-    /// whose swapchain shows no alpha.
-    pub transparent_background: bool,
     /// The pose to deform the model with — the rest pose or a clip's frame, as a
     /// ready palette + blend-shape weights built by `review_model::anim`. `None`
     /// draws the raw bind-pose buffers (a static model, or a workspace that
@@ -313,6 +304,32 @@ pub struct SceneFrame<'a> {
 }
 
 impl<'a> SceneFrame<'a> {
+    /// `model` drawn with `look` and nothing added: all of it visible, nothing
+    /// selected, no pose, at one pixel per point.
+    ///
+    /// `model_revision` is what the renderer's caches are keyed on, so it must be
+    /// unique across every mesh a renderer is handed.
+    pub fn new(model: &'a ModelData, model_revision: u64, look: &'a SceneLook) -> Self {
+        Self {
+            model,
+            model_revision,
+            look,
+            selection: SelectionView::default(),
+            hidden_meshes: &[],
+            wire_meshes: &[],
+            selected_bones: &[],
+            selected_nodes: &[],
+            hover: None,
+            hover_bone: None,
+            pose: None,
+            pose_revision: 0,
+            scene_bounds: None,
+            pixels_per_point: 1.0,
+            audit: None,
+            trajectories: None,
+        }
+    }
+
     /// The same frame pointed at a different mesh — how the Opt workspace renders
     /// its processed model through every setting the source uses (shading,
     /// wireframe, normals, AA, AO, tone mapping), rather than a parallel path that
@@ -506,10 +523,10 @@ impl Renderer {
     /// The composite paints the viewport background itself, wherever the scene left
     /// no coverage, so the frame's clear is only what a skipped composite would show.
     pub fn render_scene(&mut self, frame: &mut Frame<'_>, scene: &SceneFrame<'_>) -> GpuResult<()> {
-        frame.set_clear(scene.background.gradient_srgb().0);
+        frame.set_clear(scene.look.background.gradient_srgb().0);
         let camera = self.camera;
         let material_revision = self.material_revision;
-        self.ensure_scene(frame, scene.anti_aliasing.effective_sample_count())?;
+        self.ensure_scene(frame, scene.look.anti_aliasing.effective_sample_count())?;
         // Borrowed as disjoint fields rather than through a `&mut self` helper: the
         // material table travels *into* the scene renderer, so one whole-`self` borrow
         // would exclude the other.
@@ -563,13 +580,16 @@ impl Renderer {
         frame: &mut Frame<'_>,
         scene: &OptSceneFrame<'_>,
     ) -> GpuResult<()> {
-        frame.set_clear(scene.base.background.gradient_srgb().0);
+        frame.set_clear(scene.base.look.background.gradient_srgb().0);
         let material_revision = self.material_revision;
         // Remembered, so a later fit frames the box at the half's own shape.
         self.opt_uv_camera.aspect_ratio =
             (scene.viewport.width / 2).max(1) as f32 / scene.viewport.height.max(1) as f32;
         let uv_camera = self.opt_uv_camera;
-        self.ensure_scene(frame, scene.base.anti_aliasing.effective_sample_count())?;
+        self.ensure_scene(
+            frame,
+            scene.base.look.anti_aliasing.effective_sample_count(),
+        )?;
         let Some(scene_gpu) = self.scene.as_mut() else {
             return Ok(());
         };
@@ -648,7 +668,7 @@ impl Renderer {
             (viewport.width / 2).max(1) as f32 / viewport.height.max(1) as f32;
         let uv_camera = self.aud_uv_camera;
         let material_revision = self.material_revision;
-        self.ensure_scene(frame, scene.anti_aliasing.effective_sample_count())?;
+        self.ensure_scene(frame, scene.look.anti_aliasing.effective_sample_count())?;
         let Some(scene_gpu) = self.scene.as_mut() else {
             return Ok(());
         };

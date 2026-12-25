@@ -270,7 +270,7 @@ impl App {
             return review_render::pick_bone_shape(
                 view.model,
                 &joints,
-                self.ui.debug.skeleton_joint_scale,
+                self.ui.skeleton.scale,
                 origin,
                 dir,
                 &|world| camera.project(world, projection, size),
