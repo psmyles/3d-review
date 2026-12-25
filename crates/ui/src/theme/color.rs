@@ -18,15 +18,17 @@ const fn scene([r, g, b]: [u8; 3]) -> Color32 {
 pub const CHROME_BG: Color32 = Color32::from_rgb(40, 39, 38);
 /// Recessed background for toolbar button groups and idle icon tiles.
 pub const GROUP_BG: Color32 = Color32::from_rgb(18, 19, 22);
-/// Translucent fill behind the stats overlay.
-pub const STATS_OVERLAY_BG: Color32 = Color32::from_rgba_premultiplied(20, 22, 25, 130);
+/// Fill behind the stats cards and the other cards over the viewport. All but
+/// opaque: the viewport's background may be white, and more of it showing through
+/// would leave the text on the card nothing to stand out from.
+pub const STATS_OVERLAY_BG: Color32 = Color32::from_rgba_premultiplied(20, 22, 25, 240);
 /// Translucent fill behind the axis gizmo while hovered / dragged.
 pub const GIZMO_BG: Color32 = Color32::from_rgba_premultiplied(8, 12, 16, 90);
-/// Translucent pill behind a bounding-box dimension label. The pill keeps the
-/// readout legible over both the dark viewport and a light model surface; the
-/// text itself is tinted by the axis it measures (`DIMENSION_LABEL_{X,Y,Z}`)
-/// so the readout reads like the axis gizmo.
-pub const DIMENSION_LABEL_BG: Color32 = Color32::from_rgba_premultiplied(18, 20, 23, 210);
+/// Pill behind a bounding-box dimension label. It keeps the readout legible over
+/// both the dark viewport and a light model surface; the text itself is tinted by
+/// the axis it measures (`DIMENSION_LABEL_{X,Y,Z}`) so the readout reads like the
+/// axis gizmo.
+pub const DIMENSION_LABEL_BG: Color32 = Color32::from_rgba_premultiplied(18, 20, 23, 240);
 pub const DIMENSION_LABEL_X: Color32 = Color32::from_rgb(246, 109, 120);
 pub const DIMENSION_LABEL_Y: Color32 = Color32::from_rgb(120, 226, 96);
 pub const DIMENSION_LABEL_Z: Color32 = Color32::from_rgb(96, 178, 244);
@@ -72,8 +74,15 @@ pub const ICON_IDLE: Color32 = Color32::from_gray(230);
 pub const OVERRIDDEN_TILE_OPACITY: f32 = 0.4;
 /// The line an overridden tile's tooltip leads with, saying what overrides it.
 pub const TIP_OVERRIDDEN: Color32 = Color32::from_rgb(242, 183, 64);
-/// Stats label column / muted row labels.
+/// Labels, tooltips and explanations: whatever names or explains a control. egui's
+/// default text colour is set to it (`apply_visuals`).
 pub const TEXT_MUTED: Color32 = Color32::from_gray(178);
+/// Quiet text that still has to be read: what to do in an empty panel, a search
+/// field's prompt, a caption. egui's weak text is set to it (`apply_visuals`); its
+/// own is too dim to read on a panel.
+pub const TEXT_HINT: Color32 = Color32::from_gray(144);
+/// Text that says something went wrong. egui's pure red is hard to read on dark.
+pub const TEXT_ERROR: Color32 = SEVERITY_ERROR;
 /// The Opt stats card's change column. Every figure it annotates is one where
 /// lower is better — fewer triangles and vertices, fewer cache misses, less
 /// overdraw, fewer bytes fetched — so a fall reads green and a rise red.
@@ -101,7 +110,7 @@ pub const SEVERITY_INFO: Color32 = Color32::from_rgb(120, 168, 222);
 /// A check that passed, in the list's "Show passed" view.
 pub const AUDIT_PASSED: Color32 = Color32::from_rgb(126, 202, 122);
 /// A check that did not run (switched off, or nothing to check).
-pub const AUDIT_SKIPPED: Color32 = Color32::from_gray(128);
+pub const AUDIT_SKIPPED: Color32 = TEXT_HINT;
 /// How opaque the Aud viewport's tint over an offending face is.
 pub const AUDIT_FILL_OPACITY: f32 = 0.65;
 /// How strongly an offending edge or dot shows where the surface hides it.
@@ -120,7 +129,7 @@ pub const OVERDRAW_4: Color32 = scene(scene_colors::OVERDRAW_4);
 pub const AUDIT_BUBBLE_TEXT: Color32 = Color32::from_rgb(20, 20, 22);
 /// A scene-tree row the type filter is hiding, kept visible only because a
 /// shown node lives beneath it. Dim enough to read as structure, not content.
-pub const OUTLINER_FILTERED: Color32 = Color32::from_gray(104);
+pub const OUTLINER_FILTERED: Color32 = TEXT_HINT;
 /// Selected option text in a compact combo (stands out by brightness).
 pub const TEXT_COMBO_SELECTED: Color32 = Color32::from_gray(238);
 /// Dimmed unselected option text in a compact combo.

@@ -27,12 +27,6 @@
 //! [`process`](mod@process), [`remesh`], [`shrinkwrap`], [`stack`], [`preset`]
 //! — contains any.
 //!
-//! ## Optional vendoring
-//!
-//! Like `review-import` and its ufbx tree, the vendored sources are optional:
-//! without `third_party/meshoptimizer` the crate still compiles and every
-//! operation reports [`OptError::Unavailable`].
-
 // Everything outside the FFI modules is ordinary safe Rust (invariant 9). The
 // crate refuses `unsafe`, and those sites opt in individually with an `allow`
 // saying why — module-level, except `write_scene`'s, which covers one function.
@@ -48,11 +42,13 @@ pub mod probe;
 
 mod ao;
 mod hull;
+mod outward;
 mod parallel;
 mod shading;
 mod transfer;
 mod unwrap;
 mod wear;
+mod welded;
 mod xatlas;
 
 pub mod cancel;
@@ -86,19 +82,13 @@ pub use stack::{
     LodPackaging, LodParams, NodeOverride, NormalMode, NormalParams, NormalWeighting, OpInstance,
     OpKind, OptStack, RebindReport, ReduceParams, RemeshDensity, RemeshParams, RemeshTopology,
     ShellTarget, ShrinkwrapMethod, ShrinkwrapParams, SimplifyAlgorithm, SimplifyFlags,
-    SimplifySettings, StackRepairs, TargetMode, WeldParams,
+    SimplifySettings, StackRepairs, TargetMode, UnknownSetting, WeldParams,
 };
 pub use stack::{ExistingSeams, Flattening, SeamSource, UnwrapParams, UvLayout};
 
 /// Everything that can go wrong in this crate.
 #[derive(Debug, thiserror::Error)]
 pub enum OptError {
-    #[error(
-        "mesh optimization is unavailable: this build has no vendored meshoptimizer \
-         (third_party/meshoptimizer)"
-    )]
-    Unavailable,
-
     #[error("the remesher could not rebuild this object: {0}")]
     Remesh(String),
 
@@ -205,14 +195,5 @@ mod tests {
         warnings.push(OptWarning::LodEmpty { level: 2 });
 
         assert_eq!(warnings.into_vec().len(), 2);
-    }
-
-    #[test]
-    fn availability_matches_the_vendored_tree() {
-        assert_eq!(meshopt::available(), cfg!(has_meshopt));
-        // The rebuild is ordinary Rust with nothing vendored behind it, so it
-        // is always there - which is itself worth pinning, since it used to
-        // depend on two C++ trees being present.
-        assert!(remesh::available());
     }
 }

@@ -40,11 +40,11 @@ use std::time::{Duration, Instant};
 
 use review_import::ImportError;
 use review_labels::import::explain_import_error;
-use review_model::ModelData;
+use review_model::{CancelToken, ModelData};
 use review_render::Renderer;
-use review_ui::ActivityId;
 
 use crate::dialog::Dialog;
+use crate::jobs::JobKind;
 use crate::paths::{FileStamp, same_file};
 use crate::{APP_NAME, App, keys};
 
@@ -99,25 +99,38 @@ pub(crate) struct LoadRequest {
 /// The requests waiting their turn, and the one being parsed.
 #[derive(Debug, Default)]
 pub(crate) struct LoadQueue {
-    /// The request whose files are being parsed, if any: its id, and what
-    /// opening them means.
-    parsing: Option<(u64, OpenIntent)>,
-    /// The id the next request gets.
-    next_id: u64,
+    /// What opening the files being parsed means, if any are.
+    parsing: Option<OpenIntent>,
     waiting: VecDeque<LoadRequest>,
-    /// The loading card of the request being parsed, which its Cancel names.
-    parse_activity: Option<ActivityId>,
-    /// Every measuring job still running, by the loading card it carries, with
-    /// a counter of its own its worker stops on — so a card's Cancel stops that
-    /// job alone. An entry goes when its job says it is done.
-    measuring: Vec<(ActivityId, Arc<AtomicU64>)>,
-    /// Model files dropped on the window this turn of the event loop. A drop of
-    /// several files arrives as one event per file, so they are gathered here and
-    /// opened together once the loop goes idle ([`App::flush_dropped_files`]).
-    dropped: Vec<PathBuf>,
+    /// Moved each time a model takes the place of the one on screen: what is
+    /// measured about a model is wanted for as long as this stands still. A request
+    /// that is only being read does not move it, since it can still fail, and then
+    /// the model on screen stays and has to go on being measured.
+    model: Arc<AtomicU64>,
+    /// Model files that arrived this turn of the event loop. A drop of several files
+    /// on the window arrives as one event per file, and so do several files opened
+    /// together from Finder, so they are gathered here and opened as the one request
+    /// they are once the loop goes idle ([`App::open_gathered_files`]).
+    gathered: Vec<LoadRequest>,
 }
 
 impl LoadQueue {
+    /// Hold `path` until every file that came with it has arrived.
+    pub(crate) fn gather(&mut self, path: PathBuf, intent: OpenIntent) {
+        match self.gathered.last_mut() {
+            Some(request) if request.intent == intent => request.paths.push(path),
+            _ => self.gathered.push(LoadRequest {
+                paths: vec![path],
+                intent,
+            }),
+        }
+    }
+
+    /// What the measurements of the model on screen are wanted by.
+    fn model_token(&self) -> CancelToken {
+        CancelToken::new(Arc::clone(&self.model), self.model.load(Ordering::Relaxed))
+    }
+
     /// Whether the model's changed file may be read now. Not while other files
     /// are being opened, or are waiting to be: a reload would take their place,
     /// and what was asked for would never open. Another reload it does take the
@@ -126,7 +139,7 @@ impl LoadQueue {
         self.waiting.is_empty()
             && self
                 .parsing
-                .is_none_or(|(_, intent)| intent == OpenIntent::Reload)
+                .is_none_or(|intent| intent == OpenIntent::Reload)
     }
 }
 
@@ -145,17 +158,16 @@ impl App {
         if is_image_path(&path) {
             self.import_texture_path(path);
         } else {
-            self.loads.dropped.push(path);
+            self.loads.gather(path, OpenIntent::Drop);
         }
     }
 
-    /// Open the model files dropped since the last call as one request. Called
-    /// when the event loop goes idle, by which time every file of a drop has been
-    /// delivered.
-    pub(crate) fn flush_dropped_files(&mut self) {
-        if !self.loads.dropped.is_empty() {
-            let paths = std::mem::take(&mut self.loads.dropped);
-            self.open_files(paths, OpenIntent::Drop);
+    /// Open the model files gathered since the last call. Called when the event loop
+    /// goes idle, by which time every file of a drop, or of an open from Finder, has
+    /// been delivered.
+    pub(crate) fn open_gathered_files(&mut self) {
+        for request in std::mem::take(&mut self.loads.gathered) {
+            self.open_files(request.paths, request.intent);
         }
     }
 
@@ -163,13 +175,8 @@ impl App {
     /// Changed Files** on, is opened again once it has settled ([`RELOAD_SETTLE`]
     /// after its last change), so a save is read once, whole.
     pub(crate) fn model_file_changed(&mut self, changed: &Path) {
-        if !self.ui.reload_changed_files {
-            return;
-        }
-        let Some(model) = self.scene_files.first() else {
-            return;
-        };
-        if same_file(model, changed) {
+        let model = self.scene_files.first();
+        if self.ui.reload_changed_files && model.is_some_and(|model| model == changed) {
             self.reload_due = Some(Instant::now() + RELOAD_SETTLE);
         }
     }
@@ -229,11 +236,6 @@ impl App {
         self.ask(Dialog::AddAnimations);
     }
 
-    /// Open `path` as a new session — the command line, the OS file association.
-    pub(crate) fn open_model_from_path(&mut self, path: &Path) {
-        self.open_files(vec![path.to_path_buf()], OpenIntent::NewSession);
-    }
-
     /// Open `paths` the way `intent` says. A new session starts at once,
     /// superseding any parse in flight (the model on screen goes on being
     /// measured until the new one replaces it); anything else waits for the
@@ -255,8 +257,7 @@ impl App {
         }
         let request = LoadRequest { paths, intent };
         if matches!(intent, OpenIntent::NewSession | OpenIntent::Reload) {
-            self.supersede_loads();
-            self.loads.waiting.clear();
+            self.stop_reading();
             self.start_request_now(request);
         } else if self.loads.parsing.is_some() {
             self.loads.waiting.push_back(request);
@@ -270,17 +271,8 @@ impl App {
 
     /// Start parsing `request` now, whatever else is waiting.
     fn start_request_now(&mut self, request: LoadRequest) {
-        let id = self.loads.next_id;
-        self.loads.next_id = id.wrapping_add(1);
-        self.loads.parsing = Some((id, request.intent));
-        self.spawn_parse(id, request);
-    }
-
-    /// Request `id` has finished parsing (or failed to start). The next waiting
-    /// request is started by [`Self::start_next_request`] once its result is on
-    /// screen.
-    fn finish_request(&mut self, id: u64) {
-        self.loads.parsing.take_if(|(parsing, _)| *parsing == id);
+        self.loads.parsing = Some(request.intent);
+        self.spawn_parse(request);
     }
 
     /// Start the next waiting request, if nothing is being parsed.
@@ -292,101 +284,32 @@ impl App {
         }
     }
 
-    /// The newest model-load request's generation.
-    pub(crate) fn model_load_generation(&self) -> u64 {
-        self.model_load_generation.load(Ordering::Relaxed)
-    }
-
-    /// Supersede every parse in flight, and return the new generation.
+    /// Stop reading files, and open none of those waiting: something newer was asked
+    /// for, or the loading card's Cancel was clicked, and what waits was to be decided
+    /// against what those files put on screen.
     ///
-    /// One store does both jobs: a result carrying an older generation is dropped
-    /// when it lands, and a worker reading the same counter through its
-    /// [`review_import::CancelToken`] sees that it has been superseded and stops.
-    ///
-    /// The model on screen is not touched: its measuring runs on a counter of its
-    /// own ([`Self::supersede_measuring`]), because a request can still fail, and
-    /// the model it would have replaced has to stay measured if it does.
-    fn supersede_loads(&mut self) -> u64 {
-        let next = self.model_load_generation().saturating_add(1);
-        self.model_load_generation.store(next, Ordering::Relaxed);
-        next
-    }
-
-    /// The generation of the model on screen, as its measurements are matched.
-    pub(crate) fn measure_generation(&self) -> u64 {
-        self.measure_generation.load(Ordering::Relaxed)
-    }
-
-    /// Stop measuring the model on screen, because it is being replaced, and
-    /// return the generation the next one is measured under.
-    ///
-    /// Only ever called with the replacement in hand: superseding when the
-    /// request is *made* cancelled the measuring of a model that then stayed on
-    /// screen whenever the request failed, and left it without a pick index,
-    /// clip envelopes, a source capture or an audit for the rest of the session.
-    fn supersede_measuring(&mut self) -> u64 {
-        let next = self.measure_generation().saturating_add(1);
-        self.measure_generation.store(next, Ordering::Relaxed);
-        next
-    }
-
-    /// A loading card's Cancel. Whether `activity` was one.
-    ///
-    /// **While the files are read**, the request is superseded exactly as a
-    /// newer open would supersede it, but with nothing to replace it: the model
-    /// on screen stays, and its own measuring is untouched. The requests waiting
-    /// behind it go too, since each was to be decided against what this one put
-    /// on screen.
-    ///
-    /// **Once the model is on screen**, its measuring job stops before the next
-    /// measurement it has not started. The capture and the pick index are made
-    /// first and are not stopped (`measure::run`): the export, the audit and
-    /// picking need them, and they are a small share of the job. What a stop
-    /// skips is the clip envelopes and the stats card's draw-group table, which
-    /// the viewer already reads as "not measured".
-    pub(crate) fn cancel_load(&mut self, activity: ActivityId) -> bool {
-        if self.loads.parse_activity == Some(activity) {
-            self.loads.parse_activity = None;
-            self.supersede_loads();
-            self.loads.waiting.clear();
-            log::info!("load cancelled while reading");
-            return true;
-        }
-        if let Some((_, stop)) = self
-            .loads
-            .measuring
-            .iter()
-            .find(|(card, _)| *card == activity)
-        {
-            stop.fetch_add(1, Ordering::Relaxed);
-            log::info!("load cancelled while measuring");
-            return true;
-        }
-        false
+    /// The model on screen is not touched, nor is its measuring.
+    pub(crate) fn stop_reading(&mut self) {
+        self.stop_jobs(JobKind::Read);
+        self.loads.parsing = None;
+        self.loads.waiting.clear();
     }
 
     /// A request's files, parsed: report the ones that failed, decide what the
     /// rest become, and put that on screen.
     pub(crate) fn handle_files_parsed(&mut self, message: FilesParsed) {
         let FilesParsed {
-            request,
-            generation,
+            job,
             intent,
             started,
             activity,
             files,
         } = message;
-        self.finish_request(request);
-        if self.loads.parse_activity == Some(activity) {
-            self.loads.parse_activity = None;
-        }
-        if generation != self.model_load_generation() {
-            // A newer open superseded it while it was being read.
-            log::debug!("load superseded, dropped: {} files", files.len());
-            self.notifications.end_activity(activity);
-            self.start_next_request();
+        if job.is_cancelled() {
+            log::debug!("load no longer wanted, dropped: {} files", files.len());
             return;
         }
+        self.loads.parsing = None;
 
         // The model comes first in a reload. When its new version can't be read,
         // the one on screen stays, with the files attached to it and the watch on
@@ -425,11 +348,11 @@ impl App {
         }
 
         let measure = (!model_lost)
-            .then(|| self.apply_parsed(intent, parsed, started, activity))
+            .then(|| self.apply_parsed(intent, parsed, started))
             .flatten();
         match measure {
-            Some(job) => self.spawn_measure(job),
-            None => self.notifications.end_activity(activity),
+            Some(measure) => self.spawn_measure(measure, activity, job),
+            None => self.end_job(activity),
         }
         self.start_next_request();
         self.request_redraw();
@@ -471,11 +394,8 @@ impl App {
     /// paint.
     pub(crate) fn reset_to_start_state(&mut self) {
         // A load still on the worker describes a model the user has just
-        // dismissed; superseding it both drops its result when it lands (its
-        // "Loading..." card ends there) and stops the worker at its next progress
-        // report or stage boundary. Nothing waiting is wanted either.
-        self.supersede_loads();
-        self.loads.waiting.clear();
+        // dismissed.
+        self.stop_reading();
 
         if let Some(renderer) = self.renderer.as_mut() {
             renderer.animate_camera_to_home();
@@ -493,17 +413,12 @@ impl App {
     /// everything that described the outgoing one at it. Both entry points go
     /// through here, since the steps are only correct as a set: leaving one out
     /// strands the UI on indices, watches or history that describe a model no
-    /// longer on screen. Returns the generation the new model is measured under.
+    /// longer on screen.
     ///
     /// A `reload` is the model on screen opened again after its file changed:
     /// everything the user did to it is carried over to the new version rather
     /// than reset ([`Self::carry_review`]).
-    fn replace_scene_model(
-        &mut self,
-        model: Arc<ModelData>,
-        files: Vec<PathBuf>,
-        reload: bool,
-    ) -> u64 {
+    fn replace_scene_model(&mut self, model: Arc<ModelData>, files: Vec<PathBuf>, reload: bool) {
         // First, while the model all of it was done to is still the one on screen.
         let moved = reload.then(|| self.carry_review(&model));
         if !reload {
@@ -513,8 +428,9 @@ impl App {
         }
         self.reset_ui_for_new_model(&model, reload);
         // The outgoing model's measuring describes a model about to leave the
-        // screen; its results would be dropped on landing anyway.
-        let generation = self.supersede_measuring();
+        // screen.
+        self.loads.model.fetch_add(1, Ordering::Relaxed);
+        self.stop_jobs(JobKind::Measure);
         self.scene_model = model;
         self.scene_files = files;
         self.model_written = None;
@@ -542,7 +458,6 @@ impl App {
         } else {
             self.reset_undo_history();
         }
-        generation
     }
 
     /// Re-point every piece of UI state that belongs to the *outgoing* model at
@@ -573,7 +488,7 @@ impl App {
             self.reset_texture_state();
         }
         // Its own textures stop decoding, rather than finish only to be dropped.
-        self.supersede_imported_textures();
+        self.stop_jobs(JobKind::ModelTextures);
         self.ui.reset_skeletal_state(model);
         // The clip selection, the playback clock and the attached animation files
         // all index the old session's clips, and so do their measured envelopes —
@@ -656,6 +571,8 @@ fn format_load_time(elapsed: Duration) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::events::UserEvent;
+    use crate::jobs::Worker;
     use crate::test_scene::{Paint, Part, TestScene, part, viewer};
 
     const PAINT: [Paint; 1] = [Paint("Wood", [0.5; 3], None)];
@@ -704,19 +621,17 @@ mod tests {
         let before = Arc::clone(&app.scene_model);
         let settled = Instant::now() + 2 * RELOAD_SETTLE;
         // Another file, being read on its worker.
-        let generation = app.supersede_loads();
-        app.loads.parsing = Some((7, OpenIntent::NewSession));
+        let (activity, job) = app.begin_job(JobKind::Read, "");
+        app.loads.parsing = Some(OpenIntent::NewSession);
 
         scene.export(&[named("Body"), named("Door")], &PAINT);
         app.model_file_changed(&scene.model());
         app.reload_if_due(settled);
-        assert_eq!(app.model_load_generation(), generation, "still being read");
+        assert!(!job.is_cancelled(), "still being read");
         assert!(Arc::ptr_eq(&app.scene_model, &before));
 
-        let activity = app.notifications.begin_activity("");
         app.handle_files_parsed(FilesParsed {
-            request: 7,
-            generation,
+            job,
             intent: OpenIntent::NewSession,
             started: Instant::now(),
             activity,
@@ -727,6 +642,86 @@ mod tests {
         });
         app.reload_if_due(settled);
         part(&app, "Door");
+    }
+
+    /// The worker reading a file can fail to start, or die, which says nothing about
+    /// the files waiting behind it.
+    #[test]
+    fn the_next_file_opens_when_the_one_before_it_was_never_read() {
+        let scene = TestScene::new("open_after_failure");
+        scene.export(&[named("Body")], &PAINT);
+        let mut app = viewer();
+        let (activity, job) = app.begin_job(JobKind::Read, "");
+        app.loads.parsing = Some(OpenIntent::NewSession);
+        app.open_files(vec![scene.model()], OpenIntent::Drop);
+        assert!(app.scene_model.is_empty(), "it waits its turn");
+
+        let lost = scene.file("Lost.fbx");
+        let failed = move |reason| {
+            UserEvent::FilesParsed(Box::new(FilesParsed {
+                job,
+                intent: OpenIntent::NewSession,
+                started: Instant::now(),
+                activity,
+                files: vec![ParsedFile {
+                    path: lost,
+                    result: Err(ImportError::LoadFailed(reason)),
+                }],
+            }))
+        };
+        app.spawn_job(Worker::Thread("dies"), |_| panic!("on purpose"), failed);
+        part(&app, "Body");
+        assert_eq!(app.jobs.count(JobKind::Read), 0);
+    }
+
+    /// Cancelling a load leaves the model on screen, and opens none of the files that
+    /// were to be decided against the one being read - nor that one, however far it
+    /// had got.
+    #[test]
+    fn a_cancelled_load_takes_the_files_behind_it_along() {
+        let scene = TestScene::new("open_cancelled");
+        scene.export(&[named("Body")], &PAINT);
+        let next = TestScene::new("open_cancelled_next");
+        next.export(&[named("Door")], &PAINT);
+        let mut app = viewer();
+        scene.open_in(&mut app);
+        let (activity, job) = app.begin_job(JobKind::Read, "");
+        app.loads.parsing = Some(OpenIntent::Drop);
+        app.open_files(vec![next.model()], OpenIntent::Drop);
+
+        app.cancel_job(activity);
+        app.handle_files_parsed(FilesParsed {
+            files: parse::parse_files(&[next.model()], &app.loads.model_token(), &|_| {}),
+            job,
+            intent: OpenIntent::Drop,
+            started: Instant::now(),
+            activity,
+        });
+        part(&app, "Body");
+
+        let last = TestScene::new("open_cancelled_last");
+        last.export(&[named("Window")], &PAINT);
+        app.open_files(vec![last.model()], OpenIntent::Drop);
+        part(&app, "Window");
+    }
+
+    /// Finder hands over the files opened together one at a time, and a new session
+    /// takes the place of the one before it: opened as they come, only the last of
+    /// them would be. The same goes for the files of a drop.
+    #[test]
+    fn files_that_arrive_together_are_one_request() {
+        for intent in [OpenIntent::NewSession, OpenIntent::Drop] {
+            let scene = TestScene::new("open_together");
+            scene.export(&[named("Body")], &PAINT);
+            let walk = scene.file("Walk.fbx");
+            std::fs::copy(scene.model(), &walk).expect("copy the model");
+            let mut app = viewer();
+            app.loads.gather(scene.model(), intent);
+            app.loads.gather(walk, intent);
+            app.open_gathered_files();
+            assert_eq!(app.scene_files, [scene.model()], "{intent:?}");
+            assert!(app.loads.gathered.is_empty(), "nothing is left to open");
+        }
     }
 
     /// The change was to a file that is no longer open.
@@ -744,28 +739,25 @@ mod tests {
         assert_eq!(app.reload_due, None);
     }
 
-    /// A request supersedes the parses in flight the moment it is made, but
-    /// not the measuring of the model on screen: if every file of it fails, that
-    /// model stays, and it must go on being measured — its pick index, clip
-    /// envelopes, capture and audit all arrive through that worker.
+    /// A request takes the place of one still being read the moment it is made, but
+    /// not of the model on screen: if every file of it fails, that model stays, and
+    /// it must go on being measured — its pick index, clip envelopes, capture and
+    /// audit all arrive through that worker.
     #[test]
     fn a_failed_open_leaves_the_model_on_screen_measured() {
         let mut app = App::default();
-        let loads = app.model_load_generation();
-        let measuring = app.measure_generation();
+        let (_, reading) = app.begin_job(JobKind::Read, "");
+        let (_, measuring) = app.begin_job(JobKind::Measure, "");
+        let on_screen = app.loads.model_token();
         app.open_files(
             vec![PathBuf::from("no-such-model-anywhere.fbx")],
             OpenIntent::NewSession,
         );
         assert!(
-            app.model_load_generation() > loads,
-            "the open superseded parses"
+            reading.is_cancelled(),
+            "the open took the place of the last"
         );
-        assert_eq!(
-            app.measure_generation(),
-            measuring,
-            "the model on screen is still measured under its own generation"
-        );
+        assert!(!measuring.is_cancelled() && !on_screen.is_cancelled());
         assert!(
             app.loads.parsing.is_none(),
             "the failed request is finished"

@@ -28,6 +28,11 @@ batch-same-for-more = { $count ->
     }
 # `Arm, Leg, Hand and 2 others`
 batch-and-others = { $names } and { $count } others
+# What the viewer says with the names of its own controls.
+batch-simplifier-stalled =
+    The simplifier removed almost nothing: this mesh has an attribute seam at nearly every
+    edge, which it does not cross unless it is told to. Add collapse-across-seams to
+    --simplify-flags, or use a preset with a Weld operation that has 'Compare normals' off.
 # A model whose work stopped on a mistake in the program. `$fault` is what the program
 # says about it, in English, for whoever fixes it.
 batch-fault = This model runs into a bug in 3D Review ({ $fault }). Please report it.

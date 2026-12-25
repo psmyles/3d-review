@@ -26,6 +26,7 @@ mod scene;
 mod skin;
 mod stats;
 pub mod topology;
+mod union_find;
 pub mod uv_islands;
 
 // The crate's whole surface is re-exported here, so every `review_model::X`
@@ -55,6 +56,7 @@ pub use scene::{
 };
 pub use skin::{SkinCluster, SkinData, SkinDeformerInfo, SkinningMethod};
 pub use stats::{ENGINE_VERTEX_BYTES, MeshGroupStats, ModelStats, ScopeStats, StatsScope};
+pub use union_find::UnionFind;
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ModelData {

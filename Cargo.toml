@@ -194,7 +194,8 @@ sokol = { path = "vendor/sokol-rust" }
 serde = "1"
 # `float_roundtrip`: serde_json's default parser can land one unit in the last place
 # away from the number written. On for every crate, so the viewer, the console tool and
-# the render engine read the same value from the same file.
+# the render engine read the same value from the same file, a cached audit's figures are
+# the fresh run's to the last digit, and a glTF's own numbers reach an FBX exactly.
 serde_json = { version = "1", features = ["float_roundtrip"] }
 # The OS's own locale (`GetUserDefaultLocaleName` / `NSLocale`), so the viewer starts
 # in the user's language with no platform code of ours.

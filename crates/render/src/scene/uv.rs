@@ -2,12 +2,12 @@
 //!
 //! Its own camera, its own targets and its own derived views — the one scene
 //! path that shares no state with the 3D pass, which is why `release_uv_views`
-//! is called from the 3D path's `sync_frame` rather than from here.
+//! is called from the 3D path's `render` rather than from here.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
-use crate::material::MaterialEntry;
+use crate::material::{MaterialEntry, same_decode};
 use crate::rhi::{Frame, GpuResult, Texture, VertexBuffer};
 use crate::shaders::generated;
 use crate::texture::{DecodedImage, Upload};
@@ -40,16 +40,10 @@ impl SceneGpu {
         uv: &UvFrame<'_>,
         uv_camera: UvCamera,
     ) -> GpuResult<()> {
-        // No GTAO runs here, so nothing is converging (`idle_ao_history`) — including
-        // an average the 3D view left a few frames short, or the one a resize below
-        // throws away.
-        self.idle_ao_history();
         // The UV viewport shows the source model, so its derived buffers belong in the
         // source slot (see the note in `render`).
         self.activate(SlotId::Source);
-        self.release_opt_views();
-        self.release_overdraw();
-        self.release_checker();
+        self.release_scene_views(uv.model_revision);
         let size = frame.size();
         self.sync_targets(frame, size, uv.anti_aliasing.effective_sample_count())?;
         self.sync_uv_frame(uv, size)?;
@@ -67,7 +61,7 @@ impl SceneGpu {
     /// edges and fill, the checkerboard, the Aud highlight — in line with `uv`,
     /// for a view `size` pixels large. Assumes the target set is already synced.
     pub(super) fn sync_uv_frame(&mut self, uv: &UvFrame<'_>, size: (u32, u32)) -> GpuResult<()> {
-        self.sync_uv_texture(uv.texture)?;
+        self.sync_uv_texture(uv.texture);
         self.sync_uv_view(
             uv.model,
             uv.model_revision,
@@ -75,7 +69,7 @@ impl SceneGpu {
             uv.shading_mode,
             uv.selected_nodes,
             uv.hidden_meshes,
-            self.uv_texture.is_some(),
+            self.uv_picture().is_some(),
         )?;
         let checker_cell = match uv.background {
             TexBackground::Checker { cell_px } => Some(cell_px.max(1.0)),
@@ -156,8 +150,8 @@ impl SceneGpu {
 
         // The picked texture over the 0..1 square, under the islands, blended by its
         // own alpha where it has one.
-        if let Some(backdrop) = &self.uv_texture {
-            self.draw_flat(frame, &backdrop.quad, &backdrop.material, &uniforms);
+        if let Some(picture) = self.uv_picture() {
+            self.draw_flat(frame, &picture.quad, &picture.material, &uniforms);
         }
 
         // Island fill (Shaded / Islands), then the Aud highlight over it, both under
@@ -247,19 +241,28 @@ impl SceneGpu {
         frame.draw(0, quad.count());
     }
 
+    /// The texture the layout is drawn over, if one was asked for and the device had
+    /// room for it.
+    fn uv_picture(&self) -> Option<&FlatQuad> {
+        self.uv_texture.as_ref()?.drawn.as_ref()
+    }
+
     /// Upload the texture the UV view is asked to show, if it isn't the one
-    /// already uploaded, or drop it when none is asked for.
-    fn sync_uv_texture(&mut self, wanted: Option<UvTexture<'_>>) -> GpuResult<()> {
+    /// already uploaded, or drop it when none is asked for. One the device refuses
+    /// costs that picture and nothing else: it is named with the materials' own
+    /// ([`Self::take_refused_textures`]), and not tried again while it is the one
+    /// picked.
+    fn sync_uv_texture(&mut self, wanted: Option<UvTexture<'_>>) {
         let Some(wanted) = wanted else {
             self.uv_texture = None;
-            return Ok(());
+            return;
         };
         if self
             .uv_texture
             .as_ref()
             .is_some_and(|current| current.matches(wanted.path, wanted.image))
         {
-            return Ok(());
+            return;
         }
         // sRGB, as a material slot uploads it: the shader works in linear light and
         // the composite encodes back, so the texel on screen is the texel stored.
@@ -271,15 +274,26 @@ impl SceneGpu {
             wanted.image.mips(Upload::Colour),
             true,
             c"uv texture",
-        )?;
+        );
         let alpha = matches!(wanted.image.source_channels, 2 | 4);
+        let drawn = texture.and_then(|texture| {
+            Ok(FlatQuad {
+                material: self.materials.image_entry(Arc::new(texture), alpha),
+                quad: VertexBuffer::new(&unit_square(), c"uv texture quad")?,
+            })
+        });
+        if let Err(error) = &drawn {
+            log::warn!(
+                "{} could not be uploaded to lie under the UVs: {error}",
+                wanted.path.display()
+            );
+            self.materials.refuse(wanted.path);
+        }
         self.uv_texture = Some(UvTextureGpu {
             path: wanted.path.to_path_buf(),
-            image: Arc::clone(wanted.image),
-            material: self.materials.image_entry(Arc::new(texture), alpha),
-            quad: VertexBuffer::new(&unit_square(), c"uv texture quad")?,
+            image: Arc::downgrade(wanted.image),
+            drawn: drawn.ok(),
         });
-        Ok(())
     }
 
     /// Keep the checkerboard's quad in step with the view's size and the cell
@@ -326,19 +340,31 @@ const CHECKER_DARK: u8 = 110;
 /// that linear filtering softens only the texel at each cell edge.
 const CHECKER_TILE: u32 = 32;
 
-/// The UV viewport's texture: its material (the upload in its base-color and
-/// opacity slots) and the 0..1 quad it is drawn on, kept with the path and decoded
-/// image it was built from so an unchanged frame uploads nothing.
-pub(crate) struct UvTextureGpu {
-    path: PathBuf,
-    image: Arc<DecodedImage>,
+/// A picture drawn flat: its material (the upload in its base-color slot, and in the
+/// opacity slot where it has an alpha) and the quad it is drawn on.
+struct FlatQuad {
     material: MaterialEntry,
     quad: VertexBuffer,
 }
 
+/// The UV viewport's texture, on the 0..1 square, kept with the path and decoded
+/// image it was built from so an unchanged frame uploads nothing.
+pub(crate) struct UvTextureGpu {
+    path: PathBuf,
+    image: Weak<DecodedImage>,
+    /// `None` when the device refused it.
+    drawn: Option<FlatQuad>,
+}
+
 impl UvTextureGpu {
     fn matches(&self, path: &Path, image: &Arc<DecodedImage>) -> bool {
-        self.path == path && Arc::ptr_eq(&self.image, image)
+        self.path == path && same_decode(&self.image, image)
+    }
+
+    /// Whether the device refused it, which is all that is left to know of it once the
+    /// UV view is not on screen.
+    pub(super) fn is_refused(&self) -> bool {
+        self.drawn.is_none()
     }
 }
 

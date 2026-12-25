@@ -9,8 +9,6 @@
 //! them ([`common::cad_kit`]: not in this repository, so those tests are
 //! `#[ignore]`d).
 
-#![cfg(has_meshopt)]
-
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
@@ -377,14 +375,25 @@ fn a_flat_glb_is_the_meshes_where_they_were() {
 fn a_chain_inside_a_replaced_level_is_still_written() {
     let mut source = hierarchy();
     source.nodes[1].name = "Wall_LOD0".to_owned();
-    source.nodes[2].name = "Sign_LOD0".to_owned();
-    source.nodes[2].parent = Some(3);
-    source.nodes.push(SceneNode {
+    let group = SceneNode {
         name: "Wall_LOD1".to_owned(),
         parent: Some(0),
         transform: source.nodes[0].transform,
         ..SceneNode::default()
+    };
+    // The group takes the part's place and the part follows it: parents come first.
+    let part = std::mem::replace(&mut source.nodes[2], group);
+    source.nodes.push(SceneNode {
+        name: "Sign_LOD0".to_owned(),
+        parent: Some(2),
+        ..part
     });
+    for node in &mut source.triangles.node {
+        if *node == 2 {
+            *node = 3;
+        }
+    }
+    assert_eq!(source.validate(), Ok(()));
     let mut stack = no_op();
     stack.push_op(OpKind::SimplifyLod(LodParams {
         levels: vec![LodLevel::default()],

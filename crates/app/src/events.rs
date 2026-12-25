@@ -1,15 +1,15 @@
 //! The one cross-module message bus: everything a worker thread, a watcher or
 //! the shell posts back into the event loop.
 //!
-//! `winit` delivers these to `App::user_event`, which is the only place they are
-//! handled — a background job never touches `App` directly.
+//! `winit` delivers these to `App::user_event`, which hands them to
+//! [`App::handle_event`] — a background job never touches `App` directly.
 
 use std::path::PathBuf;
 
 use review_shell_macos::CliInstallError;
 
 use crate::texture_manager::TextureDecode;
-use crate::{audit, dialog, imported_textures, loading, opt, update};
+use crate::{App, audit, dialog, imported_textures, loading, opt, update};
 
 /// Custom event posted from a background thread to the winit event loop, so work
 /// done off the main thread is applied back on it (the redraw loop + all renderer
@@ -19,9 +19,9 @@ use crate::{audit, dialog, imported_textures, loading, opt, update};
 /// an accidental clone would deep-copy every one of them (invariant 1).
 #[derive(Debug)]
 pub(crate) enum UserEvent {
-    /// A watched directory reported a change to this path: a texture the scene
-    /// holds is re-decoded and re-uploaded, and the model's own file is opened
-    /// again (posted by the file-watcher thread).
+    /// A watched file changed: a texture the scene holds is re-decoded and
+    /// re-uploaded, and the model's own file is opened again. Posted by the
+    /// file-watcher thread (`watch.rs`), as the path the viewer holds the file by.
     FileChanged(PathBuf),
     /// A background texture decode finished (posted by the decode thread). The
     /// result is uploaded + the slot/binding updated here on the main thread.
@@ -78,7 +78,7 @@ pub(crate) enum UserEvent {
     CliInstalled(Result<PathBuf, CliInstallError>),
     /// The OS asked for a file to be opened (`docs/ARCHITECTURE.md`, Platform
     /// decisions D14): a Finder double-click, an `open(1)`, or a drop on the Dock
-    /// icon. macOS only — Windows delivers the same intent as `argv[1]`, which
+    /// icon. One event per file, however many are opened at once. macOS only — Windows delivers the same intent as `argv[1]`, which
     /// `main` reads directly.
     OpenPath(PathBuf),
     /// A macOS menu item the viewer performs itself was chosen (D15). Routed
@@ -90,4 +90,41 @@ pub(crate) enum UserEvent {
     /// thread logged it, at most once until the window next reads the log).
     /// Asks for a frame, which is where the window is handed the line.
     LogUpdated,
+}
+
+impl App {
+    /// Hand `event` to whatever owns its concern.
+    pub(crate) fn handle_event(&mut self, event: UserEvent) {
+        match event {
+            UserEvent::FileChanged(path) => {
+                self.reload_texture_file(&path);
+                self.model_file_changed(&path);
+            }
+            UserEvent::TextureDecoded(decode) => self.handle_texture_decoded(decode),
+            UserEvent::OptProcessed(message) => self.handle_opt_processed(*message),
+            UserEvent::OptProgressed(message) => self.handle_opt_progressed(message),
+            UserEvent::OptPreviewed(message) => self.handle_opt_previewed(*message),
+            UserEvent::OptExported(outcome) => self.handle_opt_exported(*outcome),
+            UserEvent::AuditDone(done) => self.handle_audit_done(*done),
+            UserEvent::FilesParsed(message) => self.handle_files_parsed(*message),
+            UserEvent::ModelLoadProgress(message) => self.handle_model_load_progress(message),
+            UserEvent::ModelMeasured(message) => self.handle_model_measured(*message),
+            UserEvent::SourceExtrasReady(message) => self.handle_source_extras_ready(*message),
+            UserEvent::ImportedTexturesLoaded(message) => {
+                self.handle_imported_textures_loaded(*message);
+            }
+            UserEvent::DialogDone(answer) => self.handle_dialog_done(answer),
+            UserEvent::OpenPath(path) => self.loads.gather(path, loading::OpenIntent::NewSession),
+            UserEvent::MenuCommand(command) => self.handle_menu_command(command),
+            UserEvent::UpdateChecked(result) => self.handle_update_checked(result),
+            UserEvent::CliInstalled(result) => self.handle_cli_installed(result),
+            // Only an open Log window asks for these, but one can close between
+            // the line being logged and this arriving.
+            UserEvent::LogUpdated => {
+                if self.ui.log.open {
+                    self.request_redraw();
+                }
+            }
+        }
+    }
 }

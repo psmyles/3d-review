@@ -5,7 +5,8 @@ optimizing models into LODs, checking them against an engine's rules, reading
 their stats and drawing pictures of them. It is a console program shipped beside
 the viewer, built for scripts, build pipelines and Launcher tools. Everything it
 does is a library call the viewer also makes, so a run measures and writes exactly
-what the viewer would.
+what the viewer would. **Copy review3d-cli command**, in the viewer's Opt list and
+audit profile, gives the command for the model and the settings on screen.
 
 Up to 0.8.0 it was called `review-cli`, and 0.9.0's pre-release builds called it
 `3d-review-cli` - a name PowerShell cannot run as typed, since it reads `3d` as a
@@ -139,7 +140,7 @@ as the Opt workspace's Export does.
 |---|---|
 | `--out <folder>` | Required. Where the models are written. A model found in a folder keeps its place below it: `props/crates/a.fbx` under `--out build` is written to `build/crates/a.fbx`. |
 | `--jobs <file>` | Also work on the models this file lists, each with options of its own (see [A job list](#a-job-list)). |
-| `--preset <file>` | A preset saved from the Opt workspace (**Save preset**). Its per-object settings are matched to each model's objects by name, as **Load preset** does. One that matches nothing is dropped, with a warning. |
+| `--preset <file>` | A preset saved from the Opt workspace (**Save preset**). Its per-object settings are matched to each model's objects by name, as **Load preset** does. One that matches nothing is dropped, with a warning. A setting this version doesn't know, misspelt or from a newer one, does nothing, and a line names it. |
 | `--lods <targets>\|none` | The LOD chain, at most 8 levels: shares of the triangles (`0.5,0.25` or `50%,25%`), numbers of triangles (`750t,375t`), or a mix. Replaces the preset's chain. A level the preset already has keeps its error limit, and a new one gets the one before it (0.01 by default, at every level). `none` turns the preset's chain off. |
 | `--reduce <target>` | Simplify the model itself to this share of its triangles (`0.5`, `50%`), or to this many (`1500t`), before any LODs are made. Sets the preset's Reduce, or adds one before the chain. |
 | `--target-error <limit>` | The error limit of the Reduce and of every LOD level, `0` to `1`: how far the surface may move, as a share of the model's size (`0.01` by default), or in its own units with the `error-absolute` flag. A level stops short of its target rather than go past it, so `1` lets every level reach its target whatever it costs the shape. |
@@ -292,7 +293,7 @@ defaults, its mode when it's Enforce, and the later types it also meets.
 ```json
 {
   "version": 2,
-  "generator": "3D Review audit v0.11.0",
+  "generator": "3D Review audit v0.12.0",
   "name": "Prop",
   "set": "unity",
   "defaults": {
@@ -391,7 +392,7 @@ index a hook reads is the one git itself is committing.
 {
   "schema": "asset-check.results",
   "version": 2,
-  "tool": { "name": "review3d-cli", "version": "0.11.0" },
+  "tool": { "name": "review3d-cli", "version": "0.12.0" },
   "rules": { "commit": "1a2b3c4", "digest": "sha256:..." },
   "context": { "branch": "main" },
   "findings": [],
@@ -411,7 +412,7 @@ index a hook reads is the one git itself is committing.
           "rule": "geometry.triangle_budget", "severity": "error", "title": "Triangle budget",
           "what": "Parts, or the whole file, with more triangles than the profile allows. Found in one object. Measured 8200; the profile allows at most 5000.",
           "why": "Triangles cost memory and draw time on every frame the asset is seen.",
-          "how": "Reduce the mesh, or split detail into LODs. The Opt workspace can do both.",
+          "how": "Reduce the mesh, or split detail into LODs. In the Opt workspace, Reduce does the first and Generate LODs the second.",
           "note": "Quest budget for props.",
           "measured": { "value": 8200, "unit": "count", "total": 1 },
           "limit": { "max": 5000, "unit": "count" },
@@ -592,7 +593,7 @@ sheets, the rest are drawn, and the exit status is 1.
 {
   "schema": "3d-review.cli-report",
   "version": 1,
-  "generator": "review3d-cli 0.7.0",
+  "generator": "review3d-cli 0.12.0",
   "created_unix": 1791907669,
   "command": "optimize",
   "ok": false,
@@ -670,7 +671,10 @@ the next three),
 `passed`, `not_evaluated`, and `audit`, the full `3d-review.audit-report` document
 the Aud workspace's **Save report** writes, with every finding's objects, faces and
 points numbered as the modelling program numbers them. Its `source.unit_meters` and
-`source.up_axis` are written as `info`'s `unit_meters` and `up_axis` are.
+`source.up_axis` are written as `info`'s `unit_meters` and `up_axis` are, and its
+`source.collision_meshes` names the parts read as collision meshes, by their names
+and the profile's: the checks on UVs, shading and budgets leave those out, since
+they are never drawn.
 
 ### info
 

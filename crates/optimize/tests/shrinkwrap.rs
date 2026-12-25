@@ -5,8 +5,6 @@
 //! with no one surface to walk — comes back as one closed shell, and that a
 //! Remesh then runs on it.
 
-#![cfg(has_meshopt)]
-
 use glam::{Quat, Vec3};
 use review_model::ModelData;
 use review_optimize::{
@@ -17,7 +15,7 @@ use review_optimize::{
 mod common;
 mod shapes;
 
-use common::{fixture, run};
+use common::{fixture, inside_out, run};
 
 /// Every fixture this suite loads.
 ///
@@ -266,16 +264,6 @@ fn openings_that_add_up_are_closed_at_the_rim() {
 /// open, and the cup stays a cup.
 #[test]
 fn a_part_turned_inside_out_is_as_solid_as_the_rest() {
-    let turned = |model: &ModelData, from: usize, to: usize| -> ModelData {
-        let mut model = model.clone();
-        for triangle in &mut model.indices.as_chunks_mut::<3>().0[from..to] {
-            triangle.swap(1, 2);
-        }
-        for vertex in &mut model.vertices[from * 2..to * 2] {
-            vertex.normal = -vertex.normal;
-        }
-        model
-    };
     let wrapped = |model: &ModelData| {
         let result = run(model, &wrap_stack(ShrinkwrapParams::default()));
         assert!(result.warnings.is_empty(), "{:?}", result.warnings);
@@ -288,8 +276,8 @@ fn a_part_turned_inside_out_is_as_solid_as_the_rest() {
         (Vec3::new(0.7, 0.3, 0.2), Vec3::new(1.5, 1.4, 0.7)),
     ]);
     let solid = wrapped(&two);
-    for (label, from, to) in [("one part", 12, 24), ("the whole object", 0, 24)] {
-        let held = wrapped(&turned(&two, from, to));
+    for (label, triangles) in [("one part", 12..24), ("the whole object", 0..24)] {
+        let held = wrapped(&inside_out(&two, triangles));
         assert!(
             (held / solid - 1.0).abs() < 0.001,
             "{label} inside out: {held:.4} of {solid:.4} cubic meters"
@@ -302,7 +290,7 @@ fn a_part_turned_inside_out_is_as_solid_as_the_rest() {
         (Vec3::ZERO, Vec3::ONE),
         (Vec3::splat(0.2), Vec3::new(0.8, 1.001, 0.8)),
     ]);
-    let cup = without_tops(&turned(&cup, 12, 24), 1.0);
+    let cup = without_tops(&inside_out(&cup, 12..24), 1.0);
     let held = wrapped(&cup);
     assert!(
         (0.69..0.73).contains(&held),

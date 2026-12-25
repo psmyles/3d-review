@@ -39,8 +39,7 @@
 //! position-only mesh it runs over, `preview` the cheap mesh shown while it
 //! converges, `project` is the attribute transfer, and `layout` the
 //! canonicalization plus the corner-run expansion `process::assemble` uses.
-//! `nodes` is the per-object plumbing this shares with [`crate::shrinkwrap`],
-//! and `weld` and `union_find` the two small identities both lean on.
+//! `nodes` is the per-object plumbing this shares with [`crate::shrinkwrap`].
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -77,20 +76,8 @@ pub(crate) mod size_field;
 pub(crate) mod solve;
 pub(crate) mod surface;
 pub(crate) mod topology;
-pub(crate) mod union_find;
-pub(crate) mod weld;
 
 pub(crate) use project::ProjectionSource;
-
-/// Whether this build can remesh at all.
-///
-/// Always, now: the rebuild is ordinary safe Rust over the same `glam` the rest
-/// of the crate uses, with nothing vendored behind it to be missing. Kept as a
-/// function because callers ask, and because `meshopt::available` beside it is
-/// genuinely conditional.
-pub fn available() -> bool {
-    true
-}
 
 /// Fewest faces a node may be asked for. Below about this there are too few
 /// regions to describe any shape and the result is noise rather than a low-poly
@@ -804,12 +791,11 @@ fn generate_face_normals(
 /// the mesh. That is not a slightly-off normal, it is a black patch: a lit
 /// surface facing away from its own geometry.
 ///
-/// It happens where the source folds within one new face. The nearest source
-/// point to a vertex on the top sheet of a leaf is very often on the bottom
-/// sheet, a fraction of a millimetre below, and its normal points the other way.
-/// Measured before this: between 3 % and 6 % of a rebuilt object's vertices, and
-/// up to 179 degrees out, against 0.5 % to 1.2 % for a simplify of the same mesh
-/// (a simplify keeps original vertices, so it can hardly have the problem).
+/// It happens where the source folds within one new face. The projection reads a
+/// thin part from the side the new surface is on ([`project`]), but a vertex on
+/// the fold itself, a leaf's rim or the tip of a horn, looks both ways, and either
+/// side may be what is read there. Measured: under 3 % of the vertices of a
+/// rebuilt head, and up to 7 % of a plant of leaves, which is mostly rim.
 ///
 /// Only the indefensible ones are touched. A normal that merely differs from the
 /// face it is on is doing its job - that difference is the smooth shading - so

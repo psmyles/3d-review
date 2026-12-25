@@ -328,6 +328,27 @@ static int rvo_validate_range(const rvo_export_scene *scene, rvo_export_prop_ran
            range.count <= scene->prop_count - (size_t)range.first;
 }
 
+/* Whether every corner of `mesh` takes a value its UV or color sets have. */
+static int rvo_validate_corner_sets(const rvo_export_mesh *mesh, const rvo_export_corner_set *sets,
+                                    size_t set_count)
+{
+    if (set_count > 0 && !sets) {
+        return 0;
+    }
+    for (size_t s = 0; s < set_count; s++) {
+        const rvo_export_corner_set *set = &sets[s];
+        if (!set->values || !set->indices || set->value_count > SIZE_MAX / 4) {
+            return 0;
+        }
+        for (size_t c = 0; c < mesh->index_count; c++) {
+            if (set->indices[c] < 0 || (size_t)set->indices[c] >= set->value_count) {
+                return 0;
+            }
+        }
+    }
+    return 1;
+}
+
 /* Validate the whole payload before touching ufbx_write, so a malformed scene
  * fails with a description rather than part-way through a write. */
 static int rvo_validate(const rvo_export_scene *scene, char *error, size_t error_length)
@@ -630,16 +651,6 @@ static int rvo_validate(const rvo_export_scene *scene, char *error, size_t error
                 return -1;
             }
         }
-        if (mesh->color_set_count > 0 && !mesh->color_sets) {
-            rvo_set_error(error, error_length, "a mesh declares color sets but supplies none");
-            return -1;
-        }
-        for (size_t c = 0; c < mesh->color_set_count; c++) {
-            if (!mesh->color_sets[c].values) {
-                rvo_set_error(error, error_length, "a mesh has a color set without values");
-                return -1;
-            }
-        }
         if (!rvo_validate_range(scene, mesh->props)) {
             rvo_set_error(error, error_length, "a mesh's property range exceeds the table");
             return -1;
@@ -714,9 +725,9 @@ static int rvo_validate(const rvo_export_scene *scene, char *error, size_t error
                 }
             }
         }
-        /* Attribute streams are read past the count handed over: `3 *
-         * vertex_count` doubles for positions and normals, `4 *` for colors and
-         * tangents, `2 *` for each UV set. The widest of those is what has to fit. */
+        /* The streams are read past the count handed over: `3 * vertex_count`
+         * doubles for positions, up to `4 *` for tangents. The widest of those is
+         * what has to fit. */
         if (mesh->vertex_count > SIZE_MAX / 4) {
             rvo_set_error(error, error_length, "a mesh has an implausible vertex count");
             return -1;
@@ -728,15 +739,10 @@ static int rvo_validate(const rvo_export_scene *scene, char *error, size_t error
                 return -1;
             }
         }
-        if (mesh->uv_set_count > 0 && (!mesh->uv_sets || !mesh->uv_set_names)) {
-            rvo_set_error(error, error_length, "a mesh declares UV sets but supplies none");
+        if (!rvo_validate_corner_sets(mesh, mesh->uv_sets, mesh->uv_set_count) ||
+            !rvo_validate_corner_sets(mesh, mesh->color_sets, mesh->color_set_count)) {
+            rvo_set_error(error, error_length, "a UV or color set does not fit its mesh");
             return -1;
-        }
-        for (size_t s = 0; s < mesh->uv_set_count; s++) {
-            if (!mesh->uv_sets[s] || !mesh->uv_set_names[s]) {
-                rvo_set_error(error, error_length, "a mesh has a null UV set");
-                return -1;
-            }
         }
         if (mesh->material_slot_count > 0) {
             if (!mesh->material_slots) {
@@ -769,11 +775,6 @@ static int rvo_validate(const rvo_export_scene *scene, char *error, size_t error
     }
 
     return 0;
-}
-
-int review_export_available(void)
-{
-    return 1;
 }
 
 /* --------------------------------------------------------------------------
@@ -1371,34 +1372,28 @@ int review_export_fbx(const rvo_export_scene *scene, const char *path, int ascii
             ufbxw_mesh_set_fbx_edges(out, mesh, ufbxw_copy_int_array(out, source->edges, source->edge_count));
         }
 
-        /* Attribute values are one per vertex: the optimizer already splits a
-         * vertex wherever any attribute differs.
+        /* Normals, tangents and binormals are written Direct: ufbx_write forbids
+         * an index array for them.
          *
-         * Normals are written vertex-mapped and Direct, which is what ufbx_write
-         * does for them (the normal layer forbids an index array).
-         *
-         * UV and color layers are handed over POLYGON_VERTEX-mapped and indexed
-         * by the mesh's own index buffer instead — the same values, reached
-         * through the PolygonVertexIndex stream. Their non-indexed setters ask
+         * UV and color sets are POLYGON_VERTEX-mapped with an index array of
+         * their own, which is what every DCC writes. Their non-indexed setters ask
          * ufbx_write to `generate_indices`, which dedups the values and emits an
          * index array *as long as the value array*; paired with VERTEX mapping
          * that produces `ByVertice` + `IndexToDirect` with a per-control-point
          * index array. FBX allows that shape, but readers that assume an indexed
          * UV/color layer is per polygon vertex — Unity among them, which rejects
          * the mesh with "has invalid UV coordinates" / "invalid vertex Colors"
-         * and blames the exporting tool — cannot read it. `ByPolygonVertex` +
-         * `IndexToDirect` is what every DCC writes, and its index array length
-         * matches PolygonVertexIndex, so there is nothing left to guess. */
+         * and blames the exporting tool — cannot read it. */
+        size_t needed = source->basis_per_corner ? index_count : source->vertex_count;
+        ufbxw_attribute_mapping basis = source->basis_per_corner
+                                            ? UFBXW_ATTRIBUTE_MAPPING_POLYGON_VERTEX
+                                            : UFBXW_ATTRIBUTE_MAPPING_VERTEX;
         if (source->normals) {
-            ufbxw_mesh_set_normals(out, mesh,
-                                   ufbxw_copy_vec3_array(out, (const ufbxw_vec3 *)source->normals,
-                                                         source->vertex_count),
-                                   UFBXW_ATTRIBUTE_MAPPING_VERTEX);
+            ufbxw_mesh_set_normals(
+                out, mesh, ufbxw_copy_vec3_array(out, (const ufbxw_vec3 *)source->normals, needed), basis);
         }
         if (source->tangents && source->normals) {
-            /* Tangents and binormals are vertex-mapped like normals. The
-             * binormal is derived from the authored handedness: `w · (n × t)`. */
-            size_t needed = source->vertex_count;
+            /* The binormal is derived from the authored handedness: `w · (n × t)`. */
             if (needed > tangent_capacity) {
                 size_t bytes;
                 double *grown;
@@ -1441,48 +1436,36 @@ int review_export_fbx(const rvo_export_scene *scene, const char *path, int ascii
             {
                 ufbxw_mesh_attribute_desc desc;
                 memset(&desc, 0, sizeof(desc));
-                desc.mapping = UFBXW_ATTRIBUTE_MAPPING_VERTEX;
+                desc.mapping = basis;
                 desc.values = ufbxw_copy_vec3_array(out, (const ufbxw_vec3 *)tangent_xyz, needed).id;
                 desc.values_w = ufbxw_copy_real_array(out, tangent_w, needed).id;
                 ufbxw_mesh_set_attribute(out, mesh, UFBXW_MESH_ATTRIBUTE_TANGENT, 0, &desc);
                 memset(&desc, 0, sizeof(desc));
-                desc.mapping = UFBXW_ATTRIBUTE_MAPPING_VERTEX;
+                desc.mapping = basis;
                 desc.values = ufbxw_copy_vec3_array(out, (const ufbxw_vec3 *)binormals, needed).id;
                 ufbxw_mesh_set_attribute(out, mesh, UFBXW_MESH_ATTRIBUTE_BINORMAL, 0, &desc);
             }
         }
         for (size_t s = 0; s < source->uv_set_count; s++) {
+            const rvo_export_corner_set *set = &source->uv_sets[s];
             ufbxw_mesh_set_uvs_indexed(
                 out, mesh, (int32_t)s,
-                ufbxw_copy_vec2_array(out, (const ufbxw_vec2 *)source->uv_sets[s],
-                                      source->vertex_count),
-                ufbxw_copy_int_array(out, source->indices, index_count),
-                UFBXW_ATTRIBUTE_MAPPING_POLYGON_VERTEX);
-            ufbxw_mesh_set_attribute_name(out, mesh, UFBXW_MESH_ATTRIBUTE_UV, (int32_t)s,
-                                          source->uv_set_names[s]);
-        }
-        if (source->colors) {
-            ufbxw_mesh_set_colors_indexed(
-                out, mesh, 0,
-                ufbxw_copy_vec4_array(out, (const ufbxw_vec4 *)source->colors,
-                                      source->vertex_count),
-                ufbxw_copy_int_array(out, source->indices, index_count),
-                UFBXW_ATTRIBUTE_MAPPING_POLYGON_VERTEX);
-            if (source->color_set_name && source->color_set_name[0]) {
-                ufbxw_mesh_set_attribute_name(out, mesh, UFBXW_MESH_ATTRIBUTE_COLOR, 0,
-                                              source->color_set_name);
-            }
-        }
-        for (size_t c = 0; c < source->color_set_count; c++) {
-            const rvo_export_color_set *set = &source->color_sets[c];
-            int32_t index = (int32_t)c + 1;
-            ufbxw_mesh_set_colors_indexed(
-                out, mesh, index,
-                ufbxw_copy_vec4_array(out, (const ufbxw_vec4 *)set->values, source->vertex_count),
-                ufbxw_copy_int_array(out, source->indices, index_count),
+                ufbxw_copy_vec2_array(out, (const ufbxw_vec2 *)set->values, set->value_count),
+                ufbxw_copy_int_array(out, set->indices, index_count),
                 UFBXW_ATTRIBUTE_MAPPING_POLYGON_VERTEX);
             if (set->name && set->name[0]) {
-                ufbxw_mesh_set_attribute_name(out, mesh, UFBXW_MESH_ATTRIBUTE_COLOR, index, set->name);
+                ufbxw_mesh_set_attribute_name(out, mesh, UFBXW_MESH_ATTRIBUTE_UV, (int32_t)s, set->name);
+            }
+        }
+        for (size_t s = 0; s < source->color_set_count; s++) {
+            const rvo_export_corner_set *set = &source->color_sets[s];
+            ufbxw_mesh_set_colors_indexed(
+                out, mesh, (int32_t)s,
+                ufbxw_copy_vec4_array(out, (const ufbxw_vec4 *)set->values, set->value_count),
+                ufbxw_copy_int_array(out, set->indices, index_count),
+                UFBXW_ATTRIBUTE_MAPPING_POLYGON_VERTEX);
+            if (set->name && set->name[0]) {
+                ufbxw_mesh_set_attribute_name(out, mesh, UFBXW_MESH_ATTRIBUTE_COLOR, (int32_t)s, set->name);
             }
         }
 

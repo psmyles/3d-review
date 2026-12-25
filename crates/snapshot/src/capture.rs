@@ -163,6 +163,7 @@ impl<'a> Capture<'a> {
             let mut frame = self
                 .gpu
                 .begin_frame()
+                .map_err(|error| refused(&error))?
                 .ok_or_else(|| review_localization::tr(k::NO_FRAME).into_owned())?;
             self.renderer
                 .render_scene(&mut frame, &scene)

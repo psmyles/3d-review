@@ -42,6 +42,8 @@ pub enum MenuCommand {
     ToggleRememberSettings,
     /// App → Reload Changed Files.
     ToggleReloadChangedFiles,
+    /// App → Colliders…: the options window the toolbar's Preferences opens.
+    Colliders,
     /// App → Install Command Line Tool…: link `review3d-cli` onto the PATH. The one
     /// entry with no toolbar counterpart — Setup does this on Windows, and only the
     /// macOS .dmg has no installer to do it (see [`install_cli`]).
@@ -55,8 +57,10 @@ pub enum MenuCommand {
     OpenRecent(usize),
     /// File → Open Recent → Clear Recent Files.
     ClearRecentFiles,
-    /// File → New (⌘N): back to the empty start state.
-    New,
+    /// File → Export…: the Opt workspace's export, from every workspace.
+    Export,
+    /// File → Close File (⌘N): back to the empty start state.
+    CloseFile,
     /// Workspace → the one on this number key (⌘1 to ⌘5).
     Workspace(usize),
     /// Debug → View Log.
@@ -85,6 +89,8 @@ pub struct MenuState<'a> {
     pub tracy_profiler: bool,
     /// The number key of the workspace on screen.
     pub workspace: usize,
+    /// Whether a model is open: what acts on one is greyed out until then.
+    pub model_open: bool,
     pub recent_files: &'a [PathBuf],
 }
 

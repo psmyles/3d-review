@@ -57,7 +57,7 @@ title = "Degenerate triangles"
 description = "Triangles have no area: their corners sit on one point or on one line."
 what = "Triangles with no area: their corners sit on one point or on one line."
 why = "They draw nothing but still cost a GPU time, and they can break normals, tangents and lightmap baking."
-how = "Merge the collapsed corners, or delete the faces with your modelling program's mesh clean-up tool."
+how = "Merge the collapsed corners, or delete the faces with your modelling program's mesh clean-up tool. In the Opt workspace, Filter Triangles removes the ones with two corners on the same point."
 
 [rules.default]
 on = true
@@ -120,7 +120,7 @@ title = "Unwelded points"
 description = "Separate points in one part sit at the same place without being welded."
 what = "Separate points in one part that sit at the same place."
 why = "The surface looks joined but is not: it can split open when it bends, shade with a seam, and leak light in a lightmap."
-how = "Merge vertices by distance."
+how = "Merge vertices by distance. In the Opt workspace, Weld Vertices joins the ones at exactly the same place."
 
 [rules.default]
 on = true
@@ -180,7 +180,7 @@ title = "Missing normals"
 description = "Parts have no normals in the file."
 what = "Parts whose file carries no normals; the viewer worked them out."
 why = "The engine will calculate its own, so the shading you see in the game is not the shading you authored."
-how = "Turn on normals in your FBX export settings."
+how = "Turn on normals in your FBX export settings. In the Opt workspace, Recalculate Normals makes new ones from the shape."
 
 [rules.default]
 on = true
@@ -229,7 +229,7 @@ title = "Inside-out faces"
 description = "Faces are inside out: their normals point against their winding."
 what = "Faces whose normals point the opposite way to how they are wound."
 why = "The face is drawn from the wrong side: it disappears, or lights as if from behind."
-how = "Flip these faces, or conform the normals of the part."
+how = "Flip these faces, or conform the normals of the part. If the faces turn the right way and only their normals are wrong, Recalculate Normals in the Opt workspace makes new ones."
 
 [rules.default]
 on = true
@@ -252,7 +252,7 @@ title = "Mostly hard edges"
 description = "Most of a part's edges are hard."
 what = "Parts where most edges are hard (the faces on each side shade separately)."
 why = "Every hard edge doubles the points along it on the GPU, so a part that is mostly hard edges is mostly duplicate points. Faceted shading is often a sign normals were lost."
-how = "Soften the edges that are not meant to be sharp, or set smoothing groups by angle."
+how = "Soften the edges that are not meant to be sharp, or set smoothing groups by angle. In the Opt workspace, Recalculate Normals smooths every edge below an angle you pick."
 
 [rules.default]
 on = true
@@ -282,7 +282,7 @@ title = "Triangle budget"
 description = "A part, or the whole file, has more triangles than allowed."
 what = "Parts, or the whole file, with more triangles than the profile allows."
 why = "Triangles cost memory and draw time on every frame the asset is seen."
-how = "Reduce the mesh, or split detail into LODs. The Opt workspace can do both."
+how = "Reduce the mesh, or split detail into LODs. In the Opt workspace, Reduce does the first and Generate LODs the second."
 
 [rules.default]
 on = true
@@ -1011,7 +1011,7 @@ title = "Needs a LOD"
 description = "Parts' triangles get too small on screen below some size, so the part needs a LOD."
 what = "Parts whose triangles get too small on screen below some size, worked out from their size and triangle count. A part that already has a further LOD is not listed. While Too dense for its size is off, parts too dense even at full screen are listed here too, at a size above 1."
 why = "Tiny triangles make the GPU shade many pixels for nothing. A LOD that switches in below the listed screen size keeps them big enough."
-how = "Add a LOD that switches in at the listed screen size. The Opt workspace can generate one. Above 1, no LOD can help: reduce the mesh instead."
+how = "Add a LOD that switches in at the listed screen size; in the Opt workspace, Generate LODs makes one. Above 1, no LOD can help: reduce the mesh instead."
 
 [rules.default]
 on = true
@@ -1062,7 +1062,7 @@ title = "Too dense for its size"
 description = "Parts' triangles are too small on screen even when the part fills it."
 what = "Parts whose triangles are too small on screen even when the part fills the screen."
 why = "A LOD cannot help, because the full-detail mesh is already too dense. It costs draw time and memory for detail no one can see."
-how = "Reduce the mesh, or move the fine detail into a normal map. The Opt workspace can reduce it."
+how = "Reduce the mesh, or move the fine detail into a normal map. In the Opt workspace, Reduce does the first."
 
 [rules.default]
 on = true
@@ -1398,7 +1398,7 @@ title = "UV stretch"
 description = "Faces' texture layout stretches them one way more than the other, past the limit."
 what = "Faces whose texture layout stretches them one way more than the other, past the limit."
 why = "A texture on a stretched face is smeared along one direction: lines go soft, circles go oval."
-how = "Unwrap the part again, or relax the stretched islands. The Opt workspace's Unwrap UVs can make fresh ones."
+how = "Unwrap the part again, or relax the stretched islands. In the Opt workspace, Unwrap UVs makes fresh UVs."
 
 [rules.default]
 on = false
@@ -1509,7 +1509,7 @@ title = "Collider vertex limit"
 description = "Collision meshes have more vertices than allowed."
 what = "Collision meshes with more vertices than the limit."
 why = "A physics engine builds a convex hull from every vertex of a hull collider and limits how many it takes; past the limit it simplifies the shape itself, or refuses it."
-how = "Make the collider again from fewer points: the Opt workspace's Convex Hull operation builds one within a vertex limit."
+how = "Make the collider again from fewer points. In the Opt workspace, Convex Hull builds one within a vertex limit."
 
 [rules.default]
 on = false
@@ -1546,7 +1546,7 @@ title = "LOD triangle budget"
 description = "Objects have more triangles than the budget for their LOD level."
 what = "Objects with more triangles than their LOD level's budget, the level read from a _LOD<n> name (no suffix is level 0)."
 why = "Each level of a chain exists to cost less than the one before; one over its budget spends what the chain was meant to save."
-how = "Generate the level again in the Opt workspace with a triangle target at or under its budget."
+how = "Make the level again with fewer triangles. In the Opt workspace, Generate LODs builds the levels again from _LOD0: give each one a triangle target at or under its budget."
 
 [rules.default]
 on = false

@@ -4,8 +4,6 @@
 //! and triangles rasterized in, which is why the Opt overlay's measured ACMR,
 //! ATVR and overdraw figures are what make them worth having.
 
-#![cfg(has_meshopt)]
-
 use crate::OptError;
 
 use super::*;

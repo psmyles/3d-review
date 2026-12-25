@@ -294,3 +294,297 @@ pub(super) fn uv_scene_uniforms(uv_camera: UvCamera) -> SceneUniforms {
         selection_color: [0.0; 4],
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use glam::{Mat4, Vec2, Vec3, Vec4};
+    use review_model::ModelData;
+
+    use super::*;
+    use crate::{
+        EnvironmentMap, HeatMap, SceneLook, Selection, TrajectoryOverlay, TrajectoryStyle,
+        VertexColorMode,
+    };
+
+    /// A camera zoomed in so far that an orthographic view has to draw from further
+    /// back than a perspective one.
+    fn posed_camera() -> OrbitCamera {
+        OrbitCamera {
+            yaw: 0.7,
+            pitch: 0.4,
+            distance: 0.5,
+            aspect_ratio: 1.6,
+            ..OrbitCamera::default()
+        }
+    }
+
+    fn scene_block(look: &SceneLook, projection: CameraProjection) -> SceneUniforms {
+        scene_uniforms(
+            posed_camera(),
+            projection,
+            look.environment,
+            SelectionView::default(),
+            look.debug,
+            false,
+        )
+    }
+
+    /// A view of values is shown as it is under every shading that draws a surface, and
+    /// Wireframe draws none for it to show.
+    #[test]
+    fn a_view_of_values_is_flat_unless_there_is_no_surface() {
+        let model = ModelData::default();
+        type Edit = fn(&mut SceneDebugOptions);
+        let views: [(&str, bool, Edit); 6] = [
+            ("the model's own look", false, |_| {}),
+            ("vertex colours", false, |debug| {
+                debug.active_material = ActiveMaterial::VertexColors;
+                debug.vertex_color_mode = VertexColorMode::Rgb;
+            }),
+            ("one colour channel", true, |debug| {
+                debug.active_material = ActiveMaterial::VertexColors;
+                debug.vertex_color_mode = VertexColorMode::Red;
+            }),
+            ("buffers", true, |debug| {
+                debug.active_material = ActiveMaterial::Buffers;
+            }),
+            ("skin weights", true, |debug| {
+                debug.active_material = ActiveMaterial::SkinWeights;
+            }),
+            ("a heat map", true, |debug| {
+                debug.heat_map = HeatMap::UvStretch { limit: 2.0 };
+            }),
+        ];
+        for (name, flat, edit) in views {
+            let mut look = SceneLook::default();
+            edit(&mut look.debug);
+            for shading in [ShadingMode::Shaded, ShadingMode::Unlit] {
+                look.debug.shading_mode = shading;
+                let frame = SceneFrame::new(&model, 1, &look);
+                assert_eq!(flat_display(&frame), flat, "{name} in {shading:?}");
+            }
+            look.debug.shading_mode = ShadingMode::Wireframe;
+            assert!(!flat_display(&SceneFrame::new(&model, 1, &look)), "{name}");
+        }
+    }
+
+    /// The composite reads the background's opacity from the top colour. Leaving the
+    /// background out changes that and nothing else.
+    #[test]
+    fn a_background_left_out_keeps_its_colour_and_loses_its_opacity() {
+        let post = |transparent| {
+            post_uniforms(
+                ViewportBackground::White,
+                transparent,
+                true,
+                TonemapSettings::default(),
+                false,
+            )
+        };
+        let (drawn, left_out) = (post(false), post(true));
+        assert_eq!((drawn.bg_top[3], left_out.bg_top[3]), (1.0, 0.0));
+        assert_eq!(drawn.bg_top[..3], left_out.bg_top[..3]);
+        assert_eq!(drawn.bg_bottom, left_out.bg_bottom);
+        assert_eq!(drawn.gtao_enabled, left_out.gtao_enabled);
+    }
+
+    /// The skybox and the environment's reflections are found by going back from the
+    /// screen, through the inverse and the eye.
+    #[test]
+    fn the_scene_block_agrees_with_itself_about_the_camera() {
+        let [near, far] = [
+            CameraProjection::Perspective,
+            CameraProjection::Orthographic,
+        ]
+        .map(|projection| posed_camera().eye_for(projection));
+        assert!(near.distance(far) > 0.1, "the two eyes are apart");
+        for projection in [
+            CameraProjection::Perspective,
+            CameraProjection::Orthographic,
+        ] {
+            let block = scene_block(&SceneLook::default(), projection);
+            let forward = Mat4::from_cols_array_2d(&block.view_projection);
+            let back = Mat4::from_cols_array_2d(&block.inv_view_projection);
+            assert!(
+                (forward * back).abs_diff_eq(Mat4::IDENTITY, 1e-3),
+                "{projection:?}"
+            );
+            let [x, y, z, _] = block.camera_position;
+            let eye = Mat4::from_cols_array_2d(&block.view).transform_point3(Vec3::new(x, y, z));
+            assert!(eye.abs_diff_eq(Vec3::ZERO, 1e-3), "{projection:?}: {eye}");
+        }
+        let flag = |projection| scene_block(&SceneLook::default(), projection).projection_params[0];
+        assert_eq!(flag(CameraProjection::Perspective), 0.0);
+        assert_eq!(flag(CameraProjection::Orthographic), 1.0);
+    }
+
+    /// What a setting switches off reaches the shader as off, whatever else it says.
+    #[test]
+    fn the_scene_block_carries_only_what_is_on() {
+        let mut look = SceneLook {
+            environment: EnvironmentSettings {
+                map: EnvironmentMap::default(),
+                ibl_enabled: false,
+                show_background: true,
+                intensity: -2.0,
+                rotation_degrees: 180.0,
+            },
+            ..SceneLook::default()
+        };
+        let block = scene_block(&look, CameraProjection::Perspective);
+        // No lighting from the environment, so no picture of it either.
+        assert_eq!(block.env_params[..3], [0.0, 0.0, 0.0]);
+        assert!((block.projection_params[1] - std::f32::consts::PI).abs() < 1e-6);
+        look.environment.ibl_enabled = true;
+        let block = scene_block(&look, CameraProjection::Perspective);
+        assert_eq!(block.env_params[..3], [1.0, 0.0, 1.0]);
+
+        let highlight = |selection| {
+            scene_uniforms(
+                posed_camera(),
+                CameraProjection::Perspective,
+                look.environment,
+                SelectionView {
+                    selection,
+                    highlight_color: [0.9, 0.5, 0.1, 0.4],
+                    ..SelectionView::default()
+                },
+                look.debug,
+                true,
+            )
+        };
+        assert_eq!(highlight(Selection::None).selection_color, [0.0; 4]);
+        let selected = highlight(Selection::Node(0));
+        assert_eq!(selected.selection_color, [0.9, 0.5, 0.1, 0.4]);
+        // The vertex stage deforms only where it is told to.
+        assert_eq!(selected.camera_position[3], 1.0);
+        assert_eq!(block.camera_position[3], 0.0);
+    }
+
+    /// The checker's tiling multiplies the UVs, so one that is no size at all would
+    /// smear a single texel over the model.
+    #[test]
+    fn a_tiling_that_is_no_size_draws_as_one() {
+        for (tiling, drawn) in [
+            (4.0, 4.0),
+            (0.0, 1.0),
+            (-3.0, 1.0),
+            (f32::NAN, 1.0),
+            (f32::INFINITY, 1.0),
+        ] {
+            let mut look = SceneLook::default();
+            look.debug.active_material = ActiveMaterial::UvChecker;
+            look.debug.uv_checker_tiling = tiling;
+            let options = scene_block(&look, CameraProjection::Perspective).render_options;
+            assert_eq!(options[1..3], [1.0, drawn], "{tiling}");
+        }
+    }
+
+    /// Lines are as wide in points as they were asked to be, on every display, and the
+    /// curves' opacity is theirs alone.
+    #[test]
+    fn line_widths_are_points() {
+        let model = ModelData::default();
+        let mut look = SceneLook::default();
+        look.debug.wireframe_width = 1.5;
+        let frame = SceneFrame {
+            pixels_per_point: 2.0,
+            trajectories: Some(TrajectoryOverlay {
+                revision: 1,
+                paths: &[],
+                shown: &[],
+                style: TrajectoryStyle {
+                    smooth: false,
+                    width: 3.0,
+                    opacity: 0.25,
+                    dot_size: 5.0,
+                },
+            }),
+            ..SceneFrame::new(&model, 1, &look)
+        };
+        let widths = LineWidths::new(&frame, (640, 360));
+        for (name, line, points, opacity) in [
+            ("wireframe", widths.wireframe, 1.5, 1.0),
+            ("overlay", widths.overlay, OVERLAY_LINE_WIDTH, 1.0),
+            ("audit edge", widths.audit_edge, AUDIT_EDGE_WIDTH, 1.0),
+            ("audit dot", widths.audit_dot, AUDIT_DOT_WIDTH, 1.0),
+            ("curve", widths.trajectory, 3.0, 0.25),
+            ("frame dot", widths.trajectory_dot, 5.0, 1.0),
+            (
+                "current frame",
+                widths.trajectory_marker,
+                TRAJECTORY_MARKER_WIDTH,
+                1.0,
+            ),
+        ] {
+            assert_eq!(line.params, [640.0, 360.0, points * 2.0, opacity], "{name}");
+        }
+    }
+
+    /// A line's ends are divided by the target's size on the way to the screen, and a
+    /// width that is no number would take the whole quad with it.
+    #[test]
+    fn a_line_always_has_a_size_to_be_drawn_at() {
+        assert_eq!(line_uniforms((0, 0), 1.0, 1.0).params[..2], [1.0, 1.0]);
+        for width in [f32::NAN, f32::INFINITY, -4.0] {
+            assert_eq!(line_uniforms((8, 8), width, 2.0).params[2], 0.0, "{width}");
+        }
+    }
+
+    /// The occlusion shader cannot ask for its target's size, and one that is missing
+    /// is a scene with no occlusion rather than an error. The size rides in the last
+    /// place of two different rows.
+    #[test]
+    fn the_occlusion_is_told_its_targets_size() {
+        let camera = posed_camera();
+        let gtao = GtaoSettings {
+            intensity: -1.0,
+            thickness: 7.0,
+            ..GtaoSettings::default()
+        };
+        let plan = AoPlan {
+            weight: 0.125,
+            temporal_index: 7,
+            ..AoPlan::default()
+        };
+        let build = |projection, dims| build_gtao_uniforms(camera, projection, gtao, dims, plan);
+        let block = build(CameraProjection::Perspective, (640, 360));
+        assert_eq!((block.params[3], block.config[3]), (640.0, 360.0));
+        assert_eq!(block.params[1..3], [0.0, 1.0], "out of range");
+        let (rotation, offset) = temporal_pattern(7);
+        assert_eq!(block.temporal, [rotation, offset, 0.125, 0.0]);
+        let (slices, steps) = gtao.quality.slices_steps();
+        assert_eq!(block.config[..3], [0.0, slices as f32, steps as f32]);
+        assert_eq!(build(CameraProjection::Orthographic, (1, 1)).config[0], 1.0);
+
+        // The depth chain falls off over the same radius, and reads a level by its size.
+        let radius = gtao_view_radius(camera, gtao);
+        assert!(radius > 0.0);
+        assert_eq!(block.params[0], radius);
+        assert_eq!(
+            build_gtao_mip_uniforms((320, 180), radius).mip,
+            [0.0, 320.0, 180.0, radius]
+        );
+    }
+
+    /// The UV view shows what its camera looks at in the middle, and as far up as the
+    /// camera says at the edge.
+    #[test]
+    fn the_uv_view_is_framed_by_its_camera() {
+        let camera = UvCamera {
+            center: Vec2::new(0.25, 0.75),
+            half_height: 0.5,
+            aspect_ratio: 2.0,
+        };
+        let block = uv_scene_uniforms(camera);
+        let project = |uv: Vec2| {
+            let clip =
+                Mat4::from_cols_array_2d(&block.view_projection) * Vec4::new(uv.x, uv.y, 0.0, 1.0);
+            Vec2::new(clip.x, clip.y) / clip.w
+        };
+        assert!(project(camera.center).abs_diff_eq(Vec2::ZERO, 1e-6));
+        let corner = project(camera.center + Vec2::new(1.0, 0.5)).abs();
+        assert!(corner.abs_diff_eq(Vec2::ONE, 1e-6), "{corner}");
+        assert_eq!(block.projection_params[0], 1.0, "it is orthographic");
+    }
+}

@@ -13,7 +13,6 @@
 //! refreshing it.
 
 #![allow(unsafe_code, reason = "invariant 9: the vendored xatlas C API")]
-#![cfg(has_xatlas)]
 
 use std::ffi::c_void;
 

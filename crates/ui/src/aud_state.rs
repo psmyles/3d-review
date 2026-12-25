@@ -9,11 +9,14 @@
 //! report IO — travel as [`AuditIntent`]s.
 
 use std::collections::BTreeSet;
+use std::path::Path;
 use std::sync::Arc;
 
 use review_audit::{
     AuditProfile, AuditReport, Category, DiagnosticView, Engine, RuleConfig, RuleId,
 };
+
+use crate::state::SavedFile;
 
 /// What the audit is focused on: the Issues-list row the user picked, and so
 /// what the viewport highlights and the Inspector explains.
@@ -73,6 +76,8 @@ pub struct AudUiState {
     /// Bumped on every edit of `profile`; `app` re-runs the audit when it moves
     /// and the undo snapshot compares it.
     pub profile_revision: u64,
+    /// The file the profile was last saved to or loaded from.
+    pub saved: Option<SavedFile<AuditProfile>>,
     /// The engine picked for a profile with changes of the user's own, while the
     /// box asking what should become of them is up.
     pub engine_question: Option<Engine>,
@@ -103,6 +108,7 @@ impl Default for AudUiState {
         Self {
             profile: Arc::new(AuditProfile::default()),
             profile_revision: 0,
+            saved: None,
             engine_question: None,
             report: None,
             running: false,
@@ -117,6 +123,11 @@ impl Default for AudUiState {
 }
 
 impl AudUiState {
+    /// The file that holds the profile as it stands.
+    pub fn profile_file(&self) -> Option<&Path> {
+        self.saved.as_ref()?.holding(&self.profile)
+    }
+
     /// Edit the profile through `edit` and bump the revision. Every profile edit
     /// goes through here so no caller can forget the bump.
     pub fn edit_profile(&mut self, edit: impl FnOnce(&mut AuditProfile)) {
@@ -265,6 +276,10 @@ fn follow_builtin(config: &mut RuleConfig, old: &RuleConfig, new: RuleConfig) {
 pub enum AuditIntent {
     SaveProfile,
     LoadProfile,
+    /// Put the `review3d-cli` command that checks this model against this profile
+    /// on the clipboard, saving the profile first if it needs a file and no file
+    /// holds it as it stands.
+    CopyCommand,
     SaveReport,
     /// The chrome put the summary on the clipboard; `app` says so.
     SummaryCopied,

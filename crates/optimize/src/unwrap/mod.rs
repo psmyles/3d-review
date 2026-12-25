@@ -124,13 +124,6 @@ pub(crate) fn unwrap_submeshes(
     let OpKind::Unwrap(global) = &op.kind else {
         return;
     };
-    if !crate::xatlas::available() {
-        warnings.push(OptWarning::OperationFailed {
-            operation: op.kind.clone(),
-            detail: crate::OptError::Unavailable.to_string(),
-        });
-        return;
-    }
 
     // One job per object: its pieces (indices into `submeshes`, in order), the
     // settings that apply to it, and its seam key.

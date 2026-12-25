@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use review_audit::AuditProfile;
 use review_audit::profile::envelope;
+use review_ui::SavedFile;
 
 use crate::App;
 use crate::dialog::Dialog;
@@ -60,9 +61,13 @@ impl App {
 
     /// Ask where to save the profile. It travels with the request, so the
     /// profile written is the one the user was looking at.
-    pub(super) fn save_audit_profile(&mut self) {
+    ///
+    /// With `copy_command`, the `review3d-cli` command that checks the model
+    /// against it is on the clipboard once it is saved.
+    pub(crate) fn save_audit_profile(&mut self, copy_command: bool) {
         self.ask(Dialog::SaveAuditProfile {
             profile: Arc::clone(&self.ui.aud.profile),
+            copy_command,
         });
     }
 
@@ -73,8 +78,9 @@ impl App {
     /// Write `profile` to the chosen path, named after the file — the save is
     /// where a profile is named, as an Opt preset is by its file alone. The
     /// profile on screen takes the name too unless it has been edited since the
-    /// request: then it is no longer the profile that file holds.
-    pub(crate) fn write_audit_profile(&mut self, path: &Path, profile: &AuditProfile) {
+    /// request: then it is no longer the profile that file holds. Returns whether
+    /// it was written.
+    pub(crate) fn write_audit_profile(&mut self, path: &Path, profile: &AuditProfile) -> bool {
         let mut named = profile.clone();
         named.name = profile_name_from(path).unwrap_or_default();
         let json = match envelope::to_json(&named) {
@@ -84,22 +90,24 @@ impl App {
                     .error(keys::app_audit::profile_unreadable(
                         review_labels::audit::explain_audit_error(&error),
                     ));
-                return;
+                return false;
             }
         };
         match review_optimize::write_bytes_replacing(path, &json) {
             Ok(()) => {
                 let live = &self.ui.aud.profile;
                 if live.base == named.base && live.rules == named.rules && live.name != named.name {
-                    self.ui.aud.rename_profile(named.name);
+                    self.ui.aud.rename_profile(named.name.clone());
                     // A new name checks nothing again, so it bumps no revision.
                     self.audit.last_used.outdated();
                     self.keep_audit_profile();
                     self.redraw.requested = true;
                 }
+                self.ui.aud.saved = Some(SavedFile::new(path.to_owned(), Arc::new(named)));
                 self.notifications.success(keys::app_audit::profile_saved(
                     crate::loading::file_label(path),
                 ));
+                true
             }
             Err(error) => {
                 log::error!("audit profile save failed {}: {error}", path.display());
@@ -107,6 +115,7 @@ impl App {
                     .error(keys::app_notifications::couldnt_save(
                         crate::loading::file_label(path),
                     ));
+                false
             }
         }
     }
@@ -131,7 +140,9 @@ impl App {
                 if profile.name.trim().is_empty() {
                     profile.name = profile_name_from(path).unwrap_or_default();
                 }
-                self.ui.aud.set_profile(Arc::new(profile));
+                let profile = Arc::new(profile);
+                self.ui.aud.saved = Some(SavedFile::new(path.to_owned(), Arc::clone(&profile)));
+                self.ui.aud.set_profile(profile);
                 self.redraw.requested = true;
                 self.notifications.success(keys::app_audit::profile_loaded(
                     crate::loading::file_label(path),

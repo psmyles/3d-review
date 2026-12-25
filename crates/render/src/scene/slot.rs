@@ -317,6 +317,10 @@ pub(crate) enum SlotId {
     Processed,
 }
 
+/// The revision of a slot that has never held a model. No mesh is ever issued it, so
+/// the first sync builds.
+pub(super) const NO_MODEL: u64 = u64::MAX;
+
 /// Everything cached *per model*: the uploaded mesh, the derived views, and the
 /// selection / visibility draw lists, each with the bake key it was built for.
 ///
@@ -403,10 +407,8 @@ pub(super) struct ModelSlot {
 impl ModelSlot {
     pub(super) fn new() -> Self {
         Self {
-            // A sentinel distinct from any real revision, so the first sync builds
-            // the mesh (or leaves it `None` for an empty model).
-            mesh_revision: u64::MAX,
-            views_revision: u64::MAX,
+            mesh_revision: NO_MODEL,
+            views_revision: NO_MODEL,
             ..Self::default()
         }
     }
@@ -429,6 +431,36 @@ impl ModelSlot {
         let generation = self.visibility_generation;
         *self = ModelSlot::new();
         self.visibility_generation = generation.wrapping_add(1);
+    }
+
+    /// [`Self::release`] if the slot holds another model than `revision`, saying
+    /// whether it did.
+    pub(super) fn release_unless(&mut self, revision: u64) -> bool {
+        let outdated = self.mesh_revision != NO_MODEL && self.mesh_revision != revision;
+        if outdated {
+            self.release();
+        }
+        outdated
+    }
+
+    /// Drop what only a 3D frame draws, for a frame that shows this model flat or not
+    /// at all (invariant 3). Two things stay besides the mesh: the UV layout, which the
+    /// UV viewport is drawing, and the wireframe's edges, which outlive their toggle
+    /// for a reason that holds across workspaces too ([`DerivedViews::wireframe_edges`]).
+    pub(super) fn release_scene_views(&mut self) {
+        let views = std::mem::take(&mut self.views);
+        self.release_derived();
+        self.views = DerivedViews {
+            wireframe_edges: views.wireframe_edges,
+            wireframe_baked: views.wireframe_baked,
+            uv_wireframe_buf: views.uv_wireframe_buf,
+            uv_wireframe_baked: views.uv_wireframe_baked,
+            uv_fill_buf: views.uv_fill_buf,
+            uv_fill_baked: views.uv_fill_baked,
+            uv_audit_buf: views.uv_audit_buf,
+            uv_audit_baked: views.uv_audit_baked,
+            ..DerivedViews::default()
+        };
     }
 
     /// Drop everything derived from the mesh - the line views, the selection,

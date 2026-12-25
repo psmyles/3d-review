@@ -17,7 +17,7 @@
 use std::collections::HashMap;
 
 use glam::Vec3;
-use review_model::ModelData;
+use review_model::{ModelData, UnionFind};
 
 use crate::OptError;
 use crate::Warnings;
@@ -26,6 +26,7 @@ use crate::notice::OptWarning;
 use crate::process::{RunContext, is_excluded, resolve_op};
 use crate::stack::{NormalParams, NormalWeighting, OpInstance, OpKind, OptStack, WeldParams};
 use crate::submesh::{PolygonCarry, Submesh};
+use crate::welded::{EdgeFaces, Points, sides};
 
 /// Finish a level's pieces: smooth the normals a normal-blind weld left stale,
 /// then — when `tangents_invalidated` — rebuild every piece's tangents.
@@ -97,19 +98,9 @@ fn weighted_corner_normals(indices: &[u32], positions: &[f32], params: &NormalPa
         Vec3::new(positions[at], positions[at + 1], positions[at + 2])
     };
     // Each vertex's position, as an id shared by every vertex there.
-    let mut ids: HashMap<[u32; 3], u32> = HashMap::new();
     let vertex_count = positions.len() / 3;
-    let point: Vec<u32> = (0..vertex_count as u32)
-        .map(|vertex| {
-            let next = ids.len() as u32;
-            *ids.entry(
-                position(vertex)
-                    .to_array()
-                    .map(|value| if value == 0.0 { 0 } else { value.to_bits() }),
-            )
-            .or_insert(next)
-        })
-        .collect();
+    let point = Points::default().numbers((0..vertex_count as u32).map(position));
+    let points_of = |corners: &[u32; 3]| corners.map(|corner| point[corner as usize]);
 
     let normal: Vec<Vec3> = triangles
         .iter()
@@ -121,45 +112,19 @@ fn weighted_corner_normals(indices: &[u32], positions: &[f32], params: &NormalPa
     let unit: Vec<Vec3> = normal.iter().map(|n| n.normalize_or_zero()).collect();
     let cosine = review_model::exact::cos(params.crease_angle.clamp(0.0, 180.0).to_radians());
 
-    // Faces sharing an edge (by points), for the fans.
-    let mut edge_faces: HashMap<(u32, u32), Vec<u32>> = HashMap::new();
-    for (face, corners) in triangles.iter().enumerate() {
-        for k in 0..3 {
-            let (a, b) = (
-                point[corners[k] as usize],
-                point[corners[(k + 1) % 3] as usize],
-            );
-            edge_faces
-                .entry((a.min(b), a.max(b)))
-                .or_default()
-                .push(face as u32);
-        }
-    }
+    // Faces sharing an edge, for the fans.
+    let edges = EdgeFaces::of(triangles.iter().map(points_of));
     // Per corner, a group: corners at one point whose faces are joined through
-    // smooth shared edges at that point are one group (union-find over corners).
-    let mut parent: Vec<u32> = (0..indices.len() as u32).collect();
-    fn root(parent: &mut [u32], mut at: u32) -> u32 {
-        while parent[at as usize] != at {
-            parent[at as usize] = parent[parent[at as usize] as usize];
-            at = parent[at as usize];
-        }
-        at
-    }
+    // smooth shared edges at that point are one group.
+    let mut groups = UnionFind::new(indices.len());
     let corner_at = |face: usize, at: u32| -> Option<usize> {
         (0..3)
             .find(|&k| point[triangles[face][k] as usize] == at)
             .map(|k| face * 3 + k)
     };
     for (face, corners) in triangles.iter().enumerate() {
-        for k in 0..3 {
-            let (a, b) = (
-                point[corners[k] as usize],
-                point[corners[(k + 1) % 3] as usize],
-            );
-            let Some(faces) = edge_faces.get(&(a.min(b), a.max(b))) else {
-                continue;
-            };
-            for &other in faces {
+        for (a, b) in sides(points_of(corners)) {
+            for &other in edges.along(a, b) {
                 let other = other as usize;
                 if other <= face || unit[face].dot(unit[other]) < cosine {
                     continue;
@@ -167,13 +132,7 @@ fn weighted_corner_normals(indices: &[u32], positions: &[f32], params: &NormalPa
                 for at in [a, b] {
                     if let (Some(mine), Some(theirs)) = (corner_at(face, at), corner_at(other, at))
                     {
-                        let (x, y) = (
-                            root(&mut parent, mine as u32),
-                            root(&mut parent, theirs as u32),
-                        );
-                        if x != y {
-                            parent[x.max(y) as usize] = x.min(y);
-                        }
+                        groups.union(mine as u32, theirs as u32);
                     }
                 }
             }
@@ -197,13 +156,13 @@ fn weighted_corner_normals(indices: &[u32], positions: &[f32], params: &NormalPa
                 NormalWeighting::Angle => angle,
                 NormalWeighting::AreaAndAngle | NormalWeighting::AngleAndEdges => area * angle,
             };
-            let group = root(&mut parent, (face * 3 + k) as u32) as usize;
+            let group = groups.find((face * 3 + k) as u32) as usize;
             sum[group] += unit[face] * weight;
         }
     }
     (0..indices.len())
         .map(|corner| {
-            let group = root(&mut parent, corner as u32) as usize;
+            let group = groups.find(corner as u32) as usize;
             sum[group]
                 .try_normalize()
                 .unwrap_or(unit[corner / 3])
@@ -483,7 +442,7 @@ pub(crate) fn rebuild_tangents(piece: &mut Submesh) -> Result<(), OptError> {
     Ok(())
 }
 
-#[cfg(all(test, has_meshopt))]
+#[cfg(test)]
 mod tests {
     use glam::{Vec2, Vec4};
     use review_model::{ModelData, Vertex};

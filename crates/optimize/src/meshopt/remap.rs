@@ -1,15 +1,9 @@
 //! Welding and filtering: the operations that rewrite the index buffer without
 //! changing what the mesh looks like.
 
-#![cfg(has_meshopt)]
-
 use crate::OptError;
 
 use super::*;
-
-// The `#[cfg(has_meshopt)]` / `#[cfg(not(has_meshopt))]` pairs below keep the
-// public signatures identical in both configurations, so the rest of the crate
-// (and its tests) compile unchanged when the vendored tree is absent.
 
 /// Byte-equality vertex remap: vertices whose `stride` bytes are identical
 /// collapse to one. `vertex_bytes` must be `vertex_count * stride` long and

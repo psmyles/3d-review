@@ -3,8 +3,6 @@
 //! The scene is written here as `.gltf` text so that it can hold one of each
 //! thing a glTF node can be; no fixture has them all.
 
-#![cfg(all(has_meshopt, has_ufbxw))]
-
 use std::path::Path;
 
 use glam::{Mat4, Vec3, Vec4};
@@ -138,7 +136,7 @@ fn as_fbx(
     };
     let report = export(&run(source, stack).lods, source, None, path, &options)
         .expect("the export succeeds");
-    let (written, extras) = load_full(path).expect("the FBX reads back");
+    let (written, extras) = load_full(path);
     (report, written, extras)
 }
 
@@ -329,7 +327,7 @@ fn custom_properties_stay_where_they_were() {
             };
             export(&run(&source, &no_op()).lods, &source, None, &path, &options)
                 .expect("the export succeeds");
-            let (written, extras) = load_full(&path).expect("the FBX reads back");
+            let (written, extras) = load_full(&path);
             let mut properties = Vec::new();
             for (node, authored) in written.nodes.iter().zip(&extras.nodes) {
                 assert!(authored.visible, "{} is hidden", node.name);

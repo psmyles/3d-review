@@ -25,7 +25,7 @@ use crate::{MaterialMode, UvShadingMode};
 use super::deform_gpu::DeformGpu;
 use super::gpu::SceneGpu;
 use super::line_views::{optional_line_buffer, optional_vertex_buffer};
-use super::slot::{MeshBuffers, UvViewParams};
+use super::slot::{MeshBuffers, NO_MODEL, UvViewParams};
 
 /// How opaque the UV island fill is over a texture: enough to read the islands
 /// by, little enough to see the image they cover.
@@ -50,7 +50,8 @@ impl SceneGpu {
             slot.views.uv_audit_buf = None;
             slot.views.uv_audit_baked = None;
         }
-        self.uv_texture = None;
+        // What was refused holds no memory, and is still not news on the next visit.
+        self.uv_texture.take_if(|texture| !texture.is_refused());
         self.uv_checker = None;
     }
 
@@ -182,6 +183,13 @@ impl SceneGpu {
         {
             return Ok(());
         }
+        // The last mesh goes, and this one is on record as built, before anything here
+        // can fail: a mesh the device refuses is reported once and then missing. On
+        // record only afterwards, it would be built again in full for every frame.
+        self.active.mesh = None;
+        self.active.mesh_revision = model_revision;
+        self.active.mesh_uv_channel = uv_channel;
+        self.active.mesh_material_mode = mode;
         let key = match mode {
             MaterialMode::Unique if !self.active.unique_part_key.is_empty() => {
                 Some(self.active.unique_part_key.as_slice())
@@ -211,10 +219,9 @@ impl SceneGpu {
             // The derived views copied the lanes the mesh had before it could
             // deform; back to the slot's "nothing derived yet" sentinel, so they
             // rebuild with the new ones this frame.
-            self.active.views_revision = u64::MAX;
+            self.active.views_revision = NO_MODEL;
         }
         let (vertices, indices, ranges) = model_mesh(model, self.active.lanes(), uv_channel, key);
-        self.active.mesh = None;
         if !indices.is_empty() {
             self.active.mesh = Some(MeshBuffers {
                 // Pullable, so the wireframe reads these bytes rather than a copy.
@@ -223,9 +230,6 @@ impl SceneGpu {
                 ranges,
             });
         }
-        self.active.mesh_revision = model_revision;
-        self.active.mesh_uv_channel = uv_channel;
-        self.active.mesh_material_mode = mode;
         Ok(())
     }
 }

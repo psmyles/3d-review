@@ -32,8 +32,8 @@ check counts the same vertices.
 ## What it keeps
 
 Materials, the texture layout and colors are copied onto the hull from the
-nearest point of the object, as [Shrinkwrap](shrinkwrap.md) copies them. Its
-faces are flat. A skinned object, or one with blend shapes, is left as it is:
+nearest point of the object that faces the same way, as
+[Shrinkwrap](shrinkwrap.md) copies them. Its faces are flat. A skinned object, or one with blend shapes, is left as it is:
 no skin weight authored for the old surface fits the new one.
 
 Put the operation above **Generate LODs** and every level shares one hull, or

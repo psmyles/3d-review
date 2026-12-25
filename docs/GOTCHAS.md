@@ -30,8 +30,8 @@ under.
 **The gate is `scripts/check.ps1` (or `.sh`); run it before calling a change
 done.** It runs fmt, clippy (the workspace, and `review-render` with its `bake`
 feature, which nothing else compiles), the tests with `REVIEW_REQUIRE_FIXTURES=1`
-— so a suite that cannot find its fixture or vendored tree *fails* rather than
-printing "skipping" — and the shader bytecode check. Every build is `--locked`.
+— so a suite that cannot find its fixture *fails* rather than printing
+"skipping" — and the shader bytecode check. Every build is `--locked`.
 
 **GitHub runs the same scripts on Windows, macOS and Linux**, for every push to
 `main` and every pull request (`.github/workflows/check.yml`), because no one
@@ -53,7 +53,7 @@ cube could not: `tests/real_models.rs` (welds, LOD targets, per-triangle tag
 survival, exclusions) and `tests/export_round_trip.rs`, which checks every written
 FBX by **reading it back** through the vendored ufbx reader — the writer's own
 return value only proves it did not error. Each test skips itself when its fixture
-or a vendored tree is absent. `tests/remesh.rs` and `tests/remesh_fidelity.rs`
+is absent. `tests/remesh.rs` and `tests/remesh_fidelity.rs`
 are the Remesh pair — see [Remesh](#remesh) for why validity alone is not enough.
 
 **A fixture that leaves the repo takes its tests' meaning with it.** The
@@ -77,8 +77,8 @@ can change without a change here. Asked for without the variable, they fail
 rather than skip. Everything else uses the committed fixtures.
 
 **The output's bytes are pinned across OSes** (D27). `review-cli`'s
-`tests/determinism.rs` runs `optimize` through four stacks over the committed
-fixtures, and compares every file's SHA-256 with `tests/determinism.sha256`.
+`tests/determinism.rs` runs `optimize` over the committed fixtures, through stacks
+that between them hold every operation, and compares every file's SHA-256 with `tests/determinism.sha256`.
 The hashes were recorded on one OS and are checked on the others, so a failure
 on one machine only is two toolchains rounding differently: find the operation
 the named files share and make it agree, rather than re-recording. Both
@@ -246,13 +246,15 @@ rig is saved at 24 fps and its animations at 30 — so a caller-supplied rate wa
 standing invitation to number one file's clip by the other's. `ModelData::
 frame_rate` is still there, but only as the scene setting a re-export declares.
 
-### A drop of several files is several events
+### Several files opened at once are several events
 
 winit delivers a multi-file drop as one `DroppedFile` per file, back to back.
 Opening each as it arrived made every file supersede the one before it, so a
 rig and its animations dropped together loaded only the last of them. The paths
-are gathered in `LoadQueue::dropped` and opened as one request from
-`about_to_wait`, by which point the whole drop has been delivered.
+are gathered by `LoadQueue::gather` and opened as one request from
+`about_to_wait`, by which point the whole drop has been delivered. Files opened
+together from Finder (`UserEvent::OpenPath`, D14) arrive the same way and are
+gathered the same way.
 
 ### Name matching takes exact names first, across the whole file
 
@@ -356,6 +358,24 @@ sokol checks bindings against the shader's *declared* slots: leaving a declared
 slot empty fails validation, a bound slot the shader does not declare is ignored,
 and applying a uniform block it does not declare fails. That is why the clip
 passes can bind the whole material set where the program reads only its opacity.
+
+### Lines draw after the MSAA pass, and their depth is a redraw
+
+At 2x and up every line view goes in `record_line_pass`, a single-sample pass over
+the *resolved* colour and ambient, opened after the mesh, the hover and selection
+fills and the x-ray ghost. At 1x there is no such pass, so the same lines are drawn
+**last** in the scene pass; drawn between the fills there, the two would layer
+differently and the picture would change with the anti-aliasing level. What has to
+lie *under* a later draw cannot be in the line pass: the UV view's 0..1 grid, under
+the texture and the island fill, is drawn in the MSAA pass through
+`ScenePipelineSet::underlay_line`, and it is the only one.
+
+sokol resolves no depth, and a multisampled depth buffer cannot be sampled
+portably, so `draw_depth_prepass` draws the mesh again, depth only, with the draw
+list, the culling, the alpha cut-out and the depth bias of the shaded mesh. Give one
+of the two something the other does not have and lines show through a surface or
+vanish into it. It draws into `TargetSet::scratch_depth`, which the GTAO G-buffer
+pass clears and uses as well: the line pass closes before that one opens.
 
 ### A GTAO depth chain cannot live in one image's mips
 
@@ -471,10 +491,16 @@ buffer exists only while its toggle is on, and is rebuilt live when its baked
 length or colour drifts. Add new debug views by following that pattern, and give
 every one a free arm on *each* path that leaves its view — including a switch to
 another workspace, which runs a different `render_*` entry point that never
-calls the view's `sync_*` at all. `SceneGpu::release_opt_views` and
-`release_uv_views` are those arms for the Opt-only and UV-only resources. The Aud
-split draws through the second target set itself, so it calls only the
-mesh-derived half, `release_opt_derived`.
+calls the view's `sync_*` at all. A new field of `DerivedViews` gets the last of
+those for nothing: `ModelSlot::release_scene_views`, which the UV and Tex viewports
+call, names what it *keeps*. `SceneGpu::release_opt_views` and `release_uv_views` are
+the arms for the Opt-only and UV-only resources. The Aud split draws through the
+second target set itself, so it calls only the mesh-derived half,
+`release_opt_derived`.
+
+`what_the_scene_derives_is_freed_where_it_is_not_drawn` in `render/tests/gpu.rs`
+counts the device's buffers and images across every switch. Switch a new view on in
+its `everything_derived`.
 
 A `sync_*` must compare against the **borrowed** frame inputs and only `to_vec()`
 its bake key on the rebuild path, so a steady-state frame allocates nothing.
@@ -546,7 +572,8 @@ drops the levels above `max_image_size_2d` from the image's chain and makes the
 first that fits the base. An upload that is refused all the same, for want of
 memory, costs that texture alone: the slot draws its fallback, the refusal is
 remembered for as long as the decoded image is, so nothing retries it, and
-`Renderer::take_refused_textures` names the file once for the viewer's notice.
+`Renderer::take_refused_textures` names the file once for the viewer's notice. The
+UV and Tex viewports treat the picture they were asked to show the same way.
 
 ---
 
@@ -782,9 +809,27 @@ array* — so vertex-mapped values become `ByVertice` + `IndexToDirect` with a
 per-control-point index. That is legal FBX that no reader assuming an indexed
 UV or colour layer is per polygon vertex can load: Unity rejects the mesh with
 "has invalid UV coordinates" / "invalid vertex Colors" and blames the exporting
-tool. `export_bridge.c` therefore uses the `*_indexed` setters with the mesh's own
-index buffer. Normals are unaffected — their layer forbids indices, so they stay
-vertex-mapped and `Direct`.
+tool. `export_bridge.c` therefore uses the `*_indexed` setters with an index per
+corner. The normal, tangent and binormal layers forbid indices, so those are
+`Direct`: one per control point where no point has several, else one per corner.
+
+### An FBX has one control point per point of the surface
+
+A processed level has a vertex per combination of position, normal, UV and colour,
+24 for a cube, and written one control point each, every hard edge and UV seam
+opens in Maya or Blender as a tear: the edge is two borders, a smooth or a bevel
+stops there, a skin has the point's weights twice. `export/points.rs` says which
+vertices are one point, and three things about it are not obvious:
+
+- **The file's own points win over places.** `LevelCarry::source_corner` leads back
+  to the FBX control point, and two points at one place stay two: artists leave
+  seams open on purpose. A glTF's vertices, and those of a rebuilt surface, have
+  nothing but their places, and are joined over the edges two faces share.
+- **Never weld by place alone.** It puts a two-sided card's back on the points of
+  its front, and Blender's importer throws one of two faces on the same points away.
+- **A UV entry belongs to one point.** Maya and 3ds Max join UVs by the *entry* the
+  corners name, not by its value: an entry per vertex cuts the UVs at every hard
+  edge, and an entry per distinct value sews overlapping islands together.
 
 ### Recovering from a malformed index drops the whole triangle, never one corner
 
@@ -976,8 +1021,7 @@ triangles and in-range indices, exact stream lengths, a voxel resolution in
 `4..=256`, a crease angle in `[0, π]`, non-negative smoothing, and only the
 documented option bits (`meshopt_remesh` keeps a private debug bit at `1 << 30`).
 Each `// SAFETY:` comment names the asserts it satisfies. Do the same for any new
-binding, and extend `MESHOPT_BOUND` in `build.rs`, which is what turns a changed
-upstream signature into a build error rather than an ABI mismatch.
+binding.
 
 ### Normals and tangents are per corner; the split happens on the pieces
 
@@ -1040,17 +1084,18 @@ last, which coloured a shared vertex by an arbitrary neighbour.
 ### The UV-seam view finds a shared edge two ways, and both are exact
 
 A seam is an edge whose faces disagree about the UVs, so the question is which
-render corners are the same point. An imported mesh answers from
-`corner_to_logical` — free, and the only workable answer, since import
-corner-splits every face corner and comparing vertex indices would find no shared
-edges at all. An Opt-processed level carries no such map, so
-`review_model::topology::welded_logical_ids` welds by **(owning node, exact position
-bits)** instead. Exact is correct, not a shortcut: outside Remesh and Shrinkwrap,
-which rebuild whole objects, the only operation that synthesizes a position is
-the attribute-aware simplify, and it moves a vertex together with every vertex
-at the same position, writing the same bits to each — every other operation
-drops vertices or copies whole ones — so the copies of a processed point still
-share their position bit for bit. The node is in the key because reassembly
+render corners are the same point. An FBX answers from `corner_to_logical` — free,
+and it has to come from there, since import corner-splits every face corner and
+comparing vertex indices would find no shared edges at all. A glTF's map does not
+say it (see "In glTF a vertex is not a point") and an Opt-processed level carries
+none, so for both `review_model::topology::welded_logical_ids` welds by **(owning
+node, exact position bits)** instead. Exact is correct, not a shortcut. The copies
+a glTF holds of one point are moved alike by import. In a processed level, outside
+Remesh and Shrinkwrap, which rebuild whole objects, the only operation that
+synthesizes a position is the attribute-aware simplify, and it moves a vertex
+together with every vertex at the same position, writing the same bits to each —
+every other operation drops vertices or copies whole ones — so the copies of a
+processed point still share their position bit for bit. The node is in the key because reassembly
 concatenates per-object buffers, and a bare position weld would fuse two objects
 that merely touch and hide the border each really has.
 
@@ -1062,7 +1107,7 @@ can be used twice in each direction. Its closedness is *balanced* directed edges
 (each matched by as many reversed ones), not one edge one twin — the distance
 field's test would reject a correct result. The same sheets z-fight when
 back-face rendering is on, and are why the method defaults to generated normals:
-projection would read one side's shading onto both.
+a sheet with one side has one shading, and projection reads it onto both.
 
 ### No unwrap seam may run inside a source polygon
 
@@ -1376,6 +1421,19 @@ nothing to read, and the object was replaced by an empty piece without a word.
 `ProjectionSource` now searches unbounded, and a face that still cannot be placed
 leaves the object as it was, with a warning.
 
+### The nearest source triangle can be a thin wall's other side
+
+A new face is a chord of the surface it was made from, so in a thin wall its middle
+is often nearer to the other side: two thirds of the outside of a 1 cm pipe came
+back from a Remesh with the inside's material. `ProjectionSource::nearest` passes
+over a triangle that faces away from the new surface for the nearest that does not,
+no further off than the longest new edge there. The distance is what keeps a
+one-sided sheet's back reading the sheet rather than whatever lies behind it, and
+the longest edge *around* a face is needed, not its own: a wrap's slivers have none
+long enough. A wrap and a hull face out whatever the source does, so both turn the
+source's inside-out parts around first (`outward.rs`), or every face of one would
+read its far side.
+
 ### A distance-field wrap closes an opening because every block has a value
 
 Blocks used to be allocated only near triangles, so the winding-number surface
@@ -1541,6 +1599,12 @@ pins it. Long text that would overflow should still be made to fit —
 `labeled_combo` truncates its selected text, which was the export settings'
 29pt — because what overflows the pinned body is cut off at the panel's edge.
 
+### A floating card goes at the top of the viewport
+
+The bottom centre is where notifications come up, so a legend or a key anchored
+there is covered by the next one. The Opt overlay's legend and the Aud views' keys
+are `StatsCardSide::TopCenter` for that reason.
+
 ### A view setting the view on screen ignores must never be shown lit
 
 The toolbar used to show two things on while the viewport drew one: UV Checker
@@ -1646,7 +1710,7 @@ gone.
   So an import is a step and its pixels are not, and there is one decode of a
   file in the whole history. A texture taken out of the scene is still in the
   steps before that, so the watcher answers for those too
-  (`UndoStack::texture_paths`), or Undo would bring it back as it was.
+  (`UndoStack::holds_texture`), or Undo would bring it back as it was.
 - **Bound the history by what it keeps alive, not by steps.** Thirty 4K textures
   tried on and taken off again are 2.5 GB in thirty steps. `UNDO_BYTES` counts
   every image and material table once, leaving out what is on screen anyway.
@@ -1680,13 +1744,13 @@ finds the model's file still exactly so is dropped (`App::reload_if_due`).
 - The event can come first, so a change waits while an export that writes the
   model is still running (`App::exporting_over`).
 
-### Two load generations, not one
+### Opening a file does not stop the measuring of the model on screen
 
-`model_load_generation` cancels parses and is bumped the moment a request is
-made. `measure_generation` cancels the on-screen model's measuring and is bumped
-only when a model actually replaces it. One counter for both left a model
-unmeasured for the rest of the session — no pick BVH, no capture, no audit, no
-clip envelopes — whenever an open failed.
+A request stops the parse before it the moment it is made, but the measuring of
+the model on screen only when it has a model to put in its place
+(`LoadQueue::model_token`). Stopped together, whenever an open failed the model
+that stayed was left unmeasured for the rest of the session — no pick BVH, no
+capture, no audit, no clip envelopes.
 
 ### An Opt preview has its own revision
 
@@ -1778,10 +1842,11 @@ It is a Perl script macOS ships and Fedora does not. The scripts that hash
 It can land one unit in the last place away from the number it read. The
 `--staged` cache stores each model's findings as JSON and hands them back as the
 next run's results, so a cached run's figures differed from the fresh run's in
-their last digit (`0.9209926312659023` against `...024`) until `review3d-cli`
-switched on serde_json's `float_roundtrip`. Anything that writes a value as JSON
-and compares or republishes what it reads back needs the same feature, as the FBX
-export does for the numbers in a glTF's `extras`.
+their last digit (`0.9209926312659023` against `...024`) without serde_json's
+`float_roundtrip`. Anything that writes a value as JSON and compares or
+republishes what it reads back needs it, as the FBX export does for the numbers
+in a glTF's `extras`. It is on in the workspace's `Cargo.toml`, so for every
+crate.
 
 ### The static CRT lives in `.cargo/config.toml`, and `RUSTFLAGS` replaces it
 

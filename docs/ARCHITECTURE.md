@@ -69,32 +69,36 @@ One `impl App` block per concern, one file each:
 | File | Concern |
 | --- | --- |
 | `main.rs` | `fn main`, the `App` struct, the `ApplicationHandler` impl, window + GPU startup — and nothing else |
-| `events.rs` | `UserEvent`: the cross-module message bus every worker posts back through |
+| `events.rs` | `UserEvent`: the cross-module message bus every worker posts back through, and `App::handle_event`, which hands each to whatever owns its concern |
+| `jobs.rs` | The work with a Working card: starting it, its card, its Cancel |
 | `redraw.rs` | Redraw pacing — `RedrawScheduler` and the `about_to_wait` body that drives it |
 | `frame.rs` | One frame, start to finish: the egui pass, when the next one is due, and `paint` - what the scene is drawn from (`SceneInputs`), what the workspace fills the viewport with (`ViewportContents`), and handing both to the renderer. Also the camera-animation tick and the GPU fault reports |
 | `input.rs` | Pointer / scroll / resize / pinch routing, the drag mode, the zoom sensitivities, the framing area (`sync_framing_area`, every frame from the chrome just laid out) |
-| `shortcuts.rs` | Keyboard dispatch. A key press is a shortcut unless the interface needs it (`ui`'s `keyboard_use`): while a text field is typed into, none is; while another control has the focus or a menu is open, all but `Space`, `Enter` and `Esc` are |
+| `shortcuts.rs` | Keyboard dispatch. The keys that work alone are `ui`'s `shortcut` constants, which the tooltips name too. A key press is a shortcut unless the interface needs it (`ui`'s `keyboard_use`): while a text field is typed into, none is; while another control has the focus or a menu is open, all but `Space`, `Enter` and `Esc` are |
 | `flycam.rs` | The RMB-held WASD/QE flycam: held-key direction bits, integrated once per frame |
 | `loading/` | The load funnel. `mod.rs`: every way of opening files (drop, Ctrl+O, File > Add Animations, Open Recent, double-click, CLI/file association) as a request with an intent — new session, attach, or drop — and the queue that parses one request at a time; `parse.rs`: a request's files parsed in parallel on a worker, one loading card for all of them; `classify.rs`: the pure rules deciding which file is the model and which attach to it (`docs/animation-sources-plan.md`); `session.rs`: the plan applied — a new model, attached files, the left-out card; `measure.rs`: what is measured once it is on screen (source capture, pick BVH, every clip's envelope, the stats table) |
 | `ui_intents.rs` | Applying `UiOutput` intents to the renderer (invariant 2, made concrete) |
 | `pick.rs` | The viewport pick: the ray, the per-view geometry, the posed-pick cache |
 | `gate.rs` | The performance gate stamp (`--gate-out <file>`) |
 | `dialog.rs` | Every native file dialog, and the question asked before an export replaces a file that is open |
-| `texture_manager.rs` | Scene texture pool, off-thread decode, disk auto-reload |
+| `texture_manager.rs` | Scene texture pool, off-thread decode, a changed texture read again |
+| `watch.rs` | The files on screen watched for changes made elsewhere. The system reports whole folders; the watcher's own thread looks each change up and posts only one to a file the viewer holds, under the path it is held by |
 | `imported_textures.rs` | The model's own textures, once its source capture lands: planned and decoded on a worker (`render`'s `imported_textures`), pooled and bound in one message, one card listing the ones not found. They are the file's, not an edit, so they are written into every undo step (`undo/carry.rs`) rather than recorded as one |
 | `animation.rs` | The animation clock and pose evaluation, and the selected clip's motion paths while the transport's animation-curve toggle is on (sampled after the egui pass, so a click draws in its own frame; freed when the toggle goes off) |
-| `window_state.rs` | Window position/size restore (saved on exit, never in a gate run), the startup window's first show, monitor validation, refresh-rate query |
+| `window_state.rs` | Window position/size restore (saved on exit, never in a gate run), the bounds of a first launch (1440x900 points, or what the monitor has room for), the startup window's first show, monitor validation, refresh-rate query |
 | `settings.rs` | The per-user `settings.cfg`: the locale, **Remember settings** and the option values it keeps, the recent-files list. A read error other than "not found" skips the next save rather than overwriting lines the viewer does not own |
 | `recent.rs` | File > Open Recent |
 | `update.rs` | Help > Check for Updates, over the OS `curl` on a worker (not on Windows, which updates itself: `review-update`) |
 | `logging.rs` | The log from `app`'s side: where the day's file lives, the session header, the handover into the Log window |
 | `docs_dir.rs` | Where the manual's images live on this install |
 | `paths.rs` | Whether two paths name one file, and whether anybody has written one since (`FileStamp`). Where the viewer's own files live (settings, window placement, what was used last), and writing one whole; a test gets no folder, so none reaches the user's |
+| `cli_command.rs` | Copy review3d-cli command: the command that runs the Opt stack, or checks against the audit profile, on the model on screen, quoted for the system's shells. One no file holds as it stands is saved first |
+| `latest_run.rs` | Background runs of which only the newest counts, the Opt workspace's and the audit's: one worker at a time, stopped by the next request, and one more run owed for however many requests it missed |
 | `last_used.rs` | The documents the next launch starts with, saved or not: the audit profile and the Opt stack, each whole in a file of the config dir, written once an edit has settled and on exit |
 | `undo.rs` | The unified undo/redo snapshot stack, bounded in steps and in the memory they keep beside the state on screen. `undo/carry.rs`: what the user did, carried over to the next version of the file — a changed model, its textures landing, or a texture saved again — in every step of the history, and the card naming what had nowhere to go |
 | `rematch.rs` | Which part and which material of a model opened again is which, by path in the hierarchy and by name |
-| `opt/` | The Opt workspace: `mod.rs` (`OptSubsystem`, its state and the latest-request-wins rules), `process.rs` (scheduling runs, the worker, folding progress / previews / results back), `export.rs`, `preset.rs` (Save / Load preset, the stack used last) |
-| `audit/` | The Aud workspace: `mod.rs` (`AuditSubsystem` — when a run starts, coalescing, the `model-audit` worker, folding the report back), `highlight.rs` (the focused finding resolved into the triangle / edge / dot lists the renderer draws, framing-if-off-screen, offender picking, the density and overdraw views' parameters), `profile.rs` (Save / Load profile, the profile used last), `report.rs` (Save report) |
+| `opt/` | The Opt workspace: `mod.rs` (`OptSubsystem`, its state and when a run is needed), `process.rs` (scheduling runs, the worker, folding progress / previews / results back), `export.rs`, `preset.rs` (Save / Load preset, the stack used last) |
+| `audit/` | The Aud workspace: `mod.rs` (`AuditSubsystem` — when a run starts, the `model-audit` worker, folding the report back), `highlight.rs` (the focused finding resolved into the triangle / edge / dot lists the renderer draws, framing-if-off-screen, offender picking, the density and overdraw views' parameters), `profile.rs` (Save / Load profile, the profile used last), `report.rs` (Save report) |
 
 **GPU bring-up.** `Gpu::start` runs on the *first line of main*, on its own
 thread — device creation needs no window and is the longest single item on the
@@ -108,68 +112,72 @@ tessellation *outside* any pass → the one swapchain pass (composite, then chro
 **Dialogs.** Nothing in this crate may call `rfd` inline from a winit callback: on
 macOS a modal run loop entered from one aborts the process. Every dialog opens on
 a worker thread and answers through `UserEvent::DialogDone`, one at a time. The
-single exception is the startup error box, which `main` raises *after* `run_app`
-has returned. A request carries its own subject with it (the LOD chain to export,
-the serialized preset), so the answer acts on what the user was looking at when
-they asked rather than on whatever the state has since become. On Windows the
-picker is owned by the main window (`set_parent` reads the handle on the main
-thread; the dialog still opens on the worker), so it cannot fall behind it — the
-window takes no input while it is up. A message box is owned by it on every OS:
-on macOS that makes it a sheet, where rfd's unowned alert holds the main thread
-until it is answered. A request made while a dialog is already open is dropped
-with a notice rather than silently.
+exceptions are the two boxes `main` raises *after* `run_app` has returned: the
+viewer could not start, or the graphics device was lost. Nothing can be drawn on a
+lost device, so there is no notice for it and no recovery: the viewer closes the
+way Exit does, saving what it keeps, and the box says why. A request carries its
+own subject with it (the LOD chain to export, the serialized preset), so the
+answer acts on what the user was looking at when they asked rather than on
+whatever the state has since become. On Windows the picker is owned by the main
+window (`set_parent` reads the handle on the main thread; the dialog still opens
+on the worker), so it cannot fall behind it — the window takes no input while it
+is up. A message box is owned by it on every OS: on macOS that makes it a sheet,
+where rfd's unowned alert holds the main thread until it is answered. A request
+made while a dialog is already open is dropped with a notice rather than silently.
 
 **Model loading is staged.** The worker publishes the model as soon as it is
 *drawable* and keeps measuring against the `Arc` it just sent, posting each result
 as its own event. See [The staged import](#the-staged-import) below.
 
 **Opt.** `OptSubsystem` is created only on first entry into the workspace, so a
-session that never opens it pays nothing. One run is ever in flight: edits
-arriving mid-run mark it dirty and it respawns once with the latest stack, so
-dragging a slider coalesces without a debounce timer, and a result whose
-generation has been superseded is dropped rather than shown. Export runs on its
-own worker the same way.
+session that never opens it pays nothing. Only the newest run counts
+(`latest_run.rs`): one worker runs at a time, an edit arriving mid-run tells it to
+stop and is run once when it has, with the latest stack, so dragging a slider
+needs no debounce timer, and what a run that was told to stop still sends is
+dropped rather than shown. Export runs on a worker of its own.
 
 **Aud.** `AuditSubsystem` is always present — it is a handful of counters until a
 model is up. A run starts once the model is on screen *and* its source-property
 capture has settled (several checks read the capture), so startup and the time to
 a drawn model are untouched; the worker leaves two cores to the main thread and
-the import worker. It follows Opt's latest-request-wins shape: a profile edit
-bumps a generation that also cancels the run in flight through its
-`CancelToken`, edits during a run coalesce into one respawn, and a re-run hands
+the import worker. Its runs are a `LatestRun` as Opt's are, and a re-run hands
 the previous report back as `reuse`, so editing one threshold re-measures one
-check. A new model's run waits for its own capture rather than being respawned.
-The decisions are plain methods on the subsystem (`wants_run`, `request`,
-`start`, `finish`) so they are unit-tested without an `App`. The gate waits for
-the audit to go idle before its memory hold, and stamps its time and resident
-report size.
+check. A new model's run waits for its own capture rather than following the old
+one's. The decisions (`AuditSubsystem::wants_run`, all of `LatestRun`) are plain
+methods, so they are unit-tested without an `App`. The gate waits for the audit to
+go idle before its memory hold, and stamps its time and resident report size.
 
-**Background work** starts through `thread::Builder::spawn`, and a failure to
-spawn is a notice, never a panic. Each job that shows progress owns its own
-activity card: `ui`'s `begin_activity` returns an `ActivityId` that the job's
-messages carry and `update_activity` / `end_activity` take, so two jobs running
-at once (a load and an Opt rebuild, say) never write into each other's card.
+**Background work with a Working card is a job** (`jobs.rs`). `App::spawn_job`
+starts it, on a thread of its own or on a texture decode thread, and every job ends
+in one event whatever happens to it: a thread that could not be started and work
+that panicked end in the event the failed work would have ended in, with the
+reason in it. So one handler per job takes the card down, says what went wrong and
+starts what was waiting. Every message of a job carries what it belongs to, its
+card or its `CancelToken`, so two jobs running at once (a load and an Opt rebuild,
+say) never write into each other's card, and one that was stopped is dropped when
+it lands. Without an event loop, in a test, the work is done in place.
 
-**Every activity card can be cancelled.** Its **Cancel** sits where the other
+**Every Working card can be cancelled.** Its **Cancel** sits where the other
 cards' ✕ does, and a click is an intent (invariant 2): `ui` queues the
-`ActivityId`, and `ui_intents.rs`'s `cancel_activity` drains
-`take_cancel_requests` after the egui pass, asks each job owner in turn whether
-the card is its own (`cancel_load`, `cancel_opt_run`, `cancel_opt_export`,
-`cancel_audit`, `cancel_imported_textures`, `cancel_texture_decode`), and takes
-the card down whoever claims it. What stopping means is each owner's call:
+`ActivityId`, and `App::cancel_job`, called for each after the egui pass, stops
+that card's job, takes the card down and says so. `App::begin_job` is the one way
+to put a card up and asks for a `JobKind`, which `cancel_job` matches exhaustively:
+a job added later has an answer to its Cancel or does not compile. What stopping
+means differs:
 
 | Job | Cancel stops it by | What the user is left with |
 |---|---|---|
-| Model load, reading | superseding it, as a newer open would; the requests waiting behind it go too | the model that was on screen |
-| Model load, measuring | a counter of the job's own, checked before the clip envelopes and the draw-group table | the model with its capture and pick index (always made first); no clip envelopes or `GPU Verts` |
-| Opt run | bumping the generation, as an edit does, but owing no rerun | the last finished result; nothing reruns until the stack changes |
-| Opt export | `export_cancellable`, checked before each file and before the first replace | no file replaced (staging files drop); a run that had already replaced everything lands as a success |
-| Audit | bumping the generation, owing no rerun | no new report until the model or profile changes |
+| Model load, reading | stopping the parse, as a newer open does; the requests waiting behind it go too | the model that was on screen |
+| Model load, measuring | the same token, checked before the clip envelopes and the draw-group table | the model with its capture and pick index (always made first); no clip envelopes or `GPU Verts` |
+| Opt run | stopping the run, as an edit does, but owing no other | the last finished result; nothing reruns until the stack changes |
+| Opt export | `export_cancellable`, checked before each file and before the first replace | no file replaced (staging files drop); a run that had already replaced everything lands as a success. Which it was is said when it lands |
+| Audit | stopping the run, owing no other | no new report until the model or profile changes |
 | The model's textures | `imported_textures::load_cancellable` starts no further decode | the materials untextured, as if not found; after a reload, still in the previous version's |
-| A texture decode or reload | marking it; a decode is one call, so its result is dropped on landing | the pool as it was |
+| A texture decode or reload | forgetting it; a decode is one call, so its result is dropped on landing | the pool as it was; the file can be asked for again at once |
 
-A job that was cancelled must not raise its card again: the Opt run and the audit
-clear `started_at`, since their worker is still `in_flight` until it notices.
+A job that was cancelled must not put its card up again: an Opt run or an audit
+only gets one once it is slow, and its worker goes on until it notices
+(`LatestRun::is_slow`).
 
 ### `model` — `review-model`
 
@@ -223,8 +231,10 @@ pure-Rust sine and power behind `exact`, which round the same on every OS - D27.
 - `bvh.rs` — a per-mesh-part triangle BVH, used for occlusion of the dimension
   labels and by the Opt AO bake.
 - The mesh facts more than one crate measures, written once: `topology.rs`
-  (logical and welded vertex ids, `EdgeUse` with the direction each face walks
-  an edge, `group_edge_uses`), `uv_islands.rs`, `measure.rs` (triangle world and
+  (logical and welded vertex ids, the exact-position key they are welded by,
+  `EdgeUse` with the direction each face walks an edge, `group_edge_uses`),
+  `union_find.rs` (`UnionFind`, whose sets are rooted at their smallest member),
+  `uv_islands.rs`, `measure.rs` (triangle world and
   signed UV area, `SurfaceMeasure::texel_density`, per-node bounds and
   triangles), `naming.rs` (`_LOD<n>` suffixes and the chains they make, the names
   that mark a collision mesh), `hierarchy.rs` (`is_synthetic`,
@@ -328,12 +338,12 @@ which are handed a stream rather than a path.
 
 #### Cancelling a load
 
-A superseded load stops rather than parsing to completion: `app` shares its
-load-generation counter with the import worker as a `CancelToken`, the bridge's
-progress callback answers ufbx's continue/cancel, and the worker checks the same
-token before each post-publish measuring stage. Dropping the result on arrival
-was never enough on its own — the parse and the measuring ran either way, which
-on a large file is several seconds of work for something nobody will see.
+A superseded load stops rather than parsing to completion: the import worker
+holds its job's `CancelToken`, the bridge's progress callback answers ufbx's
+continue/cancel, and the worker checks before each post-publish measuring stage
+whether the model is still on screen. Dropping the result on arrival was never
+enough on its own — the parse and the measuring ran either way, which on a large
+file is several seconds of work for something nobody will see.
 
 **ufbx reports a cancelled parse two different ways, and only one of them says
 "cancelled".** Stopping the plain read path fails with `UFBX_ERROR_CANCELLED`,
@@ -519,20 +529,23 @@ image of its own over as the swapchain image and copies it out after the frame's
 submit. The leaves are `Send`, so a windowless `Gpu` can live behind a shell's
 process-wide lock.
 
-The three modules are twins aliased as `backend`, **not a trait**: anything added to
-one must be added to the others. Vulkan's makes the device itself, to sokol's order
-(its feature set is `sokol_app.h`'s), and shares the instance, device and queue
-through one reference-counted context, because `Gpu` drops its device before its
-swapchain and a swapchain must not outlive its `VkDevice`. Its GPU timer brackets
-the frame, as Metal's does, and its bake readback reports itself unavailable (D28).
+The three modules are twins aliased as `backend`, **not a trait**: anything added
+to one must be added to the others. What each has is written once, as code, at the
+end of `backend/mod.rs`: every function with its signature, compiled against the
+module of the OS being built, so a twin that has drifted fails that OS's build.
+Vulkan's makes the device itself, to sokol's order (its feature set is
+`sokol_app.h`'s), and shares the instance, device and queue through one
+reference-counted context, because `Gpu` drops its device before its swapchain and
+a swapchain must not outlive its `VkDevice`. Its GPU timer brackets the frame, as
+Metal's does, and its bake readback reports itself unavailable (D28).
 
 The Windows swapchain is created with `ALLOW_TEARING` where the factory offers it,
 and a vsync-**off** present passes the matching flag; without that, a flip-model
 `Present(0, 0)` still queues behind DWM and `finish(false)` returns the refresh
 interval rather than the frame's own cost. Inert for the viewer, which always
 presents with vsync on, but it is what the performance gate measures.
-`dxgi_format` is deliberately exhaustive with **no** catch-all arm — the one it
-used to have made a wrong-format staging texture, and `CopySubresourceRegion`
+`dxgi_format` is deliberately exhaustive with **no** catch-all arm, and so is Vulkan's
+`vk_format` — the one the first used to have made a wrong-format staging texture, and `CopySubresourceRegion`
 between mismatched formats is a silent no-op.
 
 **The rest of `render`.**
@@ -627,7 +640,8 @@ the moment a single view is drawn — as is everything else only Opt uses (the g
 wireframe, the idle slot's derived views) the moment `render`, `render_uv` or the
 Tex path runs (`SceneGpu::release_opt_views`). The Aud split draws through the
 second set itself, so it releases only the mesh-derived half
-(`release_opt_derived`).
+(`release_opt_derived`), and Opt's UV view, which draws one of the two meshes, drops
+what the other one derived.
 
 **Shaders are one source**: `src/shaders/review.glsl`, all twenty programs in
 sokol-shdc's annotated GLSL. `scripts/gen-shaders.{sh,ps1}` turns it into the
@@ -755,12 +769,15 @@ report, the focused finding (`AuditFocus`: a check, one object's failure of it,
 or one object), the chosen diagnostic view and the Issues list's grouping and
 open groups. A focused finding and a scene selection are exclusive, like the Opt
 stack pane and the Outliner: `select_audit_focus` clears the selection and
-`release_stack_selection` clears the focus. Only the file dialogs travel as an
-`AuditIntent`. The exhaustive map from every typed audit value to catalog text
+`release_stack_selection` clears the focus. Only the file dialogs and the command
+for `review3d-cli` travel as an `AuditIntent`. The exhaustive map from every typed audit value to catalog text
 (invariant 12) is `review-labels`' `audit` module, shared with `review3d-cli`, and
 the chrome reaches it as `audit_labels`; `panels/outliner/issues.rs` is the Issues
 tab and `panels/aud_inspector.rs` the finding, object, summary and profile
-views. The Aud view group follows the 3D tools in the left cluster, and the Aud
+views. `panels/opt_fix.rs` says which Opt operation puts a finding right and draws
+the button that goes there with it added; the rule's `how` text in
+`rules-catalog.toml` names the same operation, for the tools that print it without
+a button, and `tests/opt_fix.rs` holds the two together. The Aud view group follows the 3D tools in the left cluster, and the Aud
 segment widens only while it has a count to show, into room the toolbar always
 keeps for it. Opt shows the same group less its Issues tile over the one
 `AudUiState::view`, and `app` hands the renderer the density and overdraw views in
@@ -796,7 +813,10 @@ comparison-view settings and the last run's measured figures. Ownership follows
 the convention already used for selection and the hidden-mesh set: `UiState` owns
 it, the chrome edits it in place, and bumping `stack_revision` is what tells `app`
 to reprocess and what undo compares. Only the file-dialog actions (export, preset
-load/save) travel as an `OptIntent`.
+load/save) and the command for `review3d-cli` travel as an `OptIntent`. Both states
+keep the file they were last saved to or loaded from beside what it holds
+(`state/saved_file.rs`), so the button that copies the command knows whether a file
+has what is on screen.
 
 Three modules exist for invariant 12: `labels.rs` maps every foreign enum variant
 the chrome alone shows to a catalog message (an operation's name, a rule's, a
@@ -862,10 +882,8 @@ it hands back plain `ModelData` and never touches GPU or UI types.
 Layers, bottom up:
 
 1. `ffi.rs` (raw `extern "C"` declarations) and `meshopt/` (the checked safe
-   wrappers) — together the entire unsafe surface for meshoptimizer. The option
-   bitmasks (`meshopt/options.rs`) sit outside the `has_meshopt` gate, since the
-   stack's parameter types need them in either build; `build.rs` pins the header
-   version and every bound declaration.
+   wrappers) — together the entire unsafe surface for meshoptimizer. `build.rs`
+   refuses a header of another release than the bindings were written for.
 2. `submesh/` — splits a `ModelData` into per-(node, material) pieces, the unit
    that can survive a simplify, since meshoptimizer returns a new index buffer
    with no triangle correspondence.
@@ -937,8 +955,11 @@ the objects its name patterns select with their convex hull, grown Quickhull's
 way one furthest point at a time and stopped at a vertex limit (an inner hull, as
 a physics engine's own limit makes one); it projects the attributes back through
 the same path as Shrinkwrap, and selects objects with `review_model::glob`, the
-matcher the audit's naming rules and the viewer's collider names use too. Remesh
+matcher the audit's naming rules and the viewer's collider names use too. An
+operation that follows the surface across a material border or a UV seam numbers
+its points and finds the faces along an edge through `welded.rs`. Remesh
 and Shrinkwrap run one object per core through `parallel.rs`, which also holds
+`share`, the one dealer of equal-sized jobs over threads, and on it
 `sweep` / `sweep_reduce`: the parallel pass the stages *inside* one object are
 built from, over a **fixed** 65536-element chunk so a reduction folds per chunk
 and merges in chunk order. That constant, not the thread count, is what the
@@ -965,8 +986,10 @@ lights / cameras / nulls / LOD groups, materials as authored (Lambert / Phong /
 custom shading model, every prop, textures with their paths as authored, embedded
 content, layered textures — a source without a capture gets Phong with
 `ShininessExponent = (10·smoothness)²` and `ReflectionFactor = metallic`), quads
-and n-gons wherever no operation rebuilt the buffer, every color set and topology
-layer, authored tangents (synthesized ones are not written), skins with their
+and n-gons wherever no operation rebuilt the buffer, one control point per point of
+the surface with the normals and UVs on the corners (`points.rs`,
+[GOTCHAS](GOTCHAS.md#an-fbx-has-one-control-point-per-point-of-the-surface)), every
+color set and topology layer, authored tangents (synthesized ones are not written), skins with their
 authored cluster matrices, extra layers, DQ weights and bind poses, blend shapes,
 the authored animation curves of every animated property, display layers,
 selection sets, and the scene settings and metadata. The FBX version is always
@@ -1130,7 +1153,8 @@ caller (its FD7), which is why the release profile unwinds (D24).
 
 ### `shell-macos` — `review-shell-macos`
 
-The macOS shell pieces: the Launch Services open hook, the menu bar, and linking
+The macOS shell pieces: the Launch Services open hook, the menu bar (the toolbar's
+menu again, greyed the same way: `MenuState` is what `app` hands it), and linking
 the bundled `review3d-cli` onto the PATH (`cli_install.rs` - the .dmg has no
 installer to do what Setup's PATH task does on Windows, so the application menu's
 Install Command Line Tool symlinks `/usr/local/bin/review3d-cli` into the bundle,
@@ -1264,6 +1288,16 @@ It is checked without Finder: `scripts/quicklook-check.sh` drives the dylib exac
 as the extensions do — a thumbnail, then a preview loaded, orbited, zoomed and
 reframed — and writes every step as a PNG. `scripts/dev-app.sh` bundles, signs
 (ad hoc) and registers the extensions so `qlmanage -t` / `qlmanage -p` reach them.
+
+### `log` — `review-log`
+
+The viewer's log: one `log::Log` that `app` installs on the first line of `main`,
+and that hands every record to the Log window's buffer, today's file, stderr in a
+debug build and Tracy while it is connected. Our crates are heard from Debug up,
+everyone else's from Warning up. `install_aborting` is what a release viewer
+installs: a panic goes in the log and ends the process, except one inside a texture
+decode or a model reader, which is an error there (D24). The file browser extensions
+install it too, and write to the same file. `#![forbid(unsafe_code)]`.
 
 ### `prof` — `review-prof`
 
@@ -1443,10 +1477,11 @@ line and a terminal's, not the viewer's chrome.
 | `third_party/ufbx` | `ufbx.c` / `ufbx.h` — FBX reading |
 | `third_party/meshoptimizer` | The Opt operations |
 | `third_party/ufbx-write` | `ufbx_write.c` / `.h` — the Opt FBX export. **Patched** (`review.patch`, listed in `NOTICE.txt`): property flags + explicit values, the `Null` attribute, topology layers, LOD groups + layered textures, curve nodes with only the curves asked for |
-| `vendor/sokol-rust` | The graphics API bindings |
+| `third_party/xatlas` | Unwrap's chart packer (D30). **Patched** (`review.patch`, listed in `NOTICE.txt`) |
+| `vendor/sokol-rust` | The graphics API bindings, with a Vulkan backend added (D28) |
 
-The first three are compiled only if present, and the workspace still builds
-without them; the dependent features report themselves unavailable.
+The build script of the crate that binds a C library compiles it: `import`'s for
+ufbx, `optimize`'s for the other three.
 
 ---
 
@@ -1499,12 +1534,16 @@ buffers. Implemented for the line views by `SceneGpu::sync_line_views` in
 `render/src/scene/line_views.rs`, which is where every other overlay's
 `sync_*` / `release_*` pair lives too (`scene/resources.rs` keeps the mesh
 upload, `scene/slot.rs` the per-model state and bake keys, `scene/draw_lists.rs`
-the selection and visibility index ordering). A builder reached from only *one* viewport still needs its free
-arm on the paths that leave them: `sync_uv_view` is called from `render_uv`
-and the Aud split (`render_aud_split`), so `release_uv_views` runs from the plain
-3D `render`, `render_opt` and `render_texture`; the overdraw views (Aud's and
-Opt's) are built only in a 3D frame, so `release_overdraw` runs from `render_uv`
-and `render_texture`, and so does `release_checker` for the UV checker's texture.
+the selection and visibility index ordering). A builder reached from only *one*
+viewport still needs its free arm on the paths that leave it. The UV layout is built
+for `render_uv` and the Aud and Opt splits, so `release_uv_views` runs from the plain
+3D `render`, the rest of `render_opt` and `render_texture`. Everything a 3D frame
+derives goes through one arm, `SceneGpu::release_scene_views`, which `render_uv` and
+`render_texture` call; the Tex viewport's uploads go in `Renderer::ensure_scene`,
+which every other view starts with. The mesh and its material textures are not
+derived and stay uploaded across workspaces, for as long as they are the open
+model's: each frame names its model's revision, and one that draws no mesh drops what
+is left of any other.
 
 **4. Heavy derived views are GPU passes and capability-gated.** Views that need
 more than a recoloured mesh run as GPU passes — raster or compute — over buffers
@@ -1620,9 +1659,7 @@ The sanctioned exceptions:
   instead `export_bridge.c` does the whole write in one call taking flat arrays,
   validating the payload up front and freeing the scene on every path. Those
   modules plus `export/write.rs`'s single call site are the whole unsafe surface:
-  `ops`, `process`, `stack`, `preset` and `submesh` are ordinary safe Rust, and
-  the crate `forbid`s `unsafe_code` outright when neither vendored tree is
-  present.
+  `ops`, `process`, `stack`, `preset` and `submesh` are ordinary safe Rust.
 - **The platform GPU leaf** (`crates/render/src/rhi/backend/`) is the only place
   the renderer's unsafe lives, and it is a few hundred lines per OS. Everything
   sokol_gfx draws with — pipelines, buffers, targets, textures, samplers — is safe
@@ -1714,8 +1751,8 @@ instead: a single newline is the source's wrapping and becomes a space, a blank
 line is a deliberate paragraph break and survives. Text reaches a widget as one
 run and the widget breaks it where it actually runs out of room.
 
-**Errors are the one deliberate exception.** `ImportError`, `OptError`,
-`GpuError` and `PsdError` keep their English `Display`: they are diagnostics, they
+**Errors are the one deliberate exception.** `ImportError`, `OptError`
+and `GpuError` keep their English `Display`: they are diagnostics, they
 are what a bug report quotes, and their crates must not learn about catalogs to
 say them. `app` localizes the *lead* line and passes the diagnostic through as
 `{ $detail }`; the optimizer and audit errors a user can act on get their own
@@ -1889,5 +1926,5 @@ The structural rules the decisions add up to:
 | --- | --- |
 | **`rhi` owns the backend** | Nothing outside `render/src/rhi/` names an `sg::` type, a backend pixel format or a window handle. Every resource goes through a wrapper, every format is `Format`, every failure is a `GpuError`, and invalid input (a zero dimension, a refused drawable) is an error there rather than a sokol validation abort. |
 | **One swapchain pass** | Exactly one swapchain pass per frame — Metal presents inside `sg_end_pass`, so a second one would double-present. Everything a `Renderer::render_*` draws onscreen is therefore recorded as a deferred `SwapchainJob` and replayed when that pass opens; offscreen passes are issued directly. |
-| **Platform leaves** | The complete inventory of per-OS code: `rhi/backend/{d3d11,metal,vulkan}.rs` (device, swapchain, GPU timer, bake readback), `crates/shell-macos` (open-file events, menu bar, CLI-on-PATH link), `crates/shell-windows` (Explorer's thumbnail provider and preview handler), `crates/shell-quicklook` (the Quick Look extensions' dylib and their Swift sources), the startup window's show state (`import/src/startup.rs` reads the Windows launch hint and shows the window in one step; `app/window_state.rs`'s `FirstShow` / `reveal_startup_window` create it hidden on Windows and hand it over), and the packaging scripts. Elsewhere an OS is named only for a convention, never a capability: the primary modifier (`app/shortcuts.rs`, `ui/lib.rs`), where per-user files live and how paths compare (`app/logging.rs`, `window_state.rs`, `paths.rs`), and the file dialog's owner window on Windows (`app/dialog.rs`). |
+| **Platform leaves** | The complete inventory of per-OS code: `rhi/backend/{d3d11,metal,vulkan}.rs` (device, swapchain, GPU timer, bake readback), `crates/shell-macos` (open-file events, menu bar, CLI-on-PATH link), `crates/shell-windows` (Explorer's thumbnail provider and preview handler), `crates/shell-quicklook` (the Quick Look extensions' dylib and their Swift sources), the startup window's show state (`import/src/startup.rs` reads the Windows launch hint and shows the window in one step; `app/window_state.rs`'s `FirstShow` / `reveal_startup_window` create it hidden on Windows and hand it over), and the packaging scripts. Elsewhere an OS is named only for a convention, never a capability: the primary modifier (`app/shortcuts.rs`, `ui/lib.rs`), where per-user files live and how paths compare (`app/logging.rs`, `window_state.rs`, `paths.rs`), who centres the first window (AppKit does it on macOS; `window_state.rs`), and the file dialog's owner window on Windows (`app/dialog.rs`). |
 | **Toolchain** | `rust-toolchain.toml` tracks stable rather than pinning a version, and shader edits are the only thing that needs a platform shader compiler (D5): a checkout that does not touch `review.glsl` builds from the committed bytecode. |

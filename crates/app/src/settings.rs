@@ -57,9 +57,13 @@ const OPTIONS_PREFIX: &str = "options.";
 /// rather than matched exactly, so a tag with no catalog of its own lands on the
 /// nearest one and finally on English.
 pub(crate) fn locale() -> Option<String> {
-    read_entries()
-        .into_iter()
-        .find_map(|(key, value)| (key == "locale").then_some(value))
+    chosen_locale(&read_entries())
+}
+
+/// The language `entries` names. A `locale` with nothing after it chooses none.
+fn chosen_locale(entries: &[(String, String)]) -> Option<String> {
+    let (_, tag) = entries.iter().find(|(key, _)| key == "locale")?;
+    (!tag.is_empty()).then(|| tag.clone())
 }
 
 /// Whether the user has asked for Tracy profiling at every launch. Read by `main`
@@ -98,7 +102,7 @@ fn apply_entries(ui: &mut UiState, entries: &[(String, String)]) {
         .any(|(key, value)| key == RELOAD_KEY && value == "false");
     ui.recent_files = entries
         .iter()
-        .filter(|(key, _)| key == RECENT_KEY)
+        .filter(|(key, value)| key == RECENT_KEY && !value.is_empty())
         .map(|(_, value)| PathBuf::from(value))
         .take(MAX_RECENT_FILES)
         .collect();
@@ -229,9 +233,11 @@ fn read_settings(path: &Path) -> std::io::Result<String> {
     }
 }
 
-/// Every `key=value` line of the file with a non-empty value, in file order. An
-/// absent file is simply empty; an unreadable one is too, with a warning, since
-/// the defaults are the only thing to start from either way.
+/// Every `key=value` line of the file, in file order. A value can be empty: a list
+/// the user has emptied is written as one, and it is for the reader of a key to say
+/// that nothing is no answer to it. An absent file is simply empty; an unreadable
+/// one is too, with a warning, since the defaults are the only thing to start from
+/// either way.
 fn read_entries() -> Vec<(String, String)> {
     let Some(path) = settings_file() else {
         return Vec::new();
@@ -248,7 +254,6 @@ fn read_entries() -> Vec<(String, String)> {
 fn parse_entries(text: &str) -> Vec<(String, String)> {
     text.lines()
         .filter_map(parse_line)
-        .filter(|(_, value)| !value.is_empty())
         .map(|(key, value)| (key.to_owned(), value.to_owned()))
         .collect()
 }
@@ -298,7 +303,44 @@ mod tests {
             [
                 ("unknown".to_owned(), "3".to_owned()),
                 ("locale".to_owned(), "pt-BR".to_owned()),
+                ("empty".to_owned(), String::new()),
             ]
+        );
+        assert_eq!(chosen_locale(&entries).as_deref(), Some("pt-BR"));
+    }
+
+    /// A list the user has emptied is an answer: it stays empty, rather than coming
+    /// back as the names the viewer starts with.
+    #[test]
+    fn an_emptied_list_of_collider_names_stays_empty() {
+        let mut ui = UiState {
+            remember_settings: true,
+            ..UiState::default()
+        };
+        assert!(!ui.colliders.names.is_empty(), "there are names to remove");
+        ui.colliders.names.clear();
+        let text = settings_text("", &ui);
+        let mut restored = UiState::default();
+        apply_entries(&mut restored, &parse_entries(&text));
+        assert_eq!(restored.remembered_options(), ui.remembered_options());
+        assert!(restored.colliders.names.is_empty());
+    }
+
+    /// Where nothing is no answer, a key left without a value is one that is not
+    /// there: no language, no recent file, the setting at its default.
+    #[test]
+    fn a_key_with_no_value_chooses_nothing() {
+        let entries = parse_entries(
+            "locale=\nrecent_file=\nremember_settings=true\n\
+             options.ambient_occlusion.radius=\noptions.wireframe.color=\noptions.tonemapper.enabled=\n",
+        );
+        assert_eq!(chosen_locale(&entries), None);
+        let mut restored = UiState::default();
+        apply_entries(&mut restored, &entries);
+        assert!(restored.recent_files.is_empty());
+        assert_eq!(
+            restored.remembered_options(),
+            UiState::default().remembered_options()
         );
     }
 

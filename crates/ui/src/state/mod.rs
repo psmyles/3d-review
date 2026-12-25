@@ -35,6 +35,7 @@ mod outliner;
 mod panels;
 mod panels_open;
 mod remembered;
+mod saved_file;
 mod scene_look;
 mod selection;
 mod texture_view;
@@ -46,6 +47,7 @@ pub use caches::*;
 pub use outliner::*;
 pub use panels::*;
 pub use panels_open::*;
+pub use saved_file::SavedFile;
 pub use scene_look::DebugToggles;
 pub(crate) use selection::SelectionKind;
 pub use selection::{SelectMode, apply_pick};
@@ -194,6 +196,8 @@ pub enum MenuIntent {
     OpenRecent(usize),
     /// Empty [`UiState::recent_files`] and write the settings file.
     ClearRecentFiles,
+    /// Export what the Opt workspace made of the model, going there first.
+    Export,
     /// Drop the loaded model and return to the start state (the new shortcut).
     CloseFile,
     /// Flip [`UiState::remember_settings`] and write the settings file at once,
@@ -554,6 +558,12 @@ impl Default for UiState {
 }
 
 impl UiState {
+    /// Open the Colliders options from a menu, whatever is loaded: the tile that
+    /// also opens them is there only once a part's name matches one of theirs.
+    pub fn show_collider_options(&mut self) {
+        self.panels_open.set(OptionPanel::Colliders, true);
+    }
+
     /// The bounding box the dimension-label overlay measures this frame. In
     /// "visible only" mode this is the box over just the *unhidden* geometry — an
     /// O(triangle) scan ([`ModelData::visible_bounds`]), so the result is cached

@@ -284,9 +284,6 @@ labels-opt-lost-special-objects = curves and other special objects
 
 # Everything else keeps its library diagnostic verbatim; these tell the reader
 # what to *do*, which a diagnostic written for a bug report does not.
-labels-opt-opt-unavailable = Mesh optimization is not available in this build.
-    It was built without the optimizer library, so the Opt workspace can measure a
-    model but cannot change one.
 labels-opt-preset-newer = This preset was saved by a newer version of the viewer.
     It is version { $found }, and this build understands up to version { $supported }.
     Open it with the version that saved it, or set the operations up again here.
@@ -315,3 +312,11 @@ labels-opt-preset-overrides-repaired = { $count ->
         [one] One per-object setting in the preset did not match the operation it named, or repeated another one, so it was left out.
        *[other] { $count } per-object settings in the preset did not match the operations they named, or repeated others, so they were left out.
     }
+
+# Settings the preset gives that this version has no such setting for: misspelt, or
+# from a newer version. The list holds the names as the file spells them.
+labels-opt-preset-unknown-settings = { $count ->
+        [one] This version doesn't know one setting in the preset, so it does nothing: { $settings }.
+       *[other] This version doesn't know { $count } settings in the preset, so they do nothing: { $settings }.
+    }
+labels-opt-preset-unknown-setting = { $setting } ({ $operation })

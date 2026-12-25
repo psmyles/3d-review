@@ -55,6 +55,7 @@ use winit::raw_window_handle::{
 };
 use winit::window::Window;
 
+use super::FrameTimings;
 use crate::rhi::error::{GpuError, GpuResult, ResourceKind};
 use crate::rhi::format::Format;
 use crate::rhi::gpu_profiler::{TIMESTAMP_SLOTS, Zone};
@@ -146,12 +147,18 @@ struct SurfaceExtensions {
     xcb: bool,
 }
 
-/// A failed Vulkan call as the renderer's error.
+/// A failed Vulkan call as the renderer's error. Any of them can be the first to find
+/// the device gone, and that is then what it says.
 fn vk_error(kind: ResourceKind, label: &str) -> impl Fn(vk::Result) -> GpuError + '_ {
-    move |result| GpuError::Resource {
-        kind,
-        label: label.to_owned(),
-        detail: format!("{result:?}"),
+    move |result| match result {
+        vk::Result::ERROR_DEVICE_LOST => GpuError::DeviceLost {
+            reason: result.as_raw(),
+        },
+        _ => GpuError::Resource {
+            kind,
+            label: label.to_owned(),
+            detail: format!("{result:?}"),
+        },
     }
 }
 
@@ -332,16 +339,13 @@ impl Device {
     /// 4). `1` is always included. Asked per format, as the D3D11 twin does.
     pub(crate) fn supported_sample_counts(&self, color: Format, depth: Format) -> Vec<u32> {
         let counts = |format: Format, usage: vk::ImageUsageFlags| -> vk::SampleCountFlags {
-            let Some(format) = vk_format(format) else {
-                return vk::SampleCountFlags::TYPE_1;
-            };
             // SAFETY: a read-only capability query on the device's own physical device.
             unsafe {
                 self.ctx
                     .instance
                     .get_physical_device_image_format_properties(
                         self.ctx.physical,
-                        format,
+                        vk_format(format),
                         vk::ImageType::TYPE_2D,
                         vk::ImageTiling::OPTIMAL,
                         usage,
@@ -367,15 +371,22 @@ impl Device {
     }
 }
 
-/// The renderer's attachment formats as Vulkan names them — sokol's own mapping, for
-/// the two formats the sample-count question is asked about. Every other format is
-/// sampled only, and answers single-sample.
-fn vk_format(format: Format) -> Option<vk::Format> {
+/// The renderer's [`Format`] as Vulkan names it, in sokol's own mapping. With no
+/// catch-all arm, for the reason the D3D11 twin's `dxgi_format` gives: a new format is
+/// a compile error here rather than an answer about another one.
+fn vk_format(format: Format) -> vk::Format {
     match format {
-        Format::Rgba16F => Some(vk::Format::R16G16B16A16_SFLOAT),
-        Format::Depth32F => Some(vk::Format::D32_SFLOAT),
-        Format::Swapchain => Some(VK_SWAPCHAIN_FORMAT),
-        _ => None,
+        Format::Rgba8 => vk::Format::R8G8B8A8_UNORM,
+        Format::Rgba8Srgb => vk::Format::R8G8B8A8_SRGB,
+        Format::Rgba16F => vk::Format::R16G16B16A16_SFLOAT,
+        Format::Rg16F => vk::Format::R16G16_SFLOAT,
+        Format::R8 => vk::Format::R8_UNORM,
+        Format::R16F => vk::Format::R16_SFLOAT,
+        Format::R32F => vk::Format::R32_SFLOAT,
+        Format::Bc6hUf16 => vk::Format::BC6H_UFLOAT_BLOCK,
+        Format::Bc7Srgb => vk::Format::BC7_SRGB_BLOCK,
+        Format::Depth32F => vk::Format::D32_SFLOAT,
+        Format::Swapchain => VK_SWAPCHAIN_FORMAT,
     }
 }
 
@@ -785,37 +796,24 @@ impl Swapchain {
 
     /// Acquire this frame's image and point `sc` at it, reporting whether there is a
     /// frame to draw. `false` (out of date, timed out, minimized) means skip the frame
-    /// rather than draw into nothing. `sc`'s size is set to the image's, which is what
-    /// the surface decided when the chain was built.
-    pub(crate) fn acquire(&mut self, sc: &mut sg::Swapchain) -> bool {
+    /// rather than draw into nothing; a device that is gone is an error, since there
+    /// will be no more frames. `sc`'s size is set to the image's, which is what the
+    /// surface decided when the chain was built.
+    pub(crate) fn acquire(&mut self, sc: &mut sg::Swapchain) -> GpuResult<bool> {
         let ctx = Arc::clone(&self.ctx);
         let (width, height) = (self.width, self.height);
         let (image, view, extent, present_complete, render_finished) = match &mut self.surface {
-            Surface::Window(window) => match window.acquire(&ctx, width, height) {
+            Surface::Window(window) => match window.acquire(&ctx, width, height)? {
                 Some(frame) => frame,
-                None => return false,
+                None => return Ok(false),
             },
             #[cfg(feature = "headless")]
             Surface::Offscreen(target) => {
-                if target.is_none() {
-                    match Offscreen::new(&ctx, width, height) {
-                        Ok(made) => *target = Some(made),
-                        Err(err) => {
-                            log::error!("offscreen backbuffer: {err}");
-                            return false;
-                        }
-                    }
-                }
-                let Some(target) = target.as_mut() else {
-                    return false;
+                let target = match target {
+                    Some(target) => target,
+                    None => target.insert(Offscreen::new(&ctx, width, height)?),
                 };
-                match target.acquire(&ctx) {
-                    Ok(frame) => frame,
-                    Err(err) => {
-                        log::error!("offscreen backbuffer: {err}");
-                        return false;
-                    }
-                }
+                target.acquire(&ctx)?
             }
         };
         sc.width = extent.width as i32;
@@ -824,7 +822,7 @@ impl Swapchain {
         sc.vulkan.render_view = raw(view);
         sc.vulkan.present_complete_semaphore = raw(present_complete);
         sc.vulkan.render_finished_semaphore = raw(render_finished);
-        true
+        Ok(true)
     }
 
     /// Finish the frame: present the window's image once sokol's submit has rendered
@@ -947,10 +945,15 @@ type FrameHandles = (
 
 impl WindowSurface {
     /// Acquire the next image, rebuilding the chain first when it is stale. `None`
-    /// skips the frame.
-    fn acquire(&mut self, ctx: &Context, width: u32, height: u32) -> Option<FrameHandles> {
+    /// skips the frame; the one error is a lost device.
+    fn acquire(
+        &mut self,
+        ctx: &Context,
+        width: u32,
+        height: u32,
+    ) -> GpuResult<Option<FrameHandles>> {
         if width == 0 || height == 0 {
-            return None;
+            return Ok(None);
         }
         // A frame that acquired and was dropped before it presented — a render error
         // propagated out past `finish` — left an image acquired and a semaphore
@@ -962,8 +965,11 @@ impl WindowSurface {
         if (self.stale || self.swapchain == vk::SwapchainKHR::null())
             && let Err(err) = self.rebuild(ctx, width, height)
         {
+            if matches!(err, GpuError::DeviceLost { .. }) {
+                return Err(err);
+            }
             log::warn!("swapchain rebuild: {err}");
-            return None;
+            return Ok(None);
         }
         let semaphore = self.acquired[self.next_acquire];
         // SAFETY: a live swapchain and an unsignaled semaphore of this device (the
@@ -984,25 +990,30 @@ impl WindowSurface {
             }
             Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => {
                 self.stale = true;
-                return None;
+                return Ok(None);
             }
-            Err(vk::Result::TIMEOUT | vk::Result::NOT_READY) => return None,
+            Err(vk::Result::TIMEOUT | vk::Result::NOT_READY) => return Ok(None),
+            Err(lost @ vk::Result::ERROR_DEVICE_LOST) => {
+                return Err(GpuError::DeviceLost {
+                    reason: lost.as_raw(),
+                });
+            }
             Err(err) => {
                 log::warn!("vkAcquireNextImageKHR: {err:?}");
                 self.stale = true;
-                return None;
+                return Ok(None);
             }
         };
         self.next_acquire = (self.next_acquire + 1) % ACQUIRE_RING;
         self.in_flight = Some(index);
         let index = index as usize;
-        Some((
+        Ok(Some((
             self.images[index],
             self.views[index],
             self.extent,
             semaphore,
             self.render_finished[index],
-        ))
+        )))
     }
 
     fn present(&mut self, ctx: &Context, vsync: bool) -> PresentStatus {
@@ -1608,17 +1619,6 @@ impl Offscreen {
 // ---------------------------------------------------------------------------
 // The GPU-timing leaf (Platform decisions D18)
 // ---------------------------------------------------------------------------
-
-/// One frame's resolved GPU timestamps, handed back to [`crate::rhi::gpu_profiler`]
-/// to become Tracy zones. The same struct the other leaves fill.
-pub(crate) struct FrameTimings {
-    /// Bit per timestamp slot that the frame actually recorded.
-    pub(crate) written: u32,
-    /// Ticks per second.
-    pub(crate) frequency: u64,
-    /// The raw begin/end tick pairs, in [`crate::rhi::gpu_profiler::Zone`] order.
-    pub(crate) times: [u64; TIMESTAMP_SLOTS],
-}
 
 /// Ring depth, as on the other leaves: a frame's timestamps have long landed by the
 /// time its slot comes round again, so a read never blocks.

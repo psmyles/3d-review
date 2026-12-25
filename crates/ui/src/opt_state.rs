@@ -8,10 +8,13 @@
 //! undo snapshot compares. Only the actions `app` must *perform* — the file
 //! dialogs behind export and presets — travel as [`OptIntent`]s.
 
+use std::path::Path;
 use std::sync::Arc;
 
 use review_model::ModelStats;
 use review_optimize::{AnalysisMetrics, MeshCounts, OptStack};
+
+use crate::state::SavedFile;
 
 /// How the Opt viewport compares the two meshes.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -134,6 +137,8 @@ pub struct OptUiState {
     /// Bumped on every mutation of `stack`. `app` watches this to schedule a
     /// reprocess, and the undo snapshot compares it instead of the stack itself.
     pub stack_revision: u64,
+    /// The preset the stack was last saved to or loaded from.
+    pub saved: Option<SavedFile<OptStack>>,
     /// The stack row whose parameters the Inspector shows.
     pub selected: Option<StackItem>,
     /// Which LOD level the viewport shows. Clamped by `app` against the actual
@@ -167,6 +172,7 @@ impl Default for OptUiState {
         Self {
             stack: Arc::new(OptStack::default()),
             stack_revision: 0,
+            saved: None,
             selected: None,
             active_lod: 0,
             lod_pinned: false,
@@ -265,6 +271,11 @@ impl OptUiState {
             .and_then(|result| result.levels.get(self.active_lod))
     }
 
+    /// The preset file that holds the stack as it stands.
+    pub fn preset_file(&self) -> Option<&Path> {
+        self.saved.as_ref()?.holding(&self.stack)
+    }
+
     /// How many levels the last run produced. `0` before the first result.
     pub fn level_count(&self) -> usize {
         self.result.as_ref().map_or(0, |result| result.levels.len())
@@ -289,6 +300,9 @@ pub enum OptIntent {
     SavePreset,
     /// Load a stack from a JSON preset, replacing the current one.
     LoadPreset,
+    /// Put the `review3d-cli` command that runs this stack on this model on the
+    /// clipboard, saving the stack first if no file holds it as it stands.
+    CopyCommand,
 }
 
 #[cfg(test)]

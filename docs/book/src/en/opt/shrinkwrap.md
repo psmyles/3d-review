@@ -61,8 +61,8 @@ correctly as long as back faces are hidden, which is the viewer's default; with
   triangles and the skin can pass through itself, so it is off by default.
 
 Voxel starts with its normals **worked out fresh** rather than read off the
-original: where a thin sheet's two sides lie a hair apart, reading the original
-would give both sides the same shading. You can switch it back.
+original: a sheet modelled with only one side has one shading, and reading it
+would light both sides of the skin the same. You can switch it back.
 
 ## Detail
 

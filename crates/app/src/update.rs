@@ -44,7 +44,7 @@ impl App {
         if self.update_check_in_flight {
             return;
         }
-        let Some(proxy) = self.textures.proxy.clone() else {
+        let Some(proxy) = self.proxy.clone() else {
             return;
         };
         self.update_check_in_flight = true;

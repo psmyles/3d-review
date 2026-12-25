@@ -40,6 +40,7 @@ use review_model::{Bvh, ModelData, Vertex};
 
 use crate::cancel::{CancelToken, cancelled};
 use crate::notice::OptWarning;
+use crate::outward::turned_outward;
 use crate::process::OptProgress;
 use crate::remesh::nodes::{self, NodeOutcome, Outcomes, ThreadBudget};
 use crate::remesh::{self, proxy};
@@ -180,6 +181,9 @@ fn wrap_node(
     cancel: Option<&CancelToken>,
     budget: &ThreadBudget,
 ) -> Option<Vec<Submesh>> {
+    let turned = turned_outward(pieces);
+    let pieces: Vec<&Submesh> = turned.iter().map(AsRef::as_ref).collect();
+    let pieces = pieces.as_slice();
     let proxy = proxy::build(pieces);
     if proxy.triangle_count() < MIN_INPUT_TRIANGLES {
         warnings.push(OptWarning::ShrinkwrapTooFewTriangles {
