@@ -32,10 +32,10 @@ use review_model::{CancelToken, ModelData, SourceExtras};
 use review_ui::{ActivityId, AuditFocus, AuditIntent};
 
 pub(crate) use highlight::{AUDIT_PICK_TOLERANCE_POINTS, offender_near};
-pub(crate) use profile::restore_saved_profile;
 
 use crate::events::UserEvent;
 use crate::keys;
+use crate::last_used::LastUsed;
 use crate::rematch::Rematch;
 use crate::{App, prof};
 
@@ -73,8 +73,8 @@ pub(crate) struct AuditSubsystem {
     report_for: Option<u64>,
     started_at: Option<Instant>,
     activity: Option<ActivityId>,
-    /// The profile revision last written to the config dir.
-    saved_revision: u64,
+    /// The profile kept for the next launch.
+    last_used: LastUsed,
     /// What the viewport highlights for the focus.
     pub(crate) highlight: highlight::AuditHighlight,
 }
@@ -90,7 +90,7 @@ impl Default for AuditSubsystem {
             report_for: None,
             started_at: None,
             activity: None,
-            saved_revision: 0,
+            last_used: LastUsed::default(),
             highlight: highlight::AuditHighlight::default(),
         }
     }
@@ -205,7 +205,10 @@ impl App {
             self.redraw.requested = true;
         }
 
-        self.persist_audit_profile_when_settled();
+        // Never mid-drag, which would write the file on every frame.
+        if !self.drag_in_progress {
+            self.keep_audit_profile();
+        }
     }
 
     /// The checking card's Cancel: stop the run in flight and start nothing

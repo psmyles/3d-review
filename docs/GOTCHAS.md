@@ -1536,13 +1536,13 @@ closed from the taskbar reopens normal.
 ### The undo baseline is taken last
 
 Any reset that bumps a revision the undo snapshot compares — clearing the Opt
-overrides on a load, restoring the saved audit profile at launch — must run
-before the baseline is taken (`reset_undo_history`, or `rebaseline` where the
-history is kept). Otherwise the next frame records the bump as an edit, and
-Ctrl+Z restores the previous model's per-object overrides onto whatever nodes sit
-at those indices now, or the default audit profile, which the settled-profile
-save then writes over the user's on disk. Every load goes through
-`App::replace_scene_model`, which ends with it.
+overrides on a load, restoring the audit profile and the Opt stack used last at
+launch — must run before the baseline is taken (`reset_undo_history`, or
+`rebaseline` where the history is kept). Otherwise the next frame records the
+bump as an edit, and Ctrl+Z restores the previous model's per-object overrides
+onto whatever nodes sit at those indices now, or the default profile or an empty
+stack, which the next save (`app/last_used.rs`) then writes over the user's on
+disk. Every load goes through `App::replace_scene_model`, which ends with it.
 
 ### What comes from a file is never an undo step
 

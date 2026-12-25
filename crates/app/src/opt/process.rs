@@ -233,6 +233,11 @@ impl App {
         {
             renderer.sync_opt_camera();
         }
+
+        // Never mid-drag, which would write the file on every frame.
+        if !self.drag_in_progress {
+            self.keep_opt_stack();
+        }
     }
 
     /// Frame the UV view's layout half on the shown mesh's UVs when the view is

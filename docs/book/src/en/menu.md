@@ -124,6 +124,10 @@ front of you, so every session starts with them at their usual settings.
 Turning **Remember Settings** off does not change anything on screen. It only
 means the next start begins from the usual settings again.
 
+Two things are kept whatever this switch says, because they are work rather
+than settings: the list of operations you used last in [Opt](opt/index.md), and
+the [audit profile](aud/profiles.md).
+
 The settings are saved in a small text file in your user settings folder,
 next to the file that remembers where the window was:
 
