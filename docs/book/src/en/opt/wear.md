@@ -24,7 +24,7 @@ Each point takes the sharpest edge that meets there:
   it on early.
 
 Only edges that stick out count, as knocks and rubbing wear them. Turn on
-**Concave edges too** to count edges that turn inward as well; crevices are
+**Concave edges** to count edges that turn inward as well; crevices are
 usually what [ambient occlusion](ao.md) darkens instead.
 
 A border between two materials of one object is not an edge: the object is

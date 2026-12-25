@@ -100,10 +100,10 @@ impl App {
         self.animation = AnimationSubsystem::default();
     }
 
-    /// Advance the clock while playing, then re-evaluate the pose when the
+    /// Advance the clock to `now` while playing, then re-evaluate the pose when the
     /// selected clip or the time moved. Runs once per frame from `render`.
-    pub(crate) fn tick_animation(&mut self) {
-        let model = self.scene_model.clone();
+    pub(crate) fn tick_animation(&mut self, now: Instant) {
+        let model = self.scene.model.clone();
         // A handful of `Arc`s, cloned so a clip can be held while the playback
         // state beside it changes.
         let attached = self.ui.attached_animations.clone();
@@ -121,11 +121,11 @@ impl App {
             return;
         }
 
-        let rebuilt = anim.model_revision != self.scene_revision;
+        let rebuilt = anim.model_revision != self.scene.revision;
         if rebuilt {
             anim.context = Some(AnimContext::new(&model));
             anim.pose = Pose::new(&model);
-            anim.model_revision = self.scene_revision;
+            anim.model_revision = self.scene.revision;
             anim.evaluated = None;
             anim.last_tick = None;
         }
@@ -143,7 +143,6 @@ impl App {
         // drawn, and resuming from a paused clock mustn't jump ahead.
         let playing = state.playing && self.ui.mode.shows_pose();
         if let (true, Some(clip)) = (playing, clip) {
-            let now = Instant::now();
             let step = anim
                 .last_tick
                 .map_or(0.0, |last| now.duration_since(last).as_secs_f64())
@@ -199,14 +198,14 @@ impl App {
         let key = state
             .selected_clip
             .filter(|_| state.show_curves && self.ui.mode.shows_pose())
-            .map(|clip| (self.scene_revision, clip));
+            .map(|clip| (self.scene.revision, clip));
         let anim = &mut self.animation;
         if anim.paths.as_ref().map(|paths| paths.key) == key {
             return;
         }
         // Sampled against the context `tick_animation` built for this very
         // model; a load that landed since waits a frame for its own.
-        let model = &self.scene_model;
+        let model = &self.scene.model;
         let clips = Clips::new(model, &self.ui.attached_animations);
         let next = key.and_then(|key| {
             let context = anim
@@ -232,7 +231,7 @@ impl App {
             return Vec::new();
         };
         anim::selected_paths(
-            &self.scene_model,
+            &self.scene.model,
             &sampled.paths,
             &self.ui.selected_bone_nodes(),
             &self.ui.selected_node_set(),
@@ -244,7 +243,7 @@ impl App {
     /// pause itself is never counted as elapsed time.
     pub(crate) fn toggle_playback(&mut self) {
         let attached = self.ui.attached_animations.clone();
-        let clips = Clips::new(&self.scene_model, &attached);
+        let clips = Clips::new(&self.scene.model, &attached);
         let state = &mut self.ui.animation;
         let Some(clip) = state.selected_clip.and_then(|id| clips.get(id)) else {
             return;
@@ -257,7 +256,7 @@ impl App {
     /// frame rate, pausing playback.
     pub(crate) fn step_frame(&mut self, delta: i64) {
         let attached = self.ui.attached_animations.clone();
-        let clips = Clips::new(&self.scene_model, &attached);
+        let clips = Clips::new(&self.scene.model, &attached);
         let state = &mut self.ui.animation;
         let Some(clip) = state.selected_clip.and_then(|id| clips.get(id)) else {
             return;
@@ -266,5 +265,145 @@ impl App {
         state.playing = false;
         self.animation.last_tick = None;
         self.redraw.requested = true;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use glam::Vec3;
+    use review_model::{
+        AnimationClip, Key, ModelData, NodeTrack, SceneNode, demo_skinned_cube_model,
+    };
+    use review_ui::{PlaybackSpeed, WorkspaceMode};
+
+    use super::*;
+    use crate::scene::Scene;
+
+    const CLIP: ClipId = ClipId { file: 0, clip: 0 };
+
+    /// The skinned cube, whose bone moves from second 1 of its one clip to second 3.
+    fn moving_cube() -> ModelData {
+        let mut model = demo_skinned_cube_model();
+        let translation = [(1.0, 0.0), (3.0, 2.0)].map(|(time, x)| Key {
+            time,
+            value: Vec3::X * x,
+        });
+        model.animations.push(AnimationClip {
+            time_begin: 1.0,
+            time_end: 3.0,
+            tracks: vec![NodeTrack {
+                node: 1,
+                translation: translation.to_vec(),
+                ..NodeTrack::default()
+            }],
+            ..AnimationClip::default()
+        });
+        model
+    }
+
+    /// A viewer playing that clip from its start, and the moment it began to.
+    fn playing() -> (App, Instant) {
+        let mut app = App {
+            scene: Scene::showing(moving_cube()),
+            ..App::default()
+        };
+        app.ui.select_clip(&app.scene.model, Some(CLIP));
+        app.ui.animation.playing = true;
+        let start = Instant::now();
+        app.tick_animation(start);
+        (app, start)
+    }
+
+    fn after(start: Instant, milliseconds: u64) -> Instant {
+        start + Duration::from_millis(milliseconds)
+    }
+
+    fn assert_time(app: &App, expected: f64) {
+        let time = app.ui.animation.time;
+        assert!((time - expected).abs() < 1e-9, "at {time}, not {expected}");
+    }
+
+    /// A second of the clip takes a second to play, at the speed that was picked. A
+    /// frame that came very late does not make it skip.
+    #[test]
+    fn a_clip_plays_in_real_time() {
+        let (mut app, start) = playing();
+        assert_time(&app, 1.0);
+        app.tick_animation(after(start, 100));
+        assert_time(&app, 1.1);
+        app.ui.animation.speed = PlaybackSpeed::Double;
+        app.tick_animation(after(start, 200));
+        assert_time(&app, 1.3);
+        app.ui.animation.speed = PlaybackSpeed::Normal;
+        app.tick_animation(after(start, 60_000));
+        assert_time(&app, 1.3 + MAX_STEP_SECONDS);
+    }
+
+    #[test]
+    fn a_clip_starts_over_or_stops_on_its_last_frame() {
+        for (looping, end) in [(true, 1.1), (false, 3.0)] {
+            let (mut app, start) = playing();
+            app.ui.animation.looping = looping;
+            app.ui.animation.time = 2.9;
+            app.tick_animation(after(start, 200));
+            assert_time(&app, end);
+            assert_eq!(app.ui.animation.playing, looping);
+        }
+    }
+
+    /// The clip goes on from where it was, however long it stood still: paused, or
+    /// behind a workspace that does not show it.
+    #[test]
+    fn standing_still_is_not_played_afterwards() {
+        let paused: fn(&mut App, bool) = |app, still| app.ui.animation.playing = !still;
+        let elsewhere: fn(&mut App, bool) = |app, still| {
+            app.ui.mode = [WorkspaceMode::ThreeD, WorkspaceMode::Uv][usize::from(still)];
+        };
+        for stand_still in [paused, elsewhere] {
+            let (mut app, start) = playing();
+            stand_still(&mut app, true);
+            app.tick_animation(after(start, 100));
+            stand_still(&mut app, false);
+            app.tick_animation(after(start, 200));
+            assert_time(&app, 1.0);
+            app.tick_animation(after(start, 250));
+            assert_time(&app, 1.05);
+        }
+    }
+
+    /// The renderer uploads a pose each time its revision moves, so a paused clip
+    /// must leave it alone and a step must not.
+    #[test]
+    fn a_pose_is_worked_out_when_the_time_moves() {
+        let (mut app, start) = playing();
+        app.ui.animation.playing = false;
+        let (still, pose) = (app.animation.pose_revision, app.animation.deform.clone());
+        app.tick_animation(after(start, 100));
+        assert_eq!(app.animation.pose_revision, still);
+        app.step_frame(1);
+        app.tick_animation(after(start, 200));
+        assert_ne!(app.animation.pose_revision, still);
+        assert_ne!(app.animation.deform, pose);
+    }
+
+    /// Another model stands in its own pose, without the last one's clip on it.
+    #[test]
+    fn another_model_is_posed_afresh() {
+        let (mut app, start) = playing();
+        // Its skin is on a bone the last model did not have.
+        let mut other = demo_skinned_cube_model();
+        other.nodes.insert(1, SceneNode::default());
+        other.skin.as_mut().expect("a skinned cube").clusters[0].bone = 2;
+        app.scene = Scene {
+            revision: 7,
+            ..Scene::showing(other)
+        };
+        app.tick_animation(after(start, 100));
+        assert_eq!(app.ui.animation.selected_clip, None);
+        assert!(!app.ui.animation.playing);
+        let rest = anim::rest_deform(&app.scene.model);
+        assert_eq!(Some(&app.animation.deform), rest.as_ref());
     }
 }

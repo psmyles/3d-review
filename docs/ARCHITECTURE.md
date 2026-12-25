@@ -73,10 +73,12 @@ One `impl App` block per concern, one file each:
 | `jobs.rs` | The work with a Working card: starting it, its card, its Cancel |
 | `redraw.rs` | Redraw pacing — `RedrawScheduler` and the `about_to_wait` body that drives it |
 | `frame.rs` | One frame, start to finish: the egui pass, when the next one is due, and `paint` - what the scene is drawn from (`SceneInputs`), what the workspace fills the viewport with (`ViewportContents`), and handing both to the renderer. Also the camera-animation tick and the GPU fault reports |
-| `input.rs` | Pointer / scroll / resize / pinch routing, the drag mode, the zoom sensitivities, the framing area (`sync_framing_area`, every frame from the chrome just laid out) |
+| `input.rs` | Pointer / scroll / resize / pinch routing, the camera each gesture moves (`camera_at`, the view it was made in), the framing area (`sync_framing_area`, every frame from the chrome just laid out) |
+| `pointer.rs` | What the pointer is doing: where it is, and the button held on it as a click, a double-click or a `Drag`, which keeps the camera it was started on |
 | `shortcuts.rs` | Keyboard dispatch. The keys that work alone are `ui`'s `shortcut` constants, which the tooltips name too. A key press is a shortcut unless the interface needs it (`ui`'s `keyboard_use`): while a text field is typed into, none is; while another control has the focus or a menu is open, all but `Space`, `Enter` and `Esc` are |
 | `flycam.rs` | The RMB-held WASD/QE flycam: held-key direction bits, integrated once per frame |
-| `loading/` | The load funnel. `mod.rs`: every way of opening files (drop, Ctrl+O, File > Add Animations, Open Recent, double-click, CLI/file association) as a request with an intent — new session, attach, or drop — and the queue that parses one request at a time; `parse.rs`: a request's files parsed in parallel on a worker, one loading card for all of them; `classify.rs`: the pure rules deciding which file is the model and which attach to it (`docs/animation-sources-plan.md`); `session.rs`: the plan applied — a new model, attached files, the left-out card; `measure.rs`: what is measured once it is on screen (source capture, pick BVH, every clip's envelope, the stats table) |
+| `loading/` | The load funnel. `mod.rs`: every way of opening files (drop, Ctrl+O, File > Add Animations, Open Recent, double-click, CLI/file association) as a request with an intent — new session, attach, or drop — and the queue that parses one request at a time; `parse.rs`: a request's files parsed in parallel on a worker, one loading card for all of them; `classify.rs`: the pure rules deciding which file is the model and which attach to it; `session.rs`: the plan applied — a new model, attached files, the left-out card; `measure.rs`: what is measured once it is on screen (source capture, pick BVH, every clip's envelope, the stats table) |
+| `scene.rs` | `Scene`: the model on screen, its files, and everything measured about it, replaced whole when another model takes its place |
 | `ui_intents.rs` | Applying `UiOutput` intents to the renderer (invariant 2, made concrete) |
 | `pick.rs` | The viewport pick: the ray, the per-view geometry, the posed-pick cache |
 | `gate.rs` | The performance gate stamp (`--gate-out <file>`) |
@@ -413,7 +415,7 @@ count→fill and the same free as the geometry — invariant 7). The Rust side
 marshals it *after* the mesh is published: `load_model_staged` returns the model
 plus a `PendingExtras`, `app` runs `marshal` on the import worker
 (`ImportStage::Extras`, "Reading source properties") and posts
-`UserEvent::SourceExtrasReady`, which lands in `App::scene_extras` and travels
+`UserEvent::SourceExtrasReady`, which lands in `Scene::extras` and travels
 with every Opt run and export request. `validate` drops a malformed capture with
 a toast rather than publishing it. Measured cost: ≤3 % of time-to-mesh on the
 largest fixtures, so the C entry was not split. A caller with no screen to put the
@@ -703,7 +705,9 @@ zoom, fit, background fill, channel pick) in the central area the side panels
 leave, and hands the image to the renderer: `ui` owns no GPU state. Its image is
 picked in the Textures tab, and its measured properties are in the Inspector.
 
-Modules: `theme`, `state`, `assets`, `widgets`, `overlay`, `toolbar`,
+Modules: `theme`, `state`, `assets`, `widgets`, `overlay` (its side panels, dimension
+views and legends in files of their own), `toolbar` (`layout` places it, `menu` is the
+application menu),
 `status_bar`, `stats`, `texture_view`, `gizmo`, `dimensions`, `help`, `keyboard`
 (whose a key press is), `transport`
 (the playback controls and the animation-curve toggle, drawn in the status bar's
@@ -712,8 +716,12 @@ centre span only while a clip is selected in the 3D workspace), `notifications`,
 gesture speeds), `environment`, `normals`, `gtao`, `tonemap`, `uv_checker`,
 `vertex_colors`, `wireframe`, `material_mode`; plus `inspector`, `outliner`, and
 `opt_stack` / `opt_inspector`). The Outliner is itself a directory —
-`panels/outliner/{mod,tree,rows,nav,materials,textures,animations}.rs`. Pooled-texture
-thumbnails, shared by the Textures tab and the Inspector, are `widgets/thumbnail.rs`.
+`panels/outliner/{mod,tree,rows,nav,materials,textures,animations}.rs` — and so are
+the settings of the Opt operations, a file per family:
+`panels/opt_inspector/{mod,cleanup,simplify,rebuild,unwrap,bakes,export}.rs`. Every
+row of a settings panel is one of `widgets/form.rs`'s; one that offers a set of
+values is `labeled_choice`. Pooled-texture thumbnails, shared by the Textures tab and
+the Inspector, are `widgets/thumbnail.rs`.
 
 **The toolbar.** `toolbar/layout.rs` lays the bar out afresh each frame: which
 groups a workspace has, how wide each is (from its number of tiles,
@@ -795,8 +803,8 @@ overlay is drawn stays in its panel's settings, so no value is kept twice.
 **View rules.** `state/view_rules.rs` is the one table of which view settings
 the view on screen overrides: an overdraw count replaces the frame, Wireframe
 Only draws no surface, the flat views (Buffers, Skin Weights, the density maps)
-skip lighting, tone mapping and occlusion, Unlit skips lighting, and the skybox
-(drawn only with IBL on, `EnvironmentSettings::draws_skybox`) covers the
+skip lighting, tone mapping and occlusion, Unlit skips lighting and occlusion, and
+the skybox (drawn only with IBL on, `EnvironmentSettings::draws_skybox`) covers the
 background colour. `UiState::overridden(ViewControl)` answers it; the
 toolbar and status bar draw an overridden tile dimmed and unlit through
 `widgets::view_toggle` / `option_toggle` (left click withheld, right-click still
@@ -1191,7 +1199,9 @@ windowless GPU: the safe, host-agnostic core of the shell extensions.
   keys for.
 - `shared.rs` — the process's one `Host` behind a lock, brought up on first use
   and dropped by a reaper thread after 30 s idle with no viewport open; a panic
-  inside a draw drops the host rather than trusting a device left mid-pass.
+  inside a draw drops the host rather than trusting a device left mid-pass. So does
+  a draw that finds the device lost (`Host::is_lost`), with a preview open or not:
+  the next request brings up another, and the preview opens its viewport again there.
 - `session.rs` — `Session`, one interactive preview: the load on a worker (its
   callback called exactly once), the viewport opened and framed on first draw,
   pointer input, the settle ticks while a glide or AO is still changing the
@@ -1229,7 +1239,7 @@ Its identity — the DLL name, both CLSIDs, the preview's AppID — is
   GOTCHAS).
 - `host.rs` — the process's one `Host`, behind a lock, dropped by a reaper thread
   after 30 s idle with no pane open, so a surrogate Explorer keeps alive holds no
-  GPU memory.
+  GPU memory, and at once when its device is lost.
 - `guard.rs` — every entry point's panic-to-`HRESULT` boundary.
 
 Logs go to the viewer's own day file (`review_log::standard_dir`), under a session

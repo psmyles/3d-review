@@ -96,7 +96,7 @@ impl App {
     /// The source-property capture of the model on screen has settled, one way
     /// or the other: the audit may run.
     pub(crate) fn audit_capture_settled(&mut self) {
-        self.audit.ready_for = Some(self.scene_revision);
+        self.audit.ready_for = Some(self.scene.revision);
     }
 
     /// Drop everything that describes the outgoing model and stop its run.
@@ -119,8 +119,8 @@ impl App {
     /// Reconcile the audit with the model and profile on screen. Every frame, in
     /// every workspace: the toolbar shows the count from anywhere.
     pub(crate) fn sync_audit(&mut self) {
-        let has_geometry = !self.scene_model.is_empty();
-        let wanted: Coverage = (self.scene_revision, self.ui.aud.profile_revision);
+        let has_geometry = !self.scene.model.is_empty();
+        let wanted: Coverage = (self.scene.revision, self.ui.aud.profile_revision);
         if self.audit.wants_run(wanted, has_geometry) && self.audit.request(wanted) {
             self.spawn_audit();
         }
@@ -158,12 +158,12 @@ impl App {
     /// once, and the next profile edit or the next model is a new pair that tries
     /// again. Leaving it uncovered would retry, and report, on every frame.
     fn spawn_audit(&mut self) {
-        let model: Arc<ModelData> = Arc::clone(&self.scene_model);
-        let extras: Option<Arc<SourceExtras>> = self.scene_extras.clone();
+        let model: Arc<ModelData> = Arc::clone(&self.scene.model);
+        let extras: Option<Arc<SourceExtras>> = self.scene.extras.clone();
         let profile: Arc<AuditProfile> = Arc::clone(&self.ui.aud.profile);
-        let coverage: Coverage = (self.scene_revision, self.ui.aud.profile_revision);
+        let coverage: Coverage = (self.scene.revision, self.ui.aud.profile_revision);
         // Reuse only a report of this same model.
-        let reuse = (self.audit.report_for == Some(self.scene_revision))
+        let reuse = (self.audit.report_for == Some(self.scene.revision))
             .then(|| self.ui.aud.report.clone())
             .flatten();
         let run = self.audit.run.start();
@@ -344,7 +344,7 @@ mod tests {
 
         app.ui.aud.edit_profile(|_| {});
         let (card, _) = app.begin_job(JobKind::Audit, "");
-        let coverage = (app.scene_revision, app.ui.aud.profile_revision);
+        let coverage = (app.scene.revision, app.ui.aud.profile_revision);
         app.audit.request(coverage);
         let run = app.audit.run.start();
         app.audit.run.put_up(card);

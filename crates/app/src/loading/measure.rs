@@ -27,7 +27,7 @@ use crate::{App, keys, prof};
 
 /// What one load leaves to be measured once it is on screen.
 pub(super) struct MeasureJob {
-    /// Whether [`Self::model`] is still the one on screen (`LoadQueue::model_token`).
+    /// Whether [`Self::model`] is still the one on screen (`Loads::model_token`).
     pub(super) wanted: CancelToken,
     pub(super) model: Arc<ModelData>,
     /// `Some` when [`Self::model`] has just been put on screen: its source
@@ -249,7 +249,7 @@ impl App {
             ModelMeasurement::MeshGroups(groups) => self.ui.set_mesh_group_stats(groups),
             // Until this lands the viewport cannot be picked and the dimension
             // labels do not occlude; both simply start working when it does.
-            ModelMeasurement::SceneBvh(bvh) => self.scene_bvh = Some(bvh),
+            ModelMeasurement::SceneBvh(bvh) => self.scene.bvh = Some(bvh),
             ModelMeasurement::Finished => self.end_job(message.activity),
             ModelMeasurement::Failed(detail) => {
                 self.end_job(message.activity);
@@ -274,7 +274,7 @@ impl App {
         match message.extras {
             Ok(extras) => {
                 let landed = extras.is_some();
-                self.scene_extras = extras;
+                self.scene.extras = extras;
                 // An Opt run started before this — the one a load starts in
                 // the workspace at once — had none of it to carry; the audit
                 // waits for the capture, but Opt does not, so it runs again.
@@ -287,7 +287,7 @@ impl App {
             Err(error) => {
                 // The model stays; only the re-export fidelity is lost, and the
                 // export report will say so.
-                self.scene_extras = None;
+                self.scene.extras = None;
                 log::warn!("source properties dropped: {error}");
                 // A warning, not an error: the model loaded and is on screen.
                 self.notifications
@@ -324,11 +324,11 @@ mod tests {
             }
             let staged = review_import::load_model_staged(scene.model(), &|_| {});
             let staged = staged.expect("the test scene opens");
-            app.scene_model = Arc::new(staged.model);
+            app.scene.model = Arc::new(staged.model);
             app.spawn_measure(
                 MeasureJob {
                     wanted: app.loads.model_token(),
-                    model: Arc::clone(&app.scene_model),
+                    model: Arc::clone(&app.scene.model),
                     new_model: Some(staged.extras),
                     attached: Vec::new(),
                     started: Instant::now(),
@@ -336,7 +336,7 @@ mod tests {
                 activity,
                 job,
             );
-            assert!(app.scene_bvh.is_some() && app.scene_extras.is_some());
+            assert!(app.scene.bvh.is_some() && app.scene.extras.is_some());
             assert_eq!(app.ui.stats.gpu_vertex_count == 0, cancelled);
             assert_eq!(app.jobs.count(JobKind::Measure), 0);
         }

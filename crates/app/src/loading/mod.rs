@@ -11,9 +11,9 @@
 //! [`App::open_files`]: File > Open, the command line and the OS file association
 //! open a *new session* of the files; File > Add Animations *attaches* them to
 //! the model on screen; a drop on the window and File > Open Recent are a *drop*,
-//! which attaches what binds to the model and replaces it otherwise
-//! (`docs/animation-sources-plan.md` has the rules). So framing, stats, texture
-//! watches, undo and redraw behave identically whichever way a file arrives.
+//! which attaches what binds to the model and replaces it otherwise ([`classify`]
+//! has the rules). So framing, stats, texture watches, undo and redraw behave
+//! identically whichever way a file arrives.
 //! [`App::reset_to_start_state`] (Ctrl+N) is the same reset run with an empty
 //! model. Data still flows one way: these mutate `App`'s own state and drive the
 //! renderer through its public API (invariant 2).
@@ -46,6 +46,7 @@ use review_render::Renderer;
 use crate::dialog::Dialog;
 use crate::jobs::JobKind;
 use crate::paths::{FileStamp, same_file};
+use crate::scene::Scene;
 use crate::{APP_NAME, App, keys};
 
 mod classify;
@@ -64,11 +65,6 @@ const RELOAD_FAILED_NOTICE: &str = "reload-failed";
 pub(crate) use measure::{ModelMeasured, SourceExtrasReady};
 use parse::ParsedFile;
 pub(crate) use parse::{FilesParsed, ModelLoadProgress};
-
-/// A second primary click counts as a double-click only within this interval…
-const DOUBLE_CLICK_MAX_INTERVAL: Duration = Duration::from_millis(450);
-/// …and only if the pointer stayed within this many physical pixels of the first.
-const DOUBLE_CLICK_MAX_DISTANCE_PX: f32 = 6.0;
 
 /// What the user meant by handing the viewer some files.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,9 +92,10 @@ pub(crate) struct LoadRequest {
     pub(crate) intent: OpenIntent,
 }
 
-/// The requests waiting their turn, and the one being parsed.
+/// What is being opened: the request being parsed, those waiting their turn or
+/// still arriving, and the model on screen when its file has changed.
 #[derive(Debug, Default)]
-pub(crate) struct LoadQueue {
+pub(crate) struct Loads {
     /// What opening the files being parsed means, if any are.
     parsing: Option<OpenIntent>,
     waiting: VecDeque<LoadRequest>,
@@ -112,9 +109,13 @@ pub(crate) struct LoadQueue {
     /// together from Finder, so they are gathered here and opened as the one request
     /// they are once the loop goes idle ([`App::open_gathered_files`]).
     gathered: Vec<LoadRequest>,
+    /// When the model's file, changed on disk, is next opened again: a moment
+    /// after its last change event, so a save written in several goes is read
+    /// once, whole ([`App::reload_if_due`]).
+    reload_due: Option<Instant>,
 }
 
-impl LoadQueue {
+impl Loads {
     /// Hold `path` until every file that came with it has arrived.
     pub(crate) fn gather(&mut self, path: PathBuf, intent: OpenIntent) {
         match self.gathered.last_mut() {
@@ -175,9 +176,9 @@ impl App {
     /// Changed Files** on, is opened again once it has settled ([`RELOAD_SETTLE`]
     /// after its last change), so a save is read once, whole.
     pub(crate) fn model_file_changed(&mut self, changed: &Path) {
-        let model = self.scene_files.first();
+        let model = self.scene.files.first();
         if self.ui.reload_changed_files && model.is_some_and(|model| model == changed) {
-            self.reload_due = Some(Instant::now() + RELOAD_SETTLE);
+            self.loads.reload_due = Some(Instant::now() + RELOAD_SETTLE);
         }
     }
 
@@ -185,11 +186,12 @@ impl App {
     /// the model on screen, the change it raises is not one to open it for.
     pub(crate) fn wrote_file(&mut self, file: &Path, stamp: FileStamp) {
         if self
-            .scene_files
+            .scene
+            .files
             .first()
             .is_some_and(|model| same_file(model, file))
         {
-            self.model_written = Some(stamp);
+            self.scene.written = Some(stamp);
         }
     }
 
@@ -203,23 +205,23 @@ impl App {
     /// by the file, which is still exactly as the export left it, so one the
     /// artist makes a moment later is opened as ever.
     pub(crate) fn reload_if_due(&mut self, now: Instant) -> Option<Instant> {
-        let due = self.reload_due?;
+        let due = self.loads.reload_due?;
         if now < due {
             return Some(due);
         }
-        let Some(model) = self.scene_files.first() else {
-            self.reload_due = None;
+        let Some(model) = self.scene.files.first() else {
+            self.loads.reload_due = None;
             return None;
         };
         if !self.loads.free_for_reload() || self.exporting_over(model) {
             return None;
         }
-        self.reload_due = None;
-        if self.model_written.is_some() && self.model_written == FileStamp::of(model) {
+        self.loads.reload_due = None;
+        if self.scene.written.is_some() && self.scene.written == FileStamp::of(model) {
             log::info!("{} is as the viewer exported it", model.display());
         } else if self.ui.reload_changed_files {
             log::info!("{} changed on disk; reloading", model.display());
-            self.open_files(self.scene_files.clone(), OpenIntent::Reload);
+            self.open_files(self.scene.files.clone(), OpenIntent::Reload);
         }
         None
     }
@@ -424,20 +426,21 @@ impl App {
         if !reload {
             self.start_materials(&model);
             // A change seen to the file that was open says nothing about this one.
-            self.reload_due = None;
+            self.loads.reload_due = None;
         }
         self.reset_ui_for_new_model(&model, reload);
         // The outgoing model's measuring describes a model about to leave the
         // screen.
         self.loads.model.fetch_add(1, Ordering::Relaxed);
         self.stop_jobs(JobKind::Measure);
-        self.scene_model = model;
-        self.scene_files = files;
-        self.model_written = None;
-        // The capture describing this model arrives on its own event a moment
-        // later; the previous model's must not stand in for it.
-        self.scene_extras = None;
-        self.scene_revision = self.next_model_revision();
+        // All that was known about the outgoing model goes with it; what is measured
+        // about this one arrives on its own events a moment later.
+        self.scene = Scene {
+            model,
+            files,
+            revision: self.next_model_revision(),
+            ..Scene::default()
+        };
         if reload {
             // The stack is the one it was, so the row picked in it still is too.
             let stack_row = self.ui.opt.selected;
@@ -464,10 +467,6 @@ impl App {
     /// `model`, the one about to be shown. Part of [`Self::replace_scene_model`],
     /// which is the only caller, and which puts back what a `reload` keeps.
     fn reset_ui_for_new_model(&mut self, model: &ModelData, reload: bool) {
-        // Indexes the outgoing model's triangles; the worker rebuilds it for the
-        // incoming one a moment after it is drawn.
-        self.scene_bvh = None;
-        self.posed_pick = None;
         // Picking is a tool, not a document edit: a new file starts in View, so
         // opening one can never leave a stray click selecting something.
         self.ui.tool = review_ui::ViewportTool::View;
@@ -516,24 +515,6 @@ impl App {
                 *channel = 0;
             }
         }
-    }
-
-    pub(crate) fn should_open_on_double_click(&self) -> bool {
-        // Only on the empty start state: a skeleton with no mesh has no vertices
-        // either, and a double-click there is a click on the model.
-        if !self.scene_model.is_empty() {
-            return false;
-        }
-
-        let Some((last_click_time, last_click_position)) = self.last_primary_click else {
-            return false;
-        };
-        let Some(current_position) = self.last_pointer_position else {
-            return false;
-        };
-
-        last_click_time.elapsed() <= DOUBLE_CLICK_MAX_INTERVAL
-            && current_position.distance(last_click_position) <= DOUBLE_CLICK_MAX_DISTANCE_PX
     }
 }
 
@@ -593,15 +574,15 @@ mod tests {
         let mut app = viewer();
         scene.open_in(&mut app);
         // An attached file is one more of the session's files.
-        app.scene_files.push(attached.model());
-        let before = Arc::clone(&app.scene_model);
+        app.scene.files.push(attached.model());
+        let before = Arc::clone(&app.scene.model);
         let settled = Instant::now() + 2 * RELOAD_SETTLE;
 
         std::fs::write(scene.model(), "half of a").expect("write the broken file");
         app.model_file_changed(&scene.model());
         app.reload_if_due(settled);
-        assert!(Arc::ptr_eq(&app.scene_model, &before));
-        assert_eq!(app.scene_files, [scene.model(), attached.model()]);
+        assert!(Arc::ptr_eq(&app.scene.model, &before));
+        assert_eq!(app.scene.files, [scene.model(), attached.model()]);
 
         scene.export(&[named("Body"), named("Door")], &PAINT);
         app.model_file_changed(&scene.model());
@@ -618,7 +599,7 @@ mod tests {
         scene.export(&[named("Body")], &PAINT);
         let mut app = viewer();
         scene.open_in(&mut app);
-        let before = Arc::clone(&app.scene_model);
+        let before = Arc::clone(&app.scene.model);
         let settled = Instant::now() + 2 * RELOAD_SETTLE;
         // Another file, being read on its worker.
         let (activity, job) = app.begin_job(JobKind::Read, "");
@@ -628,7 +609,7 @@ mod tests {
         app.model_file_changed(&scene.model());
         app.reload_if_due(settled);
         assert!(!job.is_cancelled(), "still being read");
-        assert!(Arc::ptr_eq(&app.scene_model, &before));
+        assert!(Arc::ptr_eq(&app.scene.model, &before));
 
         app.handle_files_parsed(FilesParsed {
             job,
@@ -654,7 +635,7 @@ mod tests {
         let (activity, job) = app.begin_job(JobKind::Read, "");
         app.loads.parsing = Some(OpenIntent::NewSession);
         app.open_files(vec![scene.model()], OpenIntent::Drop);
-        assert!(app.scene_model.is_empty(), "it waits its turn");
+        assert!(app.scene.model.is_empty(), "it waits its turn");
 
         let lost = scene.file("Lost.fbx");
         let failed = move |reason| {
@@ -719,7 +700,7 @@ mod tests {
             app.loads.gather(scene.model(), intent);
             app.loads.gather(walk, intent);
             app.open_gathered_files();
-            assert_eq!(app.scene_files, [scene.model()], "{intent:?}");
+            assert_eq!(app.scene.files, [scene.model()], "{intent:?}");
             assert!(app.loads.gathered.is_empty(), "nothing is left to open");
         }
     }
@@ -734,9 +715,9 @@ mod tests {
         let mut app = viewer();
         scene.open_in(&mut app);
         app.model_file_changed(&scene.model());
-        assert!(app.reload_due.is_some());
+        assert!(app.loads.reload_due.is_some());
         other.open_in(&mut app);
-        assert_eq!(app.reload_due, None);
+        assert_eq!(app.loads.reload_due, None);
     }
 
     /// A request takes the place of one still being read the moment it is made, but

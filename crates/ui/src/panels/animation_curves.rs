@@ -14,7 +14,7 @@ use crate::state::{
         CURVE_WIDTH_MAX, CURVE_WIDTH_MIN,
     },
 };
-use crate::widgets::{Tip, labeled_combo, labeled_slider_with_value, panel_footer, panel_grid};
+use crate::widgets::{Tip, labeled_choice, labeled_slider_with_value, panel_footer, panel_grid};
 
 /// This panel's page in the manual, opened by its footer's `?`.
 const PAGE: Page = Page::PanelsAnimationCurves;
@@ -22,18 +22,15 @@ const PAGE: Page = Page::PanelsAnimationCurves;
 pub(super) fn body(ui: &mut egui::Ui, state: &mut UiState) {
     let curves = &mut state.curves;
     panel_grid(ui, "animation_curves", |ui| {
-        labeled_combo(
+        labeled_choice(
             ui,
             Tip::new(keys::ui_panels::CURVE_SHAPE)
                 .describe(keys::ui_panels::CURVE_SHAPE_DESCRIPTION)
                 .page(PAGE),
             "animation_curve_shape",
-            curves.shape.label(),
-            |ui| {
-                for shape in CurveShape::ALL {
-                    ui.selectable_value(&mut curves.shape, shape, shape.label());
-                }
-            },
+            &mut curves.shape,
+            CurveShape::ALL,
+            CurveShape::label,
         );
         labeled_slider_with_value(
             ui,

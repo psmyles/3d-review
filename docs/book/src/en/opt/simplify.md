@@ -68,7 +68,7 @@ A triangle target says nothing about what the triangles cost the shape. Two
 limits, both off until you switch them on, stop a level early instead of letting
 it change too much:
 
-- **Limit volume change** - no object's volume may change by more than this
+- **Limit volume** - no object's volume may change by more than this
   percentage of what it had. A part that caves in as it loses triangles stops
   before it does. Read only for an object that encloses a volume.
 - **Limit distance** - no object's surface may move farther than this

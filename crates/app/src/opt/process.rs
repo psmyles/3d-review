@@ -269,7 +269,7 @@ impl App {
         let model: &ModelData = match (&preview, finished) {
             (Some(preview), _) => preview,
             (None, Some(lod)) => &lod.model,
-            (None, None) => &self.scene_model,
+            (None, None) => &self.scene.model,
         };
         let (min, max) = uv_bounds(model, set as usize);
         if let Some(renderer) = self.renderer.as_mut() {
@@ -283,7 +283,7 @@ impl App {
     /// measures the source, which is the baseline the workspace shows. An empty model has
     /// nothing to measure either.
     pub(crate) fn schedule_reprocess(&mut self) {
-        if self.scene_model.indices.is_empty() {
+        if self.scene.model.indices.is_empty() {
             self.show_no_opt_result();
             return;
         }
@@ -343,8 +343,8 @@ impl App {
         // The level on screen, for the operations below the LOD fan-out to
         // preview as they work on it.
         let preview_level = self.ui.opt.active_lod;
-        let model = Arc::clone(&self.scene_model);
-        let extras = self.scene_extras.clone();
+        let model = Arc::clone(&self.scene.model);
+        let extras = self.scene.extras.clone();
         let stack_revision = self.ui.opt.stack_revision;
 
         let Some(opt) = self.opt.as_mut() else {

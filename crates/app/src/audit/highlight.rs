@@ -310,7 +310,7 @@ impl App {
         };
         let picked = highlight.bring_view_to(key.1);
         highlight.key = Some(key);
-        let model = &self.scene_model;
+        let model = &self.scene.model;
         for (rule, severity, offender) in focused(&report, key.1) {
             highlight.add(model, rule, severity, offender);
         }
@@ -360,7 +360,7 @@ impl App {
     /// Frame the Aud split's UV half on the focused offenders' UVs.
     fn fit_audit_uv_camera(&mut self) {
         let channel = self.audit_uv_channel() as usize;
-        let model = &self.scene_model;
+        let model = &self.scene.model;
         let mut min = Vec2::splat(f32::INFINITY);
         let mut max = Vec2::splat(f32::NEG_INFINITY);
         for fills in &self.audit.highlight.fills {
@@ -418,7 +418,8 @@ impl App {
             return false;
         };
         let minimum = self
-            .scene_model
+            .scene
+            .model
             .bounds
             .map_or(0.1, |model| model.radius() * 0.1);
         let half = (bounds.size() * 0.5).max(Vec3::splat(minimum));
@@ -445,7 +446,7 @@ impl App {
                     rule.marker() != Marker::Dot && set.contains(triangle)
                 }
                 _ if marks_object(*rule, offender) => {
-                    let owner = self.scene_model.triangles.node.get(triangle as usize);
+                    let owner = self.scene.model.triangles.node.get(triangle as usize);
                     offender.node.is_some() && owner.copied() == offender.node
                 }
                 _ => false,

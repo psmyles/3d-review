@@ -312,20 +312,26 @@ impl Swapchain {
                 "only an offscreen swapchain can be read back",
             ));
         }
-        let texture = self.backbuffer()?;
-        // SAFETY: plain query on the live device; the context it returns is the
-        // immediate one sokol draws through, used here on the same thread.
-        let context = unsafe { self.device.GetImmediateContext() }
-            .resource(ResourceKind::Texture, "readback context")?;
-        read_texture(
-            &self.device,
-            &context,
-            &texture,
-            0,
-            (self.width, self.height),
-            SWAPCHAIN_DXGI_FORMAT,
-            4,
-        )
+        let read = self.backbuffer().and_then(|texture| {
+            // SAFETY: plain query on the live device; the context it returns is the
+            // immediate one sokol draws through, used here on the same thread.
+            let context = unsafe { self.device.GetImmediateContext() }
+                .resource(ResourceKind::Texture, "readback context")?;
+            read_texture(
+                &self.device,
+                &context,
+                &texture,
+                0,
+                (self.width, self.height),
+                SWAPCHAIN_DXGI_FORMAT,
+                4,
+            )
+        });
+        // The first call that waits for the GPU, so the one a hang shows up in.
+        read.map_err(|err| match self.removed_reason() {
+            Some(reason) => GpuError::DeviceLost { reason },
+            None => err,
+        })
     }
 
     /// The colour attachment the frame's one pass draws into instead of a swapchain.
@@ -541,8 +547,14 @@ impl Swapchain {
         let chain = match &self.surface {
             Surface::Window(chain) => chain,
             // Nothing to show it on; the frame stays in the texture for `read_back`.
+            // With no present to say so, a device that is gone has to be asked.
             #[cfg(feature = "headless")]
-            Surface::Offscreen(_) => return PresentStatus::Presented,
+            Surface::Offscreen(_) => {
+                return match self.removed_reason() {
+                    Some(reason) => PresentStatus::DeviceLost { reason },
+                    None => PresentStatus::Presented,
+                };
+            }
         };
         // Tearing is only legal with a sync interval of 0, and only on a chain
         // created with the matching flag.

@@ -303,7 +303,7 @@ impl App {
         if self.gate.is_none() {
             return;
         }
-        let model = self.scene_model.clone();
+        let model = self.scene.model.clone();
         let clips = model.animations.len();
         let playing = clips > 0;
         if playing {

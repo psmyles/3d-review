@@ -413,12 +413,6 @@ impl ModelSlot {
         }
     }
 
-    /// Whether this slot has a mesh uploaded — `mesh_revision` alone can't say,
-    /// since an empty model leaves the buffers `None` at a real revision.
-    pub(super) fn has_mesh(&self) -> bool {
-        self.mesh.is_some()
-    }
-
     /// Drop every cached buffer and bake key, so the next sync rebuilds from
     /// scratch. Used when a slot's model goes away — the GPU resources are
     /// released by the drop, no explicit teardown needed (invariant 3).
@@ -486,6 +480,17 @@ impl ModelSlot {
         self.visibility_baked = None;
         self.ghost_wireframe_edges = None;
         self.ghost_wireframe_baked = None;
+    }
+
+    /// Whether a data view that colours the surface is on and the device refused its
+    /// vertices ([`DerivedViews::weights_buf`]). The mesh's own cannot stand in: their
+    /// colours would be read as the view's.
+    pub(super) fn surface_refused(&self) -> bool {
+        let views = &self.views;
+        views.weights_buf.is_none()
+            && (views.weights_baked.is_some()
+                || views.heat_baked.is_some()
+                || views.indexed_baked.is_some())
     }
 
     /// The per-corner deform lanes the mesh-derived builders copy (empty for a

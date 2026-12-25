@@ -27,10 +27,12 @@ mod opt;
 mod palette;
 mod paths;
 mod pick;
+mod pointer;
 mod prof;
 mod recent;
 mod redraw;
 mod rematch;
+mod scene;
 mod settings;
 mod shortcuts;
 #[cfg(test)]
@@ -59,12 +61,9 @@ static GLOBAL: review_import::TracyAllocator<std::alloc::System> =
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Instant;
 
 use anyhow::Context;
-use glam::Vec2;
 use review_import::StartupShow;
-use review_model::{ModelData, PosedScene, SceneBvh};
 use review_render::{
     CameraProjection, EguiRenderer, Gpu, GpuBringUp, GpuError, PresentStatus, Renderer,
     RendererConfig,
@@ -80,8 +79,10 @@ use animation::AnimationSubsystem;
 use events::UserEvent;
 use flycam::FlyCam;
 use gate::Gate;
-use input::{DragMode, startup_framing_area};
+use input::startup_framing_area;
+use pointer::Pointer;
 use redraw::RedrawScheduler;
+use scene::Scene;
 use texture_manager::TextureSubsystem;
 use undo::{FileMaterials, UndoStack};
 use window_state::PlacementTracker;
@@ -258,29 +259,13 @@ struct App {
     /// because the backbuffer was refused before the chrome was prepared. Held
     /// for the next frame that draws (`frame.rs`).
     undelivered_textures: frame::UndeliveredTextures,
-    drag_mode: Option<DragMode>,
-    /// A press that has not yet been confirmed as the viewer's to act on.
-    ///
-    /// `egui_winit` answers "did egui claim this press?" from the layout of the
-    /// *previous* frame, and a resize handle is precisely where that answer is
-    /// wrong — see [`App::settle_pending_drag`], which turns one of these into
-    /// [`App::drag_mode`] a frame later, or drops it.
-    pending_drag: Option<DragMode>,
-    /// Whether the in-progress drag started in the *right* half of the Opt
-    /// workspace's split view. Fixed at press time so a drag that wanders across
-    /// the divider keeps moving the camera it began with.
-    drag_in_opt_right_view: bool,
-    /// Whether the in-progress drag started in a split's UV half (the Aud
-    /// split's, or the Opt UV view's), fixed at press time like
-    /// [`Self::drag_in_opt_right_view`].
-    drag_in_split_uv: bool,
+    /// Where the pointer is and what the button held on it does (`pointer.rs`).
+    pointer: Pointer,
     /// The right-button WASD/QE flycam's held movement keys (`flycam.rs`); its
     /// speed is the Camera panel's, on `ui.camera`. Held here rather than in the renderer
     /// because it is input state — the renderer only ever sees the resulting
     /// per-frame move (invariant 2).
     flycam: FlyCam,
-    last_pointer_position: Option<Vec2>,
-    last_primary_click: Option<(Instant, Vec2)>,
     /// Latest keyboard modifier state, tracked from `ModifiersChanged` so
     /// per-key events (which don't carry modifiers in winit) can test for
     /// chords like Ctrl+N.
@@ -288,37 +273,16 @@ struct App {
     /// The on-demand redraw scheduler (invariant 6): pacing state that decides
     /// when the next frame draws.
     redraw: RedrawScheduler,
-    scene_model: Arc<ModelData>,
-    /// The materials the file of [`Self::scene_model`] gives, which is how an
-    /// edit to one is told from what the file says (`undo/carry.rs`).
+    /// The model on screen and what is known about it (`scene.rs`).
+    scene: Scene,
+    /// The materials the file of the model on screen gives, which is how an edit to
+    /// one is told from what the file says (`undo/carry.rs`).
     file_materials: FileMaterials,
-    /// The source-property capture that accompanies [`Self::scene_model`]
-    /// (`review_model::SourceExtras`): everything the file authored that the
-    /// viewer does not draw with, carried so an export can write it back. `None`
-    /// until the import worker marshals it, which happens right after the mesh
-    /// is on screen — and `None` again the moment a new load begins.
-    scene_extras: Option<Arc<review_model::SourceExtras>>,
-    /// The files the session was opened from: the model's own first, then each
-    /// attached animation file, in the order they were attached (so entry `n` is
-    /// file `n` of a `review_model::ClipId`). What a rig taking over from a
-    /// stand-in skeleton opens again, and what the notices name.
-    scene_files: Vec<PathBuf>,
     /// The jobs with a Working card up (`jobs.rs`).
     jobs: jobs::Jobs,
-    /// The open requests waiting their turn, and the one being parsed
+    /// What is being opened, waits to be, or is due to be opened again
     /// (`loading/mod.rs`).
-    loads: loading::LoadQueue,
-    /// When the model's file, changed on disk, is next opened again: a moment
-    /// after its last change event, so a save written in several goes is read
-    /// once, whole (`loading::reload`).
-    reload_due: Option<std::time::Instant>,
-    /// The model's file as the viewer left it, once an export has replaced it:
-    /// the change that raises is the viewer's own, and is not opened.
-    model_written: Option<paths::FileStamp>,
-    /// Which nodes are collision meshes, worked out once per model and list of
-    /// names (`colliders.rs`).
-    colliders: colliders::ColliderCache,
-    scene_revision: u64,
+    loads: loading::Loads,
     /// Source of every model revision handed to the renderer, for the source mesh
     /// and each processed Opt level alike. One shared counter because the
     /// renderer caches mesh buffers by revision alone: two different meshes that
@@ -333,37 +297,6 @@ struct App {
     /// The audit's run state. Always present: the audit runs on every load, so
     /// the toolbar can show its count from any workspace.
     audit: audit::AuditSubsystem,
-    /// Per-mesh-part triangle BVH over [`Self::scene_model`]: the spatial index
-    /// behind both the viewport pick and the bounding-box dimension labels'
-    /// occlusion.
-    ///
-    /// Built on the **import worker**, once, after the model is already on
-    /// screen, and posted back as its own measurement — the build is
-    /// `O(n log n)` over every triangle, which on a multi-million-triangle scene
-    /// is far too long to spend on the main thread (invariant 6). It used to be
-    /// built lazily on the first frame the labels asked for it, which was
-    /// affordable only because that view is rarely on; a pick has to answer the
-    /// first time the pointer moves.
-    ///
-    /// `None` until it lands, which every reader treats as "not ready": the
-    /// labels draw unoccluded and a pick finds nothing, for the moment between
-    /// the mesh appearing and this arriving.
-    scene_bvh: Option<Arc<SceneBvh>>,
-    /// [`Self::scene_bvh`] projected onto the pose currently drawn, so a pick on
-    /// an animated model hits the mesh where it is rather than where its bind
-    /// pose sits. Keyed on `(scene revision, pose revision)`, so a paused clip is
-    /// indexed once however long it is looked at, and a static model never builds
-    /// one at all.
-    posed_pick: Option<((u64, u64), PosedScene)>,
-    /// Where the left button went down, while a click could still come of it.
-    /// Dropped as soon as the pointer moves far enough to be a drag, which is
-    /// what lets the same button orbit and select without either taking the
-    /// other's gesture.
-    click_press: Option<Vec2>,
-    /// A pointer position whose hover has not been resolved yet. `CursorMoved`
-    /// can fire many times between frames and only the last position matters, so
-    /// the cast is deferred to once per event batch.
-    hover_pending: Option<Vec2>,
     /// The viewport tool the mode notice last announced.
     ///
     /// Held across frames rather than snapshotted inside one, because the tool
@@ -485,11 +418,7 @@ pub(crate) const APP_NAME: &str = env!("REVIEW_PRODUCT");
 
 impl Default for App {
     fn default() -> Self {
-        let scene_model = Arc::new(ModelData::default());
-        let mut ui = UiState {
-            stats: scene_model.stats,
-            ..UiState::default()
-        };
+        let mut ui = UiState::default();
         // The manual's images, if this install has them. `None` renders each
         // image as its alt text and changes nothing else (invariant 12), so this
         // is resolved once here rather than checked on every page turn.
@@ -512,33 +441,18 @@ impl Default for App {
             egui_state: None,
             egui_renderer: None,
             undelivered_textures: frame::UndeliveredTextures::default(),
-            drag_mode: None,
-            pending_drag: None,
-            drag_in_opt_right_view: false,
-            drag_in_split_uv: false,
+            pointer: Pointer::default(),
             flycam: FlyCam::default(),
-            last_pointer_position: None,
-            last_primary_click: None,
             modifiers: ModifiersState::empty(),
             redraw: RedrawScheduler::default(),
-            scene_model,
+            scene: Scene::default(),
             file_materials: FileMaterials::default(),
-            scene_extras: None,
-            scene_files: Vec::new(),
             jobs: jobs::Jobs::default(),
-            loads: loading::LoadQueue::default(),
-            reload_due: None,
-            model_written: None,
-            colliders: colliders::ColliderCache::default(),
-            scene_revision: 0,
+            loads: loading::Loads::default(),
             model_revision_counter: 0,
             opt: None,
             last_stack: last_used::LastUsed::default(),
             audit: audit::AuditSubsystem::default(),
-            scene_bvh: None,
-            posed_pick: None,
-            click_press: None,
-            hover_pending: None,
             announced_tool: ViewportTool::default(),
             animation: AnimationSubsystem::default(),
             ui,
@@ -846,9 +760,9 @@ impl App {
         self.egui_state = Some(egui_state);
         self.gpu = Some(gpu);
         self.egui_renderer = Some(egui_renderer);
-        self.ui.stats = self.scene_model.stats;
-        self.ui.bounds = self.scene_model.bounds;
-        self.ui.uv_sets = self.scene_model.uv_set_labels();
+        self.ui.stats = self.scene.model.stats;
+        self.ui.bounds = self.scene.model.bounds;
+        self.ui.uv_sets = self.scene.model.uv_set_labels();
         self.redraw.refresh_interval = monitor_refresh_interval(&window);
         self.window = Some(window);
     }

@@ -28,7 +28,7 @@ bones, lights and cameras stay behind, and so do rigs and animation.
 **Tangents** - for glb: the source's own, MikkTSpace tangents worked out from the
 written mesh, or none (see [Normals and tangents](normals.md#tangents-in-a-glb)).
 
-**Keep custom attributes** - for glb, whether to write the model's custom vertex
+**Custom attributes** - for glb, whether to write the model's custom vertex
 attributes: the extra data a glTF file can carry per vertex under a name
 starting with an underscore, such as a CAD face id. Turn it off for the files a
 game loads.

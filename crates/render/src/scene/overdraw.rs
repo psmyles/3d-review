@@ -27,13 +27,14 @@ use crate::config::scene_colors::{self, display_rgba};
 use crate::geometry::visible_triangle_indices;
 use crate::rhi::{
     Bindings, Blend, Cull, Depth, Format, Frame, GpuResult, Pipeline, PipelineDesc,
-    SCENE_DEPTH_FORMAT, StorageBuffer, SwapchainJob, shader,
+    SCENE_DEPTH_FORMAT, SwapchainJob, shader,
 };
 use crate::shaders::generated;
 use crate::{OverdrawView, SceneFrame};
 
 use super::gpu::{FULLSCREEN_VERTICES, SceneGpu};
 use super::gpu_types::SceneUniforms;
+use super::line_views::{optional_pulled_indices, rebuild};
 use super::pipelines::MESH_DEPTH_BIAS;
 use super::targets::{BackbufferRect, TargetSet};
 
@@ -228,11 +229,9 @@ impl SceneGpu {
             });
         if !current {
             let indices = visible_triangle_indices(scene.model, scene.hidden_meshes);
-            views.overdraw_indices = if indices.is_empty() {
-                None
-            } else {
-                Some(StorageBuffer::immutable(&indices, c"overdraw indices")?)
-            };
+            rebuild(&mut views.overdraw_indices, &mut self.refused, || {
+                optional_pulled_indices(&indices, c"overdraw")
+            });
             views.overdraw_baked = Some((scene.model_revision, scene.hidden_meshes.to_vec()));
         }
         Ok(())

@@ -5,8 +5,9 @@
 //! cards, [`buttons`] buttons and tab strips, [`focus`] the mark on the control
 //! that has the keyboard, [`form`] the panel form rows,
 //! [`swatch`] the color swatches (the only ones that paint rather than delegate),
-//! [`list`] the list rows, [`thumbnail`] the pooled-texture previews, and
-//! [`tooltip`] the one tooltip shape every control uses.
+//! [`list`] the list rows, [`text`] the text fields, [`thumbnail`] the
+//! pooled-texture previews, and [`tooltip`] the one tooltip shape every control
+//! uses.
 
 mod bar;
 mod buttons;
@@ -15,6 +16,7 @@ mod focus;
 mod form;
 mod list;
 mod swatch;
+mod text;
 mod thumbnail;
 mod tooltip;
 
@@ -25,5 +27,6 @@ pub(crate) use focus::*;
 pub(crate) use form::*;
 pub(crate) use list::*;
 pub(crate) use swatch::*;
+pub(crate) use text::*;
 pub(crate) use thumbnail::*;
 pub(crate) use tooltip::*;
