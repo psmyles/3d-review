@@ -58,6 +58,7 @@ use windows::core::{BOOL, HRESULT, Interface};
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::Window;
 
+use super::FrameTimings;
 use crate::rhi::error::{GpuError, GpuResult, ResourceContext, ResourceKind};
 use crate::rhi::format::Format;
 use crate::rhi::gpu_profiler::TIMESTAMP_SLOTS;
@@ -661,28 +662,6 @@ fn create_device(
 // ---------------------------------------------------------------------------
 // The GPU-timing leaf (Platform decisions D18)
 // ---------------------------------------------------------------------------
-
-/// One frame's resolved GPU timestamps, handed back to [`crate::rhi::gpu_profiler`]
-/// to become Tracy zones.
-///
-/// The split is deliberate: everything platform-specific about *measuring* GPU time
-/// is here, everything about *reporting* it is shared. The Metal twin fills one
-/// of these from two sentinel command buffers instead of a query ring, and the Tracy
-/// side will not know the difference.
-pub(crate) struct FrameTimings {
-    /// Bit *per timestamp slot* that the frame actually recorded.
-    ///
-    /// This is measured, not declared. Timestamp queries are reused across ring
-    /// slots, so a query left un-`End`-ed this frame still reads back whatever it
-    /// held when it was last written four frames ago — a stale pair that looks
-    /// perfectly valid. Only the slots in here were written by the frame these
-    /// timings belong to.
-    pub(crate) written: u32,
-    /// Ticks per second, from the disjoint query.
-    pub(crate) frequency: u64,
-    /// The raw begin/end tick pairs, in [`crate::rhi::gpu_profiler::Zone`] order.
-    pub(crate) times: [u64; TIMESTAMP_SLOTS],
-}
 
 /// One ring entry: a disjoint query (frequency + validity for the frame), the
 /// per-zone begin/end timestamp queries, and the bookkeeping to drain it a few

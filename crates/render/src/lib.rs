@@ -561,10 +561,18 @@ impl Renderer {
         self.scene.as_ref().is_some_and(SceneGpu::ao_converging)
     }
 
-    /// Build the scene resources if this is the first frame that needs them, at the
-    /// live MSAA level so the first frame needs no rebuild. A session that only ever
-    /// looks at textures pays for none of it.
+    /// Get ready to draw the scene: build its resources if this is the first frame that
+    /// needs them, at the live MSAA level so the first frame needs no rebuild. A session
+    /// that only ever looks at textures pays for none of it.
+    ///
+    /// Every view but Tex starts here, so this is where the Tex viewport's uploads go
+    /// (invariant 3): the cache is bounded, but a full one is a gigabyte and more, and
+    /// one visit would hold it for the rest of the session. Its pipelines are kept, so
+    /// going back costs the upload of the texture looked at.
     fn ensure_scene(&mut self, frame: &Frame<'_>, sample_count: u32) -> GpuResult<()> {
+        if let Some(tex) = self.tex.as_mut() {
+            tex.release_cache();
+        }
         if self.scene.is_none() {
             self.scene = Some(SceneGpu::new(frame.clamp_msaa(sample_count))?);
         }
@@ -624,17 +632,6 @@ impl Renderer {
     pub fn release_processed_mesh(&mut self) {
         if let Some(scene) = self.scene.as_mut() {
             scene.release_processed();
-        }
-    }
-
-    /// Drop the Tex viewport's uploaded textures (invariant 3). Called when the Tex
-    /// workspace is left, so a session that visited it once doesn't hold its mipped
-    /// uploads — a bounded cache, but a full one is hundreds of megabytes of VRAM —
-    /// for the rest of the process. The viewport's pipelines are kept, so re-entering
-    /// costs only the re-upload of whatever is looked at next.
-    pub fn release_tex_cache(&mut self) {
-        if let Some(tex) = self.tex.as_mut() {
-            tex.release_cache();
         }
     }
 
@@ -708,21 +705,20 @@ impl Renderer {
     /// (`docs/ARCHITECTURE.md`, Platform decisions: one swapchain pass); the checker
     /// and the image are queued as deferred draws, because the one swapchain pass has
     /// not opened yet.
+    ///
+    /// `model_revision` is the open model's, as in [`SceneFrame::model_revision`]: what
+    /// is uploaded of any other is freed.
     pub fn render_texture(
         &mut self,
         frame: &mut Frame<'_>,
         image: Option<TexImage>,
         background: TexBackground,
+        model_revision: u64,
     ) -> GpuResult<()> {
         // Nothing the 3D, UV or Opt views derived is on screen here (invariant 3).
-        // The meshes themselves stay uploaded, so returning costs no rebuild. No
-        // GTAO runs either, so no average is converging (`is_ao_converging`).
         if let Some(scene) = self.scene.as_mut() {
-            scene.idle_ao_history();
-            scene.release_opt_views();
+            scene.release_scene_views(model_revision);
             scene.release_uv_views();
-            scene.release_overdraw();
-            scene.release_checker();
         }
         // Built on the first Tex frame rather than at startup: a session that never
         // opens this workspace pays for none of it.

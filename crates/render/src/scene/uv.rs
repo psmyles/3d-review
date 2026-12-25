@@ -2,7 +2,7 @@
 //!
 //! Its own camera, its own targets and its own derived views — the one scene
 //! path that shares no state with the 3D pass, which is why `release_uv_views`
-//! is called from the 3D path's `sync_frame` rather than from here.
+//! is called from the 3D path's `render` rather than from here.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -40,16 +40,10 @@ impl SceneGpu {
         uv: &UvFrame<'_>,
         uv_camera: UvCamera,
     ) -> GpuResult<()> {
-        // No GTAO runs here, so nothing is converging (`idle_ao_history`) — including
-        // an average the 3D view left a few frames short, or the one a resize below
-        // throws away.
-        self.idle_ao_history();
         // The UV viewport shows the source model, so its derived buffers belong in the
         // source slot (see the note in `render`).
         self.activate(SlotId::Source);
-        self.release_opt_views();
-        self.release_overdraw();
-        self.release_checker();
+        self.release_scene_views(uv.model_revision);
         let size = frame.size();
         self.sync_targets(frame, size, uv.anti_aliasing.effective_sample_count())?;
         self.sync_uv_frame(uv, size)?;

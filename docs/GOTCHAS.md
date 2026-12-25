@@ -491,10 +491,16 @@ buffer exists only while its toggle is on, and is rebuilt live when its baked
 length or colour drifts. Add new debug views by following that pattern, and give
 every one a free arm on *each* path that leaves its view — including a switch to
 another workspace, which runs a different `render_*` entry point that never
-calls the view's `sync_*` at all. `SceneGpu::release_opt_views` and
-`release_uv_views` are those arms for the Opt-only and UV-only resources. The Aud
-split draws through the second target set itself, so it calls only the
-mesh-derived half, `release_opt_derived`.
+calls the view's `sync_*` at all. A new field of `DerivedViews` gets the last of
+those for nothing: `ModelSlot::release_scene_views`, which the UV and Tex viewports
+call, names what it *keeps*. `SceneGpu::release_opt_views` and `release_uv_views` are
+the arms for the Opt-only and UV-only resources. The Aud split draws through the
+second target set itself, so it calls only the mesh-derived half,
+`release_opt_derived`.
+
+`what_the_scene_derives_is_freed_where_it_is_not_drawn` in `render/tests/gpu.rs`
+counts the device's buffers and images across every switch. Switch a new view on in
+its `everything_derived`.
 
 A `sync_*` must compare against the **borrowed** frame inputs and only `to_vec()`
 its bake key on the rebuild path, so a steady-state frame allocates nothing.
@@ -1078,17 +1084,18 @@ last, which coloured a shared vertex by an arbitrary neighbour.
 ### The UV-seam view finds a shared edge two ways, and both are exact
 
 A seam is an edge whose faces disagree about the UVs, so the question is which
-render corners are the same point. An imported mesh answers from
-`corner_to_logical` — free, and the only workable answer, since import
-corner-splits every face corner and comparing vertex indices would find no shared
-edges at all. An Opt-processed level carries no such map, so
-`review_model::topology::welded_logical_ids` welds by **(owning node, exact position
-bits)** instead. Exact is correct, not a shortcut: outside Remesh and Shrinkwrap,
-which rebuild whole objects, the only operation that synthesizes a position is
-the attribute-aware simplify, and it moves a vertex together with every vertex
-at the same position, writing the same bits to each — every other operation
-drops vertices or copies whole ones — so the copies of a processed point still
-share their position bit for bit. The node is in the key because reassembly
+render corners are the same point. An FBX answers from `corner_to_logical` — free,
+and it has to come from there, since import corner-splits every face corner and
+comparing vertex indices would find no shared edges at all. A glTF's map does not
+say it (see "In glTF a vertex is not a point") and an Opt-processed level carries
+none, so for both `review_model::topology::welded_logical_ids` welds by **(owning
+node, exact position bits)** instead. Exact is correct, not a shortcut. The copies
+a glTF holds of one point are moved alike by import. In a processed level, outside
+Remesh and Shrinkwrap, which rebuild whole objects, the only operation that
+synthesizes a position is the attribute-aware simplify, and it moves a vertex
+together with every vertex at the same position, writing the same bits to each —
+every other operation drops vertices or copies whole ones — so the copies of a
+processed point still share their position bit for bit. The node is in the key because reassembly
 concatenates per-object buffers, and a bare position weld would fuse two objects
 that merely touch and hide the border each really has.
 
