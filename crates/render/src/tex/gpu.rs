@@ -18,11 +18,12 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use bytemuck::{Pod, Zeroable};
 
 use super::{TexBackground, TexImage};
+use crate::material::same_decode;
 use crate::rhi::{
     Bindings, Blend, Filter, Frame, GpuResult, Pipeline, PipelineDesc, Sampler, SwapchainJob,
     Texture, Wrap, shader,
@@ -83,9 +84,11 @@ crate::shaders::assert_same_layout!(TexUniforms => generated::TexParams, {
 
 /// An uploaded Tex texture: the mip-mapped GPU texture, the decoded image it was
 /// built from (an identity check — a disk reload swaps the `Arc`, forcing a
-/// re-upload), and a recency stamp for LRU eviction.
+/// re-upload), and a recency stamp for LRU eviction. The image is held as the
+/// material table holds its own ([`same_decode`]), so the pixels of a model that is
+/// gone are not kept by having been looked at.
 struct CachedTex {
-    image: Arc<DecodedImage>,
+    image: Weak<DecodedImage>,
     texture: Texture,
     last_used: u64,
 }
@@ -178,6 +181,9 @@ impl TexGpu {
             ));
         }
 
+        // What nobody holds the image of any more can never be asked for again.
+        self.cache
+            .retain(|_, cached| cached.image.strong_count() > 0);
         let Some(image) = image else {
             return Ok(());
         };
@@ -211,7 +217,7 @@ impl TexGpu {
     /// Drop every uploaded texture (invariant 3). The pipelines and sampler stay —
     /// they are a few hundred bytes, and rebuilding them would cost a shader-object
     /// creation on re-entry, while the cache is the VRAM: up to [`TEX_CACHE_CAP`]
-    /// mipped uploads, ~22 MB apiece at 4K.
+    /// mipped uploads, ~90 MB apiece at 4K.
     pub(crate) fn release_cache(&mut self) {
         self.cache.clear();
     }
@@ -225,7 +231,7 @@ impl TexGpu {
         self.tick += 1;
         let now = self.tick;
         if let Some(cached) = self.cache.get_mut(path)
-            && Arc::ptr_eq(&cached.image, image)
+            && same_decode(&cached.image, image)
         {
             cached.last_used = now;
             return Ok(());
@@ -257,7 +263,7 @@ impl TexGpu {
         self.cache.insert(
             path.to_path_buf(),
             CachedTex {
-                image: Arc::clone(image),
+                image: Arc::downgrade(image),
                 texture,
                 last_used: now,
             },

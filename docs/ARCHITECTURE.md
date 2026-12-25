@@ -629,7 +629,8 @@ the moment a single view is drawn — as is everything else only Opt uses (the g
 wireframe, the idle slot's derived views) the moment `render`, `render_uv` or the
 Tex path runs (`SceneGpu::release_opt_views`). The Aud split draws through the
 second set itself, so it releases only the mesh-derived half
-(`release_opt_derived`).
+(`release_opt_derived`), and Opt's UV view, which draws one of the two meshes, drops
+what the other one derived.
 
 **Shaders are one source**: `src/shaders/review.glsl`, all twenty programs in
 sokol-shdc's annotated GLSL. `scripts/gen-shaders.{sh,ps1}` turns it into the
@@ -1480,12 +1481,16 @@ buffers. Implemented for the line views by `SceneGpu::sync_line_views` in
 `render/src/scene/line_views.rs`, which is where every other overlay's
 `sync_*` / `release_*` pair lives too (`scene/resources.rs` keeps the mesh
 upload, `scene/slot.rs` the per-model state and bake keys, `scene/draw_lists.rs`
-the selection and visibility index ordering). A builder reached from only *one* viewport still needs its free
-arm on the paths that leave them: `sync_uv_view` is called from `render_uv`
-and the Aud split (`render_aud_split`), so `release_uv_views` runs from the plain
-3D `render`, `render_opt` and `render_texture`; the overdraw views (Aud's and
-Opt's) are built only in a 3D frame, so `release_overdraw` runs from `render_uv`
-and `render_texture`, and so does `release_checker` for the UV checker's texture.
+the selection and visibility index ordering). A builder reached from only *one*
+viewport still needs its free arm on the paths that leave it. The UV layout is built
+for `render_uv` and the Aud and Opt splits, so `release_uv_views` runs from the plain
+3D `render`, the rest of `render_opt` and `render_texture`. Everything a 3D frame
+derives goes through one arm, `SceneGpu::release_scene_views`, which `render_uv` and
+`render_texture` call; the Tex viewport's uploads go in `Renderer::ensure_scene`,
+which every other view starts with. The mesh and its material textures are not
+derived and stay uploaded across workspaces, for as long as they are the open
+model's: each frame names its model's revision, and one that draws no mesh drops what
+is left of any other.
 
 **4. Heavy derived views are GPU passes and capability-gated.** Views that need
 more than a recoloured mesh run as GPU passes — raster or compute — over buffers

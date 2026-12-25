@@ -450,6 +450,39 @@ impl SceneGpu {
         }
     }
 
+    /// Drop what only a 3D frame draws (invariant 3), for a frame that shows the model
+    /// flat (the UV viewport) or not at all (the Tex viewport): the Opt comparison's
+    /// resources, everything derived from the source mesh but its UV layout, the
+    /// overdraw view and the UV checker. No ambient occlusion runs there either, so
+    /// nothing is converging ([`Self::idle_ao_history`]).
+    ///
+    /// The mesh and its textures stay uploaded, so returning to 3D costs no rebuild,
+    /// for as long as they are the model's: one loaded in these viewports is uploaded
+    /// by the next 3D frame, and the last one is not held until that comes.
+    pub(crate) fn release_scene_views(&mut self, model_revision: u64) {
+        self.idle_ao_history();
+        self.release_opt_views();
+        self.release_overdraw();
+        self.release_checker();
+        self.release_outdated_source(model_revision);
+        self.source_slot().release_scene_views();
+    }
+
+    /// Drop the source mesh and its textures if they are another model's than
+    /// `model_revision`.
+    pub(super) fn release_outdated_source(&mut self, model_revision: u64) {
+        if self.source_slot().release_unless(model_revision) {
+            self.materials.release_unheld();
+        }
+    }
+
+    fn source_slot(&mut self) -> &mut ModelSlot {
+        match self.active_slot {
+            SlotId::Source => &mut self.active,
+            SlotId::Processed => &mut self.idle,
+        }
+    }
+
     /// See [`crate::Renderer::take_refused_textures`].
     pub(crate) fn take_refused_textures(&mut self) -> Vec<std::path::PathBuf> {
         self.materials.take_refused()

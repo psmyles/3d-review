@@ -471,10 +471,16 @@ buffer exists only while its toggle is on, and is rebuilt live when its baked
 length or colour drifts. Add new debug views by following that pattern, and give
 every one a free arm on *each* path that leaves its view — including a switch to
 another workspace, which runs a different `render_*` entry point that never
-calls the view's `sync_*` at all. `SceneGpu::release_opt_views` and
-`release_uv_views` are those arms for the Opt-only and UV-only resources. The Aud
-split draws through the second target set itself, so it calls only the
-mesh-derived half, `release_opt_derived`.
+calls the view's `sync_*` at all. A new field of `DerivedViews` gets the last of
+those for nothing: `ModelSlot::release_scene_views`, which the UV and Tex viewports
+call, names what it *keeps*. `SceneGpu::release_opt_views` and `release_uv_views` are
+the arms for the Opt-only and UV-only resources. The Aud split draws through the
+second target set itself, so it calls only the mesh-derived half,
+`release_opt_derived`.
+
+`what_the_scene_derives_is_freed_where_it_is_not_drawn` in `render/tests/gpu.rs`
+counts the device's buffers and images across every switch. Switch a new view on in
+its `everything_derived`.
 
 A `sync_*` must compare against the **borrowed** frame inputs and only `to_vec()`
 its bake key on the rebuild path, so a steady-state frame allocates nothing.
