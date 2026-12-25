@@ -54,14 +54,14 @@ fn job(line: &str, shared: &EachModel) -> Result<(PathBuf, EachModel), String> {
         _ => return Err(tr(k::JOBS_NEEDS_MODEL).into_owned()),
     };
     let mut own = shared.clone();
-    let more = options::read(words.map(OsString::from), &mut [&mut own], &|option| {
+    let line = options::read(words.map(OsString::from), &mut [&mut own], &|option| {
         if takes(Optimize::WORD, option) {
             k::jobs_not_per_model(option.to_owned())
         } else {
             no_such_option(option, Optimize::WORD)
         }
     })?;
-    if !more.is_empty() {
+    if !line.words.is_empty() {
         return Err(tr(k::JOBS_ONE_MODEL).into_owned());
     }
     own.check()?;

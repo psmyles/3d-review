@@ -1,7 +1,9 @@
 //! The operation stack a run gives its models: a preset, matched to each model's
 //! objects, the triangle targets a command line lays over it, and the run itself.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
+use std::io::ErrorKind;
 use std::path::Path;
 
 use review_labels::opt::{explain_opt_error, explain_opt_warning, repair_notes};
@@ -11,13 +13,17 @@ use review_optimize::{
     RebindReport, ReduceParams, TargetMode, preset, process_with_progress,
 };
 
+use serde::{Deserialize, Serialize};
+
 use crate::keys::batch as k;
 use crate::load::Loaded;
 use crate::notices::opt_warnings;
+use crate::starters::{self, STARTERS};
 
-/// The preset saved at `path`, and what reading it had to leave out, in words:
-/// only a preset edited by hand breaks the stack's rules, and a run says so
-/// rather than do something other than what the file reads as.
+/// The preset saved at `path`, or the one of that name that comes with the tool
+/// ([`starters`]), and what reading it had to leave out, in words: only a preset
+/// edited by hand breaks the stack's rules, and a run says so rather than do
+/// something other than what the file reads as.
 pub fn load_preset(path: &Path) -> Result<(OptStack, Vec<String>), String> {
     let unreadable = |reason: String| {
         k::PresetUnreadable {
@@ -26,10 +32,27 @@ pub fn load_preset(path: &Path) -> Result<(OptStack, Vec<String>), String> {
         }
         .text()
     };
-    let json = std::fs::read_to_string(path).map_err(|error| unreadable(error.to_string()))?;
+    let json = match starters::named(path) {
+        Some(starter) => Cow::Borrowed(starter.json),
+        None => std::fs::read_to_string(path)
+            .map(Cow::Owned)
+            .map_err(|error| {
+                // A bare word is a name rather than a file somebody saved.
+                let a_name = path.extension().is_none() && path.components().count() == 1;
+                let names = STARTERS.iter().map(|starter| starter.name);
+                unreadable(match a_name && error.kind() == ErrorKind::NotFound {
+                    true => k::no_such_starter(names.collect::<Vec<_>>().join(", ")),
+                    false => error.to_string(),
+                })
+            })?,
+    };
     let (stack, repairs) = preset::from_json_with_repairs(&json)
         .map_err(|error| unreadable(explain_opt_error(&error)))?;
-    Ok((stack, repair_notes(repairs)))
+    let notes = repair_notes(repairs).into_iter().map(|note| {
+        let file = path.display().to_string();
+        k::PresetNote { file, note }.text()
+    });
+    Ok((stack, notes.collect()))
 }
 
 /// `stack` as it applies to `model`, and what became of its per-object settings:
@@ -47,7 +70,7 @@ pub fn for_model(stack: &OptStack, model: &ModelData) -> (OptStack, Option<Rebin
 /// One triangle target, as `--lods` and `--reduce` take it: a share of the
 /// triangles (`0.5`, `50%`) or a number of them (`1500t`), which is how a game
 /// states a budget. Either is measured against the mesh the operation starts from.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum Target {
     Share(f32),
     Triangles(u32),

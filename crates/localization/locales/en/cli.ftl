@@ -18,7 +18,7 @@ cli-help-usage-main = review3d-cli <command> <models or folders>... [options]
 cli-help-usage-optimize = review3d-cli optimize <models or folders>... --out <folder> [options]
 cli-help-usage-audit = review3d-cli check <models or folders>... | --staged [options]
 cli-help-usage-info = review3d-cli info <models or folders>... [options]
-cli-help-usage-render = review3d-cli render <model>... [options]
+cli-help-usage-render = review3d-cli render <models or folders>... --out <folder> [options]
 cli-help-usage-rules-check = review3d-cli rules check <rules.json>
 cli-help-usage-rules-explain = review3d-cli rules explain <files>... --rules <rules.json>
 cli-help-usage-rules-catalog = review3d-cli rules catalog
@@ -31,6 +31,13 @@ cli-help-command-rules = Check Asset Check's rules for mistakes, say how a file 
 # What heads a group of options. The first is what a line of a `--jobs` list may set too.
 cli-help-group-each-model = For each model (a line of a --jobs list can set these too):
 cli-help-group-whole-run = For the whole run:
+cli-help-group-pictures = The pictures:
+cli-help-group-scene = What is in them:
+cli-help-group-animation = The pose:
+cli-help-group-measured = Measuring each model against the first:
+cli-help-group-starters = Presets that come with 3D Review, for --preset:
+cli-help-group-looks = Looks, for --look:
+cli-help-group-endings = Behind a model's name, for what to draw of it (chair.fbx@lods#1):
 cli-help-group-models = Options of every command that works on models:
 
 # What an option takes, shown after it: `--out <folder>`.
@@ -42,11 +49,24 @@ cli-help-value-limit = limit
 cli-help-value-flags = flags
 cli-help-value-share = share
 cli-help-value-text = text
+cli-help-value-looks = looks
+cli-help-value-views = views
+cli-help-value-size = WxH
+cli-help-value-number = number
+cli-help-value-names = names
+cli-help-value-colliders = names or none
+# The left, top, right and bottom edge.
+cli-help-value-edges = l,t,r,b
+cli-help-value-metres = metres
+cli-help-value-clip = clip[:frame]
+cli-help-value-files = files
+cli-help-value-style = style
 # Asset Check's configuration file, which keeps this name in every language.
 cli-help-value-rules = rules.json
+cli-help-value-preset = name or file
 
 cli-help-option-out = The folder the optimized models go in. Models found in a folder keep their subfolders.
-cli-help-option-preset = A preset saved from 3D Review's Opt workspace: the operations to run.
+cli-help-option-preset = The operations to run: a preset saved from 3D Review's Opt workspace, or the name of one of those below.
 cli-help-option-lods = The LODs to make, as shares of the triangles (0.5,0.25 or 50%,25%) or as numbers of triangles (750t,375t), in any mix. none makes no LODs.
 cli-help-option-target-error = The error limit of the Reduce and of every LOD level: how far the surface may move, as a share of the model's size (0.01 by default), or in the model's own units with the error-absolute flag. A level stops short of its target rather than go past it.
 cli-help-option-simplifier = The simplifier the Reduce and the LOD chain use: preserve-attributes (the default), standard or sloppy.
@@ -69,6 +89,35 @@ cli-help-option-rules = Asset Check's rules.json: each model's category, type an
 cli-help-option-rules-file = The rules.json to check, or to explain from.
 cli-help-option-results = Write Asset Check's results to this JSON file: what is wrong with each model, why it matters and how to fix it.
 cli-help-option-staged = Check the models staged for the next commit, as they are staged, instead of models named here.
+cli-help-option-pictures-out = The folder the pictures go in: a sheet for each look, with a row for each model and a column for each view.
+cli-help-option-name = What the pictures' names start with (snap by default): snap_wire.png.
+cli-help-option-look = How the models are drawn, separated by commas: a sheet for each. They are listed below (shaded by default).
+cli-help-option-views = Where they are seen from, separated by ; - any of iso, iso-back, front, back, left, right, top and bottom, or your own as yaw,pitch[,zoom[,x,y,z]] in degrees, with x,y,z the point to look at, from 0 to 1 across the model (iso;iso-back by default).
+cli-help-option-size = The size of one view in pixels (800x600 by default).
+cli-help-option-frame = What each view shows: all the models together (the default), so that their sizes compare, each one filling its own, or the model with this number, counted from 0, for every one.
+cli-help-option-singles = Also write each view of each model as a picture of its own.
+cli-help-option-pictures-if-exists = When a picture it would write is already there: stop (the default), leave it and skip that look, or replace it.
+cli-help-option-background = What is behind the models (grey25 by default).
+cli-help-option-transparent = Leave the background out, for a picture to put on something else. Sheets stay solid, so use it with --singles.
+cli-help-option-grid = Draw the ground grid.
+cli-help-option-skeleton = Draw the bones.
+cli-help-option-colliders = The collision parts, by name with * and ?, separated by commas. They are drawn as their edges, faint where the model hides them. Without it, the names engines and tools give them (*_box, UCX_* and the like). none draws every part as it is.
+cli-help-option-select = Mark the parts or bones with these names, separated by commas, as a click in the Outliner does. With --curves, only the curves of the marked ones are drawn.
+cli-help-option-chrome = How much of each view something else will cover, in pixels from the left, top, right and bottom. The model is framed in the rest, and what is covered is dimmed.
+cli-help-option-checker-square = How big the checker look's squares are on the model, in metres, for a texture layout of --uv-density. Without it, there are 128 across a texture.
+cli-help-option-uv-density = How many times a texture is meant to repeat over a metre (1 by default). What the texel-density look goes by, and --checker-square.
+cli-help-option-index = The channel the palette look reads (r by default), with :srgb when it was painted as an sRGB color.
+cli-help-option-clip = Draw the models at this frame of this animation, both counted from 0 (its first frame by default). The views show the whole motion.
+cli-help-option-attach = Animation files to add to each model, as File > Add Animations does, separated by commas. Their clips are counted after the model's own.
+cli-help-option-curves = With --clip: draw the path each animated part takes.
+cli-help-option-curve-style = How --curves draws them: straight (the default) or smooth, then the line's width, its opacity from 0 to 1 and the size of the dots, as smooth:2:0.5:4.
+cli-help-option-compare = Measure how far each model's normals are from the first one's, and draw where, on a sheet of its own.
+cli-help-option-inspect = Measure which of the first model's vertices and normals each other model kept.
+cli-help-option-no-render = Draw nothing: only count the models' triangles, or measure them with --inspect.
+cli-help-ending-preset = What this preset makes of it: a file, or a name that optimize --preset takes.
+cli-help-ending-lods = LODs of it, with the targets of optimize --lods and an error limit. Either can be left out.
+cli-help-ending-level = One level: its LOD<n> parts, or that LOD of what a preset or @lods makes.
+cli-help-ending-all = Every level, a row each.
 cli-help-option-files-from = Also work on the models and folders listed in this file, one per line.
 cli-help-option-recurse = Also look in the folders inside each folder.
 cli-help-option-report = Write what happened to this JSON file, for a script or a tool to read. - writes it to standard output, and everything else to standard error.
@@ -98,6 +147,25 @@ cli-usage-too-many-lods = { $option } makes at most { $max } LODs.
 cli-usage-no-models = Give at least one model or folder.
 cli-usage-needs-out = optimize needs --out, the folder the optimized models go in.
 cli-usage-nothing-to-do = Say what to do to the models: --preset, --lods or --reduce.
+cli-usage-pictures-need-out = render needs --out, the folder the pictures go in.
+# `$needed` is the option it goes with, and a value for it where that matters: `--look checker`.
+cli-usage-idle = { $option } does nothing without { $needed }.
+# Two options, either of which will do.
+cli-usage-either = { $one } or { $other }
+cli-usage-draws-nothing = { $option } is about the pictures, and --no-render makes none.
+cli-usage-chrome-covers-all = --chrome leaves nothing of a view to draw in.
+# `$views` lists the views there are.
+cli-usage-bad-view = { $option } takes { $views }, or yaw,pitch[,zoom[,x,y,z]] in degrees, not "{ $value }".
+cli-usage-bad-size = { $option } takes a width and a height between { $min } and { $max }, such as 800x600, not "{ $value }".
+cli-usage-bad-chrome = { $option } takes the pixels covered on the left, top, right and bottom, such as 260,40,300,30, not "{ $value }".
+cli-usage-bad-frame = { $option } takes all, each, or a model's number, counted from 0, not "{ $value }".
+cli-usage-bad-clip = { $option } takes an animation's number and a frame of it, both counted from 0, such as 0:12, not "{ $value }".
+cli-usage-bad-curve-style = { $option } takes straight or smooth, then a width, an opacity and a dot size, such as smooth:2:0.5:4, not "{ $value }".
+cli-usage-not-above-zero = { $option } takes a number above 0, not "{ $value }".
+cli-usage-bad-name = { $option } takes the start of a file's name, not "{ $value }".
+cli-usage-bad-pattern = { $option } can't read the name { $value }.
+# `$ending` is what was written behind a model's name on the command line.
+cli-usage-bad-ending = Behind a model's name goes @<preset> or @lods, then #<level> or #all, not "{ $ending }".
 cli-usage-rules-and-profile = Give --rules or --profile, not both: with --rules, each model's profile comes from the rules.
 cli-usage-staged-and-models = --staged checks the models staged for the next commit, so give no models or --files-from with it.
 cli-usage-rules-no-command = Say what to do: rules check, rules explain or rules catalog.
@@ -189,5 +257,25 @@ cli-info-up = Up: { $axis }
 cli-info-size = Size: { $x } x { $y } x { $z } m
 cli-info-failed = Couldn't read { $file }: { $problem }
 cli-info-done = Done: { $done } read, { $failed } didn't work.
+
+## render
+
+cli-render-start = { $count ->
+        [one] Drawing one model into { $out }.
+       *[other] Drawing { $count } models into { $out }.
+    }
+cli-render-measuring = { $count ->
+        [one] Measuring one model.
+       *[other] Measuring { $count } models.
+    }
+cli-render-wrote = Wrote { $file }
+cli-render-failed = Couldn't draw { $file }: { $problem }
+cli-render-done = Done: { $done } drawn, { $skipped } skipped, { $failed } didn't work. { $pictures ->
+        [one] 1 picture written.
+       *[other] { $pictures } pictures written.
+    }
+cli-render-measured = Done: { $done } measured, { $failed } didn't work.
+cli-render-engine-gone = The render engine stopped before it was done.
+cli-render-engine-of-another-version = The render engine beside review3d-cli is from another version. Reinstall, or build both (cargo build --bin review3d-render).
 cli-render-no-engine = The render engine is missing: review3d-render should be beside review3d-cli. Reinstall, or build it (cargo build --bin review3d-render).
 cli-render-engine-failed = Couldn't start the render engine ({ $engine }): { $error }

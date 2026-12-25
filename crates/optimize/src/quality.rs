@@ -15,7 +15,7 @@ use glam::Vec3;
 use review_model::{Bvh, ModelData, exact};
 use serde::{Deserialize, Serialize};
 
-use crate::submesh::Submesh;
+use crate::submesh::{Submesh, joined};
 
 /// Samples per direction for a level's report.
 pub(crate) const REPORT_SAMPLES: usize = 8192;
@@ -112,15 +112,7 @@ impl<'a> Surface<'a> {
 
     /// The surface of some pieces, joined: an object, or a whole level.
     pub(crate) fn of_pieces<'p>(pieces: impl IntoIterator<Item = &'p Submesh>) -> Surface<'static> {
-        let mut model = ModelData::default();
-        for piece in pieces {
-            let base = model.vertices.len() as u32;
-            model.vertices.extend_from_slice(&piece.vertices);
-            model
-                .indices
-                .extend(piece.indices.iter().map(|&index| index + base));
-        }
-        Surface::new(Cow::Owned(model))
+        Surface::new(Cow::Owned(joined(pieces)))
     }
 
     /// One object's surface in a model, by its triangles' node tags: what a

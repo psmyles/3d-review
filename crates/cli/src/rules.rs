@@ -25,7 +25,7 @@ use review_batch::run::Exit;
 use review_localization::{Key, tr};
 
 use crate::args::Command;
-use crate::args::options::{Options, options, value};
+use crate::args::options::{Line, Options, options, value};
 use crate::args::values::path;
 use crate::keys::cli as k;
 use crate::results::tool;
@@ -70,8 +70,8 @@ impl Command for Rules {
 
     /// The first word says which of them: `rules check <rules.json>`, `rules explain
     /// <files>... --rules <rules.json>` or `rules catalog`.
-    fn check(&mut self, words: Vec<PathBuf>) -> Result<(), String> {
-        let Some((first, rest)) = words.split_first() else {
+    fn check(&mut self, line: Line) -> Result<(), String> {
+        let Some((first, rest)) = line.words.split_first() else {
             return Err(tr(k::USAGE_RULES_NO_COMMAND).into_owned());
         };
         let rules = self.options.rules.clone();

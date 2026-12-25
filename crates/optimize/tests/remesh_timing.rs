@@ -12,7 +12,6 @@
 //! densities that put them in the same range, and on the two real assets that
 //! have since come in: a 614k-triangle scan. (The character fixture is skinned,
 //! which Remesh leaves alone by design, so there is nothing of it to time.)
-#![cfg(has_meshopt)]
 
 mod common;
 mod shapes;

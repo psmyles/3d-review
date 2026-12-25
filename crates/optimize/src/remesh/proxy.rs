@@ -7,19 +7,16 @@
 //! object and leaves a hole along every seam.
 //!
 //! So the proxy concatenates the node's pieces and welds by **position bits**
-//! across all of them ([`super::weld`]). That is lossy in every attribute —
+//! across all of them ([`crate::welded`]). That is lossy in every attribute —
 //! which is exactly right here, because no attribute crosses this boundary: the
 //! rebuild is told where the surface is and nothing else, and
 //! [`super::project`] puts the attributes back afterwards.
-
-use std::collections::HashMap;
 
 use glam::Vec3;
 use review_model::Bounds;
 
 use crate::submesh::Submesh;
-
-use super::weld::position_key;
+use crate::welded::Points;
 
 /// One node's surface as the rebuild sees it.
 pub(crate) struct Proxy {
@@ -46,7 +43,7 @@ impl Proxy {
 pub(crate) fn build(pieces: &[&Submesh]) -> Proxy {
     let _z = crate::prof::zone!("Remesh Proxy");
 
-    let mut slot_of: HashMap<[u32; 3], u32> = HashMap::new();
+    let mut points = Points::default();
     let mut positions: Vec<f32> = Vec::new();
     let mut indices: Vec<u32> = Vec::new();
     let mut source_triangles = 0usize;
@@ -59,16 +56,10 @@ pub(crate) fn build(pieces: &[&Submesh]) -> Proxy {
         // so a triangle lookup below is an index rather than a hash probe.
         let mut local: Vec<u32> = Vec::with_capacity(piece.vertices.len());
         for vertex in &piece.vertices {
-            let key = position_key(vertex.position);
-            let next = (positions.len() / 3) as u32;
-            let slot = *slot_of.entry(key).or_insert_with(|| {
-                positions.extend_from_slice(&[
-                    vertex.position.x,
-                    vertex.position.y,
-                    vertex.position.z,
-                ]);
-                next
-            });
+            let slot = points.number(vertex.position);
+            if slot as usize == positions.len() / 3 {
+                positions.extend_from_slice(&vertex.position.to_array());
+            }
             local.push(slot);
             bounds.include_point(vertex.position);
         }

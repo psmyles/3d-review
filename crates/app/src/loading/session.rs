@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use review_import::{ImportWarning, StagedImport};
 use review_labels::import::explain_import_warning;
 use review_model::{AttachedAnimation, Binding, ModelData};
-use review_ui::{ActivityId, NoticeKind};
+use review_ui::NoticeKind;
 
 use super::classify::{FileShape, LeftOut, Matcher, Plan, Rig, Session, classify};
 use super::measure::MeasureJob;
@@ -66,7 +66,6 @@ impl App {
         intent: OpenIntent,
         parsed: Vec<(PathBuf, StagedImport)>,
         started: Instant,
-        activity: ActivityId,
     ) -> Option<MeasureJob> {
         if parsed.is_empty() {
             return None;
@@ -79,9 +78,9 @@ impl App {
                 has_clips: !staged.model.animations.is_empty(),
             })
             .collect();
-        let session = if self.scene_model.is_empty() {
+        let session = if self.scene.model.is_empty() {
             Session::Empty
-        } else if self.scene_model.has_geometry() {
+        } else if self.scene.model.has_geometry() {
             Session::Rig
         } else {
             Session::StandIn
@@ -89,7 +88,7 @@ impl App {
         let plan = {
             let models: Vec<&ModelData> = parsed.iter().map(|(_, staged)| &staged.model).collect();
             let matcher = ModelMatcher {
-                current: &self.scene_model,
+                current: &self.scene.model,
                 files: &models,
             };
             classify(intent, session, &shapes, &matcher)
@@ -108,7 +107,7 @@ impl App {
                 // if it fails it stays so, with its attached files still indexed
                 // by these paths.
                 let mut paths: Vec<PathBuf> = take(rig).map(|(path, _)| path).into_iter().collect();
-                paths.extend(self.scene_files.iter().cloned());
+                paths.extend(self.scene.files.iter().cloned());
                 paths.extend(
                     (0..shapes.len()).filter_map(|index| take(index).map(|(path, _)| path)),
                 );
@@ -116,9 +115,8 @@ impl App {
                     "{} takes over from the skeleton standing in",
                     paths[0].display()
                 );
-                // Supersedes parses only: the stand-in goes on being measured,
-                // since it is what stays on screen should the re-parse fail.
-                self.supersede_loads();
+                // The stand-in goes on being measured, since it is what stays on
+                // screen should the re-parse fail.
                 self.start_request_now(LoadRequest {
                     paths,
                     intent: OpenIntent::NewSession,
@@ -134,10 +132,7 @@ impl App {
                 let warnings = extras.warnings().to_vec();
                 let reload = intent == OpenIntent::Reload;
                 let model = Arc::new(model);
-                // Replacing the model is what supersedes the old one's measuring,
-                // here rather than when the request was made.
-                let generation =
-                    self.apply_new_model(&rig_path, Arc::clone(&model), started.elapsed(), reload);
+                self.apply_new_model(&rig_path, Arc::clone(&model), started.elapsed(), reload);
                 self.report_import_warnings(&rig_path, &warnings, intent);
                 let attached =
                     self.attach_parsed(&model, attach.into_iter().filter_map(&mut take), intent);
@@ -151,8 +146,7 @@ impl App {
                     .collect();
                 self.report_left_out(left_out);
                 Some(MeasureJob {
-                    generation,
-                    activity,
+                    wanted: self.loads.model_token(),
                     model,
                     new_model: Some(extras),
                     attached,
@@ -160,7 +154,7 @@ impl App {
                 })
             }
             Plan::Attach { attach, left_out } => {
-                let model = Arc::clone(&self.scene_model);
+                let model = Arc::clone(&self.scene.model);
                 let attached =
                     self.attach_parsed(&model, attach.into_iter().filter_map(&mut take), intent);
                 let left_out = left_out
@@ -169,8 +163,7 @@ impl App {
                     .collect();
                 self.report_left_out(left_out);
                 (!attached.is_empty()).then(|| MeasureJob {
-                    generation: self.measure_generation(),
-                    activity,
+                    wanted: self.loads.model_token(),
                     model,
                     new_model: None,
                     attached,
@@ -181,22 +174,21 @@ impl App {
     }
 
     /// Show `model` as the session's model, and re-point every piece of
-    /// dependent state (framing, stats, materials, undo) at it. Returns the
-    /// generation it is measured under. A `reload` of the file on screen keeps
-    /// the view where it was rather than framing the model again, and everything
-    /// the user did to it.
+    /// dependent state (framing, stats, materials, undo) at it. A `reload` of the
+    /// file on screen keeps the view where it was rather than framing the model
+    /// again, and everything the user did to it.
     fn apply_new_model(
         &mut self,
         path: &Path,
         model: Arc<ModelData>,
         elapsed: Duration,
         reload: bool,
-    ) -> u64 {
+    ) {
         // Loading into the empty viewport (first load, or after Ctrl+N) shows
         // the model already framed — a fly-in from the home view would only
         // delay it. Replacing an already-loaded model keeps the animated
         // re-frame so the view change reads as a transition.
-        let animate_framing = !self.scene_model.is_empty();
+        let animate_framing = !self.scene.model.is_empty();
         let stats = model.stats;
         log::info!(
             "loaded {} in {:.2} s: {} polygons, {} triangles, {} vertices, \
@@ -219,7 +211,7 @@ impl App {
             frame_camera_to_model(renderer, &model, animate_framing);
             renderer.reset_uv_camera();
         }
-        let generation = self.replace_scene_model(model, vec![path.to_path_buf()], reload);
+        self.replace_scene_model(model, vec![path.to_path_buf()], reload);
         let label = file_label(path);
         self.set_window_title(Some(&label));
         let seconds = format_load_time(elapsed);
@@ -241,7 +233,6 @@ impl App {
         // A gate run starts measuring from here — the first present with the
         // model actually on screen (`gate.rs`); no-op otherwise.
         self.gate_model_ready(path);
-        generation
     }
 
     /// Attach each of `files` to `model`, the session's model, and say so.
@@ -254,7 +245,7 @@ impl App {
     ) -> Vec<(usize, Arc<AttachedAnimation>)> {
         let mut attached = Vec::new();
         // What the notice names when one file was attached. Kept from the loop
-        // rather than looked up again by file index, which assumes `scene_files`
+        // rather than looked up again by file index, which assumes `Scene::files`
         // lines up with the attached list one for one.
         let mut last_label = String::new();
         for (path, staged) in files {
@@ -286,7 +277,7 @@ impl App {
             );
             self.warn_mismatch(model, &path, &animation);
             self.ui.attach_animation(Arc::clone(&animation));
-            self.scene_files.push(path.clone());
+            self.scene.files.push(path.clone());
             self.remember_recent_file(&path);
             last_label = file_label(&path);
             attached.push((self.ui.attached_animations.len(), animation));
@@ -329,7 +320,8 @@ impl App {
             log::warn!("{}: {line}", path.display());
         }
         let model_label = self
-            .scene_files
+            .scene
+            .files
             .first()
             .map(|path| file_label(path))
             .unwrap_or_default();
@@ -381,7 +373,8 @@ impl App {
             return;
         }
         let model = self
-            .scene_files
+            .scene
+            .files
             .first()
             .map(|path| file_label(path))
             .unwrap_or_default();

@@ -136,6 +136,18 @@ pub(crate) fn build_deform(
         .then(|| linear.transpose() * delta_scale.recip());
 
     // ---- Skins
+    // Every layer names an authored pose this mesh is in. The writer makes a new
+    // pose for each skin that names none, so a layer left without would add one to
+    // the file on every export.
+    let bind_pose = scene
+        .poses
+        .iter()
+        .position(|pose| {
+            pose.nodes
+                .iter()
+                .any(|(placed_node, _)| *placed_node == mesh.node)
+        })
+        .map_or(-1, |index| index as i32);
     if let Some(skin) = &level.skin {
         let mut clusters: Vec<ClusterData> = Vec::new();
         let mut cluster_slot: HashMap<u32, usize> = HashMap::new();
@@ -194,15 +206,6 @@ pub(crate) fn build_deform(
                     dq_weights.push(f64::from(weight));
                 }
             }
-            let bind_pose = scene
-                .poses
-                .iter()
-                .position(|pose| {
-                    pose.nodes
-                        .iter()
-                        .any(|(placed_node, _)| *placed_node == mesh.node)
-                })
-                .map_or(-1, |index| index as i32);
             mesh.skins.push(SkinExportData {
                 skinning_type: skinning_type_code(method),
                 clusters,
@@ -256,7 +259,7 @@ pub(crate) fn build_deform(
                 clusters,
                 dq_vertices: Vec::new(),
                 dq_weights: Vec::new(),
-                bind_pose: -1,
+                bind_pose,
             });
         }
     }
@@ -266,12 +269,7 @@ pub(crate) fn build_deform(
         // Every shape's offsets over this mesh, gathered in one walk.
         let mut by_shape: HashMap<u32, ShapeOffsets> = HashMap::new();
         for (local, &level_vertex) in mesh.level_vertices.iter().enumerate() {
-            let logical = logical_of(level_vertex);
-            let range = match (morph.offsets.get(logical), morph.offsets.get(logical + 1)) {
-                (Some(&start), Some(&end)) if end >= start => start as usize..end as usize,
-                _ => 0..0,
-            };
-            for index in range {
+            for index in morph.entry_range(logical_of(level_vertex)) {
                 let entry = by_shape.entry(morph.shape[index]).or_default();
                 let position = to_local.transform_vector3(morph.position[index]);
                 // The result stays unnormalized, as the file authored it: a

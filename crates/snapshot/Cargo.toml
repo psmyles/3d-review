@@ -16,20 +16,29 @@ name = "review3d-render"
 path = "src/main.rs"
 
 [dependencies]
-anyhow.workspace = true
 glam.workspace = true
 serde_json.workspace = true
 image.workspace = true
 # Warnings and errors to stderr (`main.rs`): sokol's validation, and Vulkan's.
 log.workspace = true
-review-import = { path = "../import" }
+# The job it is given and the events it answers with, and a model loaded and
+# optimized as every other command of the CLI does it.
+review-batch.workspace = true
 review-labels.workspace = true
+review-localization.workspace = true
 review-model = { path = "../model" }
 review-optimize = { path = "../optimize" }
 review-render = { path = "../render", features = ["headless"] }
 # Labels on the contact sheets. Already in the graph through egui's text stack,
 # so this adds no crate to the build.
 ab_glyph = "0.2"
+# The OS locale, for the catalog - as the CLI picks it.
+sys-locale.workspace = true
+
+[build-dependencies]
+# Generates `keys.rs` (the typed message keys of `snapshot.ftl`) into this crate's
+# OUT_DIR.
+review-localization-build.workspace = true
 
 [lints]
 workspace = true

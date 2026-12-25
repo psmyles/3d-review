@@ -16,7 +16,7 @@ use std::time::Instant;
 use glam::Vec3;
 
 use crate::App;
-use crate::input::DragMode;
+use crate::pointer::{Drag, DragMode, ViewCamera};
 
 /// Largest slice of time one flight step advances by. The viewer redraws on
 /// demand, so the first frame after an idle gap carries the whole gap as its
@@ -50,8 +50,7 @@ pub(crate) struct FlyCam {
 
 impl FlyCam {
     /// Drop every held direction. Called wherever a drag ends, so a key still
-    /// down when the button comes up (or the pointer leaves) can't quietly arm
-    /// the next flight.
+    /// down when the button comes up can't quietly arm the next flight.
     pub(crate) fn release_all(&mut self) {
         self.keys = FlyKeys::default();
     }
@@ -151,8 +150,13 @@ impl App {
     /// later (`settle_pending_drag`), and a key pressed inside that frame is
     /// still part of the same gesture.
     fn flycam_look_armed(&self) -> bool {
-        matches!(self.drag_mode, Some(DragMode::Look))
-            || matches!(self.pending_drag, Some(DragMode::Look))
+        self.look_drag().is_some()
+            || (self.pointer.proposed).is_some_and(|drag| drag.mode == DragMode::Look)
+    }
+
+    /// The live look drag, which is what flying and its speed go by.
+    fn look_drag(&self) -> Option<Drag> {
+        self.pointer.drag.filter(|drag| drag.mode == DragMode::Look)
     }
 
     /// Set or clear one direction's held flag (`shortcuts.rs` calls this on key
@@ -175,7 +179,7 @@ impl App {
     /// scheduling frames while this holds, which is what turns a held key into
     /// continuous motion (invariant 6: a live interaction, not UI state).
     pub(crate) fn flycam_active(&self) -> bool {
-        matches!(self.drag_mode, Some(DragMode::Look)) && self.flycam.keys.any()
+        self.look_drag().is_some() && self.flycam.keys.any()
     }
 
     /// Adjust the fly speed by `notches` of wheel, and report whether the wheel
@@ -188,7 +192,7 @@ impl App {
     /// It moves the Camera panel's Fly Speed itself (app→UI data, invariant 2),
     /// so an open panel shows the speed being flown at.
     pub(crate) fn adjust_fly_speed(&mut self, notches: f32) -> bool {
-        if !matches!(self.drag_mode, Some(DragMode::Look)) {
+        if self.look_drag().is_none() {
             return false;
         }
         self.ui
@@ -227,7 +231,7 @@ impl App {
         // The flight belongs to whichever Opt split view the look drag started
         // in — the same anchor the drag itself uses, so a flight and the look
         // steering it can never drive different cameras.
-        let opt_right = self.drag_in_opt_right_view;
+        let opt_right = (self.look_drag()).is_some_and(|drag| drag.camera == ViewCamera::OptRight);
         let synced = self.opt_cameras_synced();
         let Some(renderer) = self.renderer.as_mut() else {
             return;

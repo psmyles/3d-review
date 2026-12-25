@@ -541,24 +541,6 @@ pub(crate) fn assemble(
 
     // The stats first: `validate_deform` reads the logical count off them.
     model.stats = measured_stats(&model, source, &carry, indexed_base as usize);
-    debug_assert!(
-        model
-            .triangles
-            .validate(
-                model.indices.len() / 3,
-                model.faces.len(),
-                model.materials.len(),
-                model.nodes.len(),
-            )
-            .is_ok(),
-        "the assembled level's per-triangle tags drifted: {:?}",
-        model.triangles.validate(
-            model.indices.len() / 3,
-            model.faces.len(),
-            model.materials.len(),
-            model.nodes.len(),
-        )
-    );
     if let Err(error) = model.validate_deform() {
         // Never publish a table the funnel guard rejects; the level draws as
         // static geometry and the user hears why.
@@ -571,6 +553,11 @@ pub(crate) fn assemble(
         model.animations = Vec::new();
         model.stats = measured_stats(&model, source, &carry, indexed_base as usize);
     }
+    debug_assert_eq!(
+        model.validate(),
+        Ok(()),
+        "the assembled level's tables do not fit each other"
+    );
     // A deforming level rests in the file's default pose like the source does;
     // its bounds are measured through the same deformation.
     if model.needs_deform() {

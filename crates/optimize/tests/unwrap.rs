@@ -5,8 +5,6 @@
 //! the CAD kit ([`common::cad_kit`]), which is not in this repository, so those
 //! tests are `#[ignore]`d. The rest run over the committed fixtures.
 
-#![cfg(has_meshopt)]
-
 use std::collections::HashMap;
 use std::path::Path;
 

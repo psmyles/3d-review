@@ -11,9 +11,11 @@
 //!   without in words;
 //! * [`stack`] - a preset, its per-object settings matched to each model, and
 //!   the targets a command line lays over it;
+//! * [`starters`] - the presets that come with the tool, by name;
 //! * [`notices`] - what an import, a stack or an export has to say, once however
 //!   many objects it goes for;
 //! * [`outputs`] - which model writes which file, and `--if-exists`;
+//! * [`render`] - what `render` asks of the render engine, and what it hears back;
 //! * [`run`] - the run itself: several models at once, their lines in order, and
 //!   the exit status;
 //! * [`report`] - the account of the run (`--report`);
@@ -30,9 +32,11 @@ pub mod inputs;
 pub mod load;
 pub mod notices;
 pub mod outputs;
+pub mod render;
 pub mod report;
 pub mod run;
 pub mod stack;
+pub mod starters;
 
 /// The typed message keys, generated from `batch.ftl` by this crate's build
 /// script.
@@ -47,6 +51,8 @@ pub struct Common {
     pub inputs: Vec<PathBuf>,
     /// `--files-from`: a file listing more of them, one per line.
     pub files_from: Option<PathBuf>,
+    /// How to tell what the command takes behind a file's name from the name.
+    pub ending: Option<inputs::Ending>,
     pub recurse: bool,
     pub report: Option<PathBuf>,
     pub progress_bar: console::BarMode,

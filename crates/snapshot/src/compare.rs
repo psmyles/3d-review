@@ -9,6 +9,10 @@
 
 use glam::Vec3;
 use image::{Rgba, RgbaImage};
+use review_batch::report::figure;
+use serde_json::{Value, json};
+
+use crate::keys::snapshot as k;
 
 /// Angles at or past this are drawn at the top of the heat ramp.
 const HEAT_RANGE_DEGREES: f32 = 30.0;
@@ -61,39 +65,63 @@ impl NormalError {
         heat
     }
 
-    /// One line: mean / median / p90 angle, the share past 10 and 20 degrees,
-    /// and the silhouette mismatch.
-    pub fn summary(&self) -> String {
-        if self.angles.is_empty() {
-            return "no pixel covered by both".into();
-        }
-        let mut sorted = self.angles.clone();
-        sorted.sort_by(f32::total_cmp);
-        let at = |q: f32| sorted[((sorted.len() - 1) as f32 * q) as usize];
-        let mean = sorted.iter().sum::<f32>() / sorted.len() as f32;
+    /// What was measured, or `None` when no pixel shows both.
+    pub fn figures(mut self) -> Option<Figures> {
+        self.angles.sort_by(f32::total_cmp);
+        let count = self.angles.len();
+        let at = |q: f32| Some(self.angles[(count.checked_sub(1)? as f32 * q) as usize]);
         let past = |limit: f32| {
-            100.0 * sorted.iter().filter(|&&angle| angle > limit).count() as f32
-                / sorted.len() as f32
+            100.0 * self.angles.iter().filter(|&&angle| angle > limit).count() as f32 / count as f32
         };
-        format!(
-            "mean {mean:5.2} deg  median {:5.2}  p90 {:5.2}  >10deg {:5.2}%  >20deg {:5.2}%  silhouette {:5.2}%",
-            at(0.5),
-            at(0.9),
-            past(10.0),
-            past(20.0),
-            self.silhouette_mismatch_percent()
-        )
+        Some(Figures {
+            median: at(0.5)?,
+            p90: at(0.9)?,
+            mean: self.angles.iter().sum::<f32>() / count as f32,
+            past_10: past(10.0),
+            past_20: past(20.0),
+            silhouette: 100.0 * self.silhouette_only_one as f32 / self.silhouette_either as f32,
+        })
+    }
+}
+
+/// How far apart two subjects' normals are, in degrees, and their outlines.
+pub struct Figures {
+    pub mean: f32,
+    pub median: f32,
+    /// Nine tenths of the pixels are no further apart than this.
+    pub p90: f32,
+    /// The percentage of pixels more than 10 and 20 degrees apart.
+    pub past_10: f32,
+    pub past_20: f32,
+    /// The percentage of pixels only one of the two covers.
+    pub silhouette: f32,
+}
+
+impl Figures {
+    /// As the report has them.
+    pub fn json(&self) -> Value {
+        json!({
+            "mean_degrees": figure(self.mean),
+            "median_degrees": figure(self.median),
+            "p90_degrees": figure(self.p90),
+            "past_10_percent": figure(self.past_10),
+            "past_20_percent": figure(self.past_20),
+            "silhouette_percent": figure(self.silhouette),
+        })
     }
 
-    pub fn mean(&self) -> f32 {
-        if self.angles.is_empty() {
-            return 0.0;
+    /// In a line: subject `number` against the one called `reference`.
+    pub fn text(&self, number: usize, reference: &str) -> String {
+        k::CompareFigures {
+            number: number.to_string(),
+            reference: reference.to_owned(),
+            mean: format!("{:.2}", self.mean),
+            median: format!("{:.2}", self.median),
+            p90: format!("{:.2}", self.p90),
+            past: format!("{:.2}", self.past_20),
+            silhouette: format!("{:.2}", self.silhouette),
         }
-        self.angles.iter().sum::<f32>() / self.angles.len() as f32
-    }
-
-    pub fn silhouette_mismatch_percent(&self) -> f32 {
-        100.0 * self.silhouette_only_one as f32 / self.silhouette_either.max(1) as f32
+        .text()
     }
 }
 
@@ -129,4 +157,35 @@ fn ramp(t: f32) -> Rgba<u8> {
         }
     }
     Rgba([color[0] as u8, color[1] as u8, color[2] as u8, 255])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A normal as the `normals` look draws it.
+    fn drawn(normal: Vec3) -> Rgba<u8> {
+        let channel = |x: f32| ((x * 0.5 + 0.5) * 255.0).round() as u8;
+        Rgba([channel(normal.x), channel(normal.y), channel(normal.z), 255])
+    }
+
+    #[test]
+    fn figures_are_measured_where_both_are_and_outlines_where_one_is() {
+        let black = Rgba([0, 0, 0, 255]);
+        let (up, side) = (drawn(Vec3::Y), drawn(Vec3::X));
+        let picture = |pixels: [Rgba<u8>; 4]| RgbaImage::from_fn(4, 1, |x, _| pixels[x as usize]);
+        let mut error = NormalError::default();
+        error.add_view(
+            &picture([up, up, up, black]),
+            &picture([up, side, black, black]),
+        );
+        let figures = error.figures().expect("two pixels show both");
+        assert!((figures.mean - 45.0).abs() < 0.5, "{}", figures.mean);
+        assert_eq!(figures.past_20, 50.0);
+        assert!((figures.silhouette - 100.0 / 3.0).abs() < 1e-3);
+
+        let mut nothing = NormalError::default();
+        nothing.add_view(&picture([up; 4]), &picture([black; 4]));
+        assert!(nothing.figures().is_none());
+    }
 }

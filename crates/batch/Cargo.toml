@@ -10,11 +10,14 @@ publish = false
 # No GPU, no window and no egui: `review3d-cli` links this on machines that have
 # none of them, and the render engine brings its own.
 [dependencies]
+# How a report spells a figure, the same in every report there is.
+review-audit = { path = "../audit" }
 review-import = { path = "../import" }
 review-labels.workspace = true
 review-localization.workspace = true
 review-model = { path = "../model" }
 review-optimize = { path = "../optimize" }
+serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 
 [build-dependencies]

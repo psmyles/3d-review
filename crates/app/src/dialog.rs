@@ -341,7 +341,7 @@ impl App {
         // one before the loop runs, so this is unreachable in a real launch — and
         // the fallback is *not* to run the dialog inline, which is the exact thing
         // this module exists to stop doing.
-        let Some(proxy) = self.textures.proxy.clone() else {
+        let Some(proxy) = self.proxy.clone() else {
             log::error!("no event-loop proxy; cannot open a file dialog");
             self.notifications.error(
                 review_localization::tr(keys::app_notifications::DIALOG_FAILED).into_owned(),

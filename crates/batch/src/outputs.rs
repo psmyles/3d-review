@@ -7,7 +7,9 @@
 //! itself under `--replace-models`.
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
 
 use crate::inputs::{Model, identity};
 use crate::keys::batch as k;
@@ -15,12 +17,28 @@ use crate::run::Stopped;
 
 /// `--if-exists`: what to do about a file a run would write that is already
 /// there.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum IfExists {
     #[default]
     Fail,
     Skip,
     Replace,
+}
+
+impl IfExists {
+    /// Whether `file` may be written, or why not: it is already there, and nothing says
+    /// to replace it.
+    pub fn may_write(self, file: &Path) -> Result<(), Stopped> {
+        if !file.exists() {
+            return Ok(());
+        }
+        let shown = file.display().to_string();
+        match self {
+            Self::Replace => Ok(()),
+            Self::Skip => Err(Stopped::Skipped(k::skipped(shown))),
+            Self::Fail => Err(k::exists(shown).into()),
+        }
+    }
 }
 
 /// The files the models of one run write.
@@ -93,21 +111,14 @@ impl Claims {
                 return Err(twice.text().into());
             }
         }
-        let existing = files
+        let writable = files
             .iter()
             .zip(&resolved)
-            .find(|(file, resolved)| !replaces_itself(resolved) && file.exists());
+            .filter(|(_, resolved)| !replaces_itself(resolved))
+            .try_for_each(|(file, _)| self.if_exists.may_write(file));
         for resolved in &resolved {
             self.claimed.insert(resolved.clone(), model.label());
         }
-        let Some((existing, _)) = existing else {
-            return Ok(());
-        };
-        let shown = existing.display().to_string();
-        match self.if_exists {
-            IfExists::Replace => Ok(()),
-            IfExists::Skip => Err(Stopped::Skipped(k::skipped(shown))),
-            IfExists::Fail => Err(k::exists(shown).into()),
-        }
+        writable
     }
 }

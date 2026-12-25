@@ -210,13 +210,19 @@ impl Renderer {
         changed
     }
 
-    /// The bound textures the graphics device has refused since this was last asked,
-    /// each once: the materials using them are drawn without them. Read after a
-    /// frame, which is what uploads them.
+    /// The textures the graphics device has refused since this was last asked: the
+    /// materials using them are drawn without them, and the UV and Tex viewports
+    /// without the picture. Each is named once in every place it was to be shown. Read
+    /// after a frame, which is what uploads them.
     pub fn take_refused_textures(&mut self) -> Vec<PathBuf> {
-        self.scene
+        let mut refused = self
+            .scene
             .as_mut()
-            .map_or_else(Vec::new, |scene| scene.take_refused_textures())
+            .map_or_else(Vec::new, |scene| scene.take_refused_textures());
+        if let Some(tex) = self.tex.as_mut() {
+            refused.extend(tex.take_refused());
+        }
+        refused
     }
 
     /// Every distinct source path currently bound to a material slot (for the disk
@@ -231,5 +237,356 @@ impl Renderer {
             }
         }
         paths
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use review_model::MaterialMap;
+
+    use super::*;
+    use crate::material::RoughnessWorkflow;
+    use crate::texture::imported::{ImportedTexture, ImportedTextures, TextureSource, TextureUse};
+    use crate::{MipChains, RendererConfig};
+
+    fn imported(name: &str, smoothness: f32) -> MaterialImportDefaults {
+        MaterialImportDefaults {
+            name: name.to_owned(),
+            base_color: Vec3::new(0.2, 0.4, 0.6),
+            smoothness,
+            metallic: 0.5,
+            emissive: Vec3::ZERO,
+            emission_factor: 1.0,
+            maps: [None; MaterialMap::COUNT],
+        }
+    }
+
+    /// A renderer with one material for each of `names`. It draws nothing, so it needs
+    /// no device.
+    fn with_materials(names: &[&str]) -> Renderer {
+        let mut renderer = Renderer::new(RendererConfig::default());
+        let materials: Vec<_> = names.iter().map(|name| imported(name, 0.5)).collect();
+        renderer.set_model_materials(&materials);
+        renderer
+    }
+
+    fn image(shade: u8) -> Arc<DecodedImage> {
+        Arc::new(DecodedImage {
+            width: 1,
+            height: 1,
+            rgba: vec![shade, shade, shade, 255],
+            rgba_linear: None,
+            source_channels: 3,
+            source_bit_depth: 8,
+            source_format: "test",
+            mips: MipChains::default(),
+        })
+    }
+
+    /// Run `edit`, and return whether it moved the revision the uploaded table is
+    /// rebuilt by.
+    fn moves(renderer: &mut Renderer, edit: impl FnOnce(&mut Renderer)) -> bool {
+        let before = renderer.material_revision();
+        edit(renderer);
+        renderer.material_revision() != before
+    }
+
+    fn channel_of(renderer: &Renderer, material: usize, slot: TextureSlot) -> ChannelSelect {
+        let binding = renderer.material_states()[material].textures[slot.index()].as_ref();
+        binding.expect("the slot is bound").channel
+    }
+
+    /// A model's materials take the place of the last model's, edits and textures
+    /// included, and a file that speaks of smoothness is read as roughness.
+    #[test]
+    fn a_model_brings_its_own_materials() {
+        let mut renderer = with_materials(&["hull", "deck"]);
+        renderer.set_texture_slot(
+            0,
+            TextureSlot::BaseColor,
+            "hull.png".into(),
+            image(1),
+            ChannelSelect::Rgb,
+        );
+        let next = [imported("bark", 0.75), imported("leaf", 1.5)];
+        assert!(moves(&mut renderer, |r| r.set_model_materials(&next)));
+        let shown = renderer.material_snapshot();
+        let names: Vec<_> = shown.iter().map(|material| &material.name).collect();
+        assert_eq!(names, ["bark", "leaf"]);
+        assert_eq!(shown[0].state.roughness, 0.25);
+        assert_eq!(shown[1].state.roughness, 0.0, "out of range in the file");
+        assert_eq!(shown[0].state.base_color, next[0].base_color);
+        assert_eq!(shown[0].state.metallic, next[0].metallic);
+        assert!(shown[0].state.textures.iter().all(Option::is_none));
+
+        assert!(moves(&mut renderer, |r| r.set_model_materials(&[])));
+        assert!(renderer.material_snapshot().is_empty());
+    }
+
+    /// An edit reaches its own material, in range, and the uploaded table is told.
+    #[test]
+    fn an_edit_changes_its_own_material() {
+        type Read = fn(&MaterialState) -> f32;
+        let edits: [(MaterialChange, f32, Read); 7] = [
+            (MaterialChange::BaseColor([0.1, 0.2, 0.3]), 0.2, |m| {
+                m.base_color.y
+            }),
+            (MaterialChange::Emissive([4.0, 5.0, 6.0]), 5.0, |m| {
+                m.emissive.y
+            }),
+            (MaterialChange::Metallic(0.25), 0.25, |m| m.metallic),
+            (MaterialChange::Metallic(-1.0), 0.0, |m| m.metallic),
+            (MaterialChange::Roughness(3.0), 1.0, |m| m.roughness),
+            (MaterialChange::AlphaCutoff(3.0), 1.0, |m| m.alpha_cutoff),
+            (
+                MaterialChange::Workflow(RoughnessWorkflow::Smoothness),
+                1.0,
+                |m| f32::from(u8::from(m.workflow == RoughnessWorkflow::Smoothness)),
+            ),
+        ];
+        for (change, wanted, read) in edits {
+            let mut renderer = with_materials(&["hull", "deck"]);
+            let untouched = renderer.material_states()[0].clone();
+            let edit = MaterialEdit { index: 1, change };
+            assert!(moves(&mut renderer, |r| r.set_material_param(edit)));
+            assert_eq!(read(&renderer.material_states()[1]), wanted, "{change:?}");
+            assert_eq!(renderer.material_states()[0], untouched, "{change:?}");
+        }
+    }
+
+    /// An index that is nobody's changes nothing and rebuilds nothing: the interface
+    /// can still hold one of a model that has just been replaced.
+    #[test]
+    fn a_material_that_is_not_there_is_left_alone() {
+        let mut renderer = with_materials(&["hull"]);
+        let before = renderer.material_states().to_vec();
+        type Edit = fn(&mut Renderer);
+        let edits: [(&str, Edit); 4] = [
+            ("param", |r| {
+                r.set_material_param(MaterialEdit {
+                    index: 1,
+                    change: MaterialChange::Metallic(1.0),
+                });
+            }),
+            ("texture", |r| {
+                let slot = TextureSlot::Ao;
+                r.set_texture_slot(1, slot, "ao.png".into(), image(1), ChannelSelect::R);
+            }),
+            ("clear", |r| r.clear_texture_slot(1, TextureSlot::Ao)),
+            ("imported", |r| {
+                r.bind_imported_texture(&binding(1), "ao.png".into(), image(1));
+            }),
+        ];
+        for (name, edit) in edits {
+            assert!(!moves(&mut renderer, edit), "{name}");
+            assert_eq!(renderer.material_states(), before, "{name}");
+        }
+    }
+
+    /// A channel is a property of the texture in a slot, so an empty one has none to
+    /// set, and neither has a slot there is no such thing as.
+    #[test]
+    fn a_channel_is_routed_where_there_is_a_texture() {
+        let mut renderer = with_materials(&["hull"]);
+        let slot = TextureSlot::Roughness;
+        renderer.set_texture_slot(0, slot, "orm.png".into(), image(1), ChannelSelect::R);
+        for index in [slot.index(), TextureSlot::Ao.index(), usize::MAX] {
+            renderer.set_material_param(MaterialEdit {
+                index: 0,
+                change: MaterialChange::Channel(index, ChannelSelect::G),
+            });
+        }
+        assert_eq!(channel_of(&renderer, 0, slot), ChannelSelect::G);
+        let textures = &renderer.material_states()[0].textures;
+        assert_eq!(textures.iter().flatten().count(), 1);
+    }
+
+    /// An opacity map shows from the moment it is assigned, whatever is chosen for it
+    /// stays when the map is replaced, and a material without one is opaque again.
+    #[test]
+    fn an_opacity_map_decides_how_the_material_is_composited() {
+        let mut renderer = with_materials(&["leaf"]);
+        let assign = |renderer: &mut Renderer, slot, file: &str| {
+            renderer.set_texture_slot(0, slot, file.into(), image(1), ChannelSelect::R);
+            renderer.material_states()[0].alpha_mode
+        };
+        assert_eq!(
+            assign(&mut renderer, TextureSlot::BaseColor, "leaf.png"),
+            AlphaMode::Opaque
+        );
+        assert_eq!(
+            assign(&mut renderer, TextureSlot::Opacity, "mask.png"),
+            AlphaMode::Blend
+        );
+        renderer.set_material_param(MaterialEdit {
+            index: 0,
+            change: MaterialChange::AlphaMode(AlphaMode::Clip),
+        });
+        assert_eq!(
+            assign(&mut renderer, TextureSlot::Opacity, "mask2.png"),
+            AlphaMode::Clip
+        );
+
+        renderer.clear_texture_slot(0, TextureSlot::BaseColor);
+        assert_eq!(renderer.material_states()[0].alpha_mode, AlphaMode::Clip);
+        assert!(moves(&mut renderer, |r| {
+            r.clear_texture_slot(0, TextureSlot::Opacity);
+        }));
+        assert_eq!(renderer.material_states()[0].alpha_mode, AlphaMode::Opaque);
+        assert_eq!(renderer.texture_paths(), Vec::<PathBuf>::new());
+    }
+
+    /// What a texture that says nothing beside itself binds as.
+    fn binding(material: usize) -> ImportedBinding {
+        ImportedBinding {
+            material,
+            slot: TextureSlot::Roughness,
+            channel: ChannelSelect::G,
+            workflow: None,
+            alpha_mode: None,
+            base_color: None,
+            emissive: None,
+        }
+    }
+
+    /// A texture the file names brings what the file says beside it, and leaves alone
+    /// what it does not speak of.
+    #[test]
+    fn an_imported_texture_brings_what_its_file_says() {
+        let mut renderer = with_materials(&["hull"]);
+        let before = renderer.material_states()[0].clone();
+        renderer.bind_imported_texture(&binding(0), "gloss.png".into(), image(1));
+        let mut bound = renderer.material_states()[0].clone();
+        assert!(bound.textures[TextureSlot::Roughness.index()].is_some());
+        bound.textures = before.textures.clone();
+        assert_eq!(bound, before);
+
+        let says = ImportedBinding {
+            workflow: Some(RoughnessWorkflow::Smoothness),
+            alpha_mode: Some(AlphaMode::Clip),
+            base_color: Some(Vec3::ONE),
+            emissive: Some(Vec3::splat(3.0)),
+            ..binding(0)
+        };
+        assert!(moves(&mut renderer, |r| {
+            r.bind_imported_texture(&says, "gloss.png".into(), image(1));
+        }));
+        let state = &renderer.material_states()[0];
+        assert_eq!(state.workflow, RoughnessWorkflow::Smoothness);
+        assert_eq!(state.alpha_mode, AlphaMode::Clip);
+        assert_eq!(state.base_color, Vec3::ONE);
+        assert_eq!(state.emissive, Vec3::splat(3.0));
+    }
+
+    /// Every use of every texture that could be read is bound. One that could not
+    /// leaves its slot empty and the others as they are.
+    #[test]
+    fn the_textures_that_decoded_are_bound_to_all_their_uses() {
+        let texture = |key: &str, uses: &[(usize, MaterialMap)]| ImportedTexture {
+            key: key.into(),
+            source: TextureSource::File(key.into()),
+            uses: uses
+                .iter()
+                .map(|&(material, map)| TextureUse {
+                    material,
+                    map,
+                    emission_factor: 1.0,
+                })
+                .collect(),
+        };
+        let shared = image(1);
+        let loaded = LoadedTextures {
+            planned: ImportedTextures {
+                textures: vec![
+                    texture("broken.png", &[(0, MaterialMap::BaseColor)]),
+                    texture(
+                        "shared.png",
+                        &[(0, MaterialMap::Normal), (1, MaterialMap::BaseColor)],
+                    ),
+                ],
+                missing: Vec::new(),
+            },
+            images: vec![Err("not an image".to_owned()), Ok(Arc::clone(&shared))],
+        };
+        let mut renderer = with_materials(&["hull", "deck"]);
+        renderer.bind_imported_textures(&loaded);
+        let bound: Vec<_> = renderer
+            .material_states()
+            .iter()
+            .enumerate()
+            .flat_map(|(material, state)| {
+                TextureSlot::ALL.into_iter().filter_map(move |slot| {
+                    let binding = state.textures[slot.index()].as_ref()?;
+                    Some((material, slot, &binding.image))
+                })
+            })
+            .collect();
+        assert_eq!(bound.len(), 2, "{bound:?}");
+        assert_eq!((bound[0].0, bound[0].1), (0, TextureSlot::Normal));
+        assert_eq!((bound[1].0, bound[1].1), (1, TextureSlot::BaseColor));
+        assert!(
+            bound
+                .iter()
+                .all(|(_, _, image)| Arc::ptr_eq(image, &shared))
+        );
+    }
+
+    /// A file that changed on disk is shown afresh wherever it is used, each use still
+    /// reading the channel it did. One that is used nowhere costs no upload.
+    #[test]
+    fn a_file_read_again_is_shown_wherever_it_is_used() {
+        let mut renderer = with_materials(&["hull", "deck"]);
+        let orm = PathBuf::from("orm.png");
+        let uses = [
+            (0, TextureSlot::Roughness, ChannelSelect::G),
+            (1, TextureSlot::Metallic, ChannelSelect::B),
+        ];
+        for (material, slot, channel) in uses {
+            renderer.set_texture_slot(material, slot, orm.clone(), image(1), channel);
+        }
+        let other = image(2);
+        let color = TextureSlot::BaseColor;
+        let rgb = ChannelSelect::Rgb;
+        renderer.set_texture_slot(1, color, "deck.png".into(), Arc::clone(&other), rgb);
+        assert_eq!(renderer.texture_paths(), [orm.clone(), "deck.png".into()]);
+
+        let fresh = image(3);
+        let mut found = false;
+        assert!(moves(&mut renderer, |r| {
+            found = r.reload_texture(&orm, Arc::clone(&fresh));
+        }));
+        assert!(found);
+        for (material, slot, channel) in uses {
+            let binding = renderer.material_states()[material].textures[slot.index()].as_ref();
+            assert!(binding.is_some_and(|binding| Arc::ptr_eq(&binding.image, &fresh)));
+            assert_eq!(channel_of(&renderer, material, slot), channel);
+        }
+        let untouched = renderer.material_states()[1].textures[color.index()].as_ref();
+        assert!(untouched.is_some_and(|binding| Arc::ptr_eq(&binding.image, &other)));
+
+        assert!(!moves(&mut renderer, |r| {
+            found = r.reload_texture(Path::new("elsewhere.png"), image(4));
+        }));
+        assert!(!found);
+    }
+
+    /// An undo puts a whole table back, and the materials keep their names.
+    #[test]
+    fn a_table_put_back_keeps_its_names() {
+        let mut renderer = with_materials(&["hull", "deck"]);
+        let before = renderer.material_states().to_vec();
+        renderer.set_material_param(MaterialEdit {
+            index: 0,
+            change: MaterialChange::Metallic(1.0),
+        });
+        assert_ne!(renderer.material_states(), before);
+        assert!(moves(&mut renderer, |r| r.restore_materials(before.clone())));
+        assert_eq!(renderer.material_states(), before);
+        let names: Vec<_> = renderer
+            .material_snapshot()
+            .into_iter()
+            .map(|material| material.name)
+            .collect();
+        assert_eq!(names, ["hull", "deck"]);
     }
 }

@@ -5,7 +5,8 @@
 //! extension the import reads - in name order and, with `--recurse`, those in
 //! its folders too, skipping any folder whose name starts with `.` and never
 //! following a symlinked folder, which is what keeps a link cycle from walking
-//! forever. A model reached twice is worked on once.
+//! forever. A model reached twice is worked on once, unless something else is asked of
+//! it the second time.
 
 use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
@@ -23,12 +24,38 @@ pub struct Model {
     /// given directly, `props/chair.fbx` for one found in a folder. What an
     /// output keeps of the input's place.
     pub relative: PathBuf,
+    /// What was written behind its name (`@lods#1`), for a command that takes
+    /// something there ([`Ending`]).
+    pub ending: String,
 }
 
 impl Model {
-    /// The model as a line or a report names it: the path it was reached by.
+    /// The model as a line or a report names it: the path it was reached by, and what
+    /// was written behind it.
     pub fn label(&self) -> String {
-        self.path.display().to_string()
+        format!("{}{}", self.path.display(), self.ending)
+    }
+}
+
+/// What a command takes behind a file's name.
+#[derive(Debug, Clone, Copy)]
+pub struct Ending {
+    /// The file, and what was written behind it, when there is anything.
+    pub split: fn(&Path) -> Option<(PathBuf, String)>,
+    /// What is wrong with what was written, if anything.
+    pub check: fn(&str) -> Result<(), String>,
+}
+
+impl Ending {
+    /// What is wrong with what stands behind `argument`'s name, if anything.
+    pub fn check(self, argument: &Path) -> Result<(), String> {
+        let Some((_, ending)) = (self.split)(argument) else {
+            return Ok(());
+        };
+        (self.check)(&ending).map_err(|problem| {
+            let file = argument.display().to_string();
+            k::EndingOf { file, problem }.text()
+        })
     }
 }
 
@@ -74,8 +101,7 @@ pub fn gather(common: &Common, report: &mut Report) -> Vec<Model> {
             }
         }
     }
-    let inputs = collect_arguments(&arguments, common.recurse);
-    report.expect(inputs.models.len() + inputs.unusable.len());
+    let inputs = collect_arguments(&arguments, common.recurse, common.ending);
     for unusable in &inputs.unusable {
         console::warn(&unusable.problem);
         let entry = Entry::new(&unusable.path.display().to_string());
@@ -138,7 +164,7 @@ pub fn single(path: &Path) -> Result<Option<Model>, String> {
         path: path.to_path_buf(),
         listed: false,
     };
-    let mut inputs = collect_arguments(&[argument], false);
+    let mut inputs = collect_arguments(&[argument], false, None);
     if let Some(unusable) = inputs.unusable.pop() {
         return Err(unusable.problem);
     }
@@ -161,16 +187,22 @@ fn collect(arguments: &[PathBuf], recurse: bool) -> Inputs {
             listed: false,
         })
         .collect();
-    collect_arguments(&arguments, recurse)
+    collect_arguments(&arguments, recurse, None)
 }
 
-fn collect_arguments(arguments: &[Argument], recurse: bool) -> Inputs {
+fn collect_arguments(arguments: &[Argument], recurse: bool, ending: Option<Ending>) -> Inputs {
     let mut inputs = Inputs::default();
-    for Argument {
-        path: argument,
-        listed,
-    } in arguments
-    {
+    for Argument { path, listed } in arguments {
+        if let Some(Err(problem)) = ending.map(|ending| ending.check(path)) {
+            inputs.unusable.push(Unusable {
+                path: path.clone(),
+                problem,
+            });
+            continue;
+        }
+        let split = ending.and_then(|ending| (ending.split)(path));
+        let (argument, ending) = split.unwrap_or_else(|| (path.clone(), String::new()));
+        let argument = &argument;
         match std::fs::metadata(argument) {
             Ok(meta) if meta.is_dir() => walk(argument, Path::new(""), recurse, &mut inputs),
             // A list is often every file an import or a commit touched, so a
@@ -182,6 +214,7 @@ fn collect_arguments(arguments: &[Argument], recurse: bool) -> Inputs {
                 relative: argument
                     .file_name()
                     .map_or_else(|| argument.clone(), PathBuf::from),
+                ending,
             }),
             Err(_) => inputs.unusable.push(Unusable {
                 path: argument.clone(),
@@ -192,7 +225,7 @@ fn collect_arguments(arguments: &[Argument], recurse: bool) -> Inputs {
     let mut seen = HashSet::new();
     inputs
         .models
-        .retain(|model| seen.insert(identity(&model.path)));
+        .retain(|model| seen.insert((identity(&model.path), model.ending.clone())));
     inputs
 }
 
@@ -230,6 +263,7 @@ fn walk(folder: &Path, relative: &Path, recurse: bool, inputs: &mut Inputs) {
             inputs.models.push(Model {
                 relative: relative.join(&name),
                 path,
+                ending: String::new(),
             });
         }
     }
@@ -335,6 +369,29 @@ mod tests {
         let missing = collect(&[root.join("nope.fbx")], false);
         assert!(missing.models.is_empty());
         assert_eq!(missing.unusable.len(), 1);
+
+        // What a command takes behind a name parts two that are one file, and goes
+        // with no folder.
+        let ending = Ending {
+            split: |path| {
+                let (file, ending) = path.to_str()?.split_once('#')?;
+                Some((file.into(), format!("#{ending}")))
+            },
+            check: |ending| match ending {
+                "#1" | "#2" => Ok(()),
+                _ => Err("no such ending".to_owned()),
+            },
+        };
+        let argument = |ending: &str| Argument {
+            path: format!("{}{ending}", root.join("b.fbx").display()).into(),
+            listed: true,
+        };
+        let given = ["#1", "", "#2", "#1", "#3"].map(argument);
+        let found = collect_arguments(&given, false, Some(ending));
+        let endings: Vec<_> = found.models.iter().map(|m| m.ending.as_str()).collect();
+        assert_eq!(endings, ["#1", "", "#2"]);
+        assert_eq!(found.models[0].path, root.join("b.fbx"));
+        assert_eq!(found.unusable.len(), 1, "a wrong one costs its own model");
 
         let _ = std::fs::remove_dir_all(&root);
     }

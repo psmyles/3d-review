@@ -34,10 +34,11 @@
 //! This module is the public face — [`export_fbx`], its report, and the path
 //! each level is written to. Everything below it is one builder per part of the
 //! payload: [`scene`] defines the payload structs, [`tree`] plans the nodes,
-//! [`build`] sequences the builders, [`nodes`] / [`mesh`] / [`materials`] /
-//! [`deform`] / [`anim`] / [`settings`] each fill one part of it, and [`write`]
-//! hands the whole to C. [`losses`] works out what neither file type, nor the
-//! layout asked for, has a place for.
+//! [`points`] says which vertices are one point of the surface, [`build`]
+//! sequences the builders, [`nodes`] / [`mesh`] / [`materials`] / [`deform`] /
+//! [`anim`] / [`settings`] each fill one part of it, and [`write`] hands the whole
+//! to C. [`losses`] works out what neither file type, nor the layout asked for,
+//! has a place for.
 
 use std::path::{Path, PathBuf};
 
@@ -58,6 +59,7 @@ mod losses;
 mod materials;
 mod mesh;
 mod nodes;
+mod points;
 mod scene;
 mod settings;
 mod tree;
@@ -75,6 +77,7 @@ pub(crate) use losses::*;
 pub(crate) use materials::*;
 pub(crate) use mesh::*;
 pub(crate) use nodes::*;
+pub(crate) use points::*;
 pub(crate) use scene::*;
 pub(crate) use settings::*;
 pub(crate) use tree::*;
@@ -92,11 +95,6 @@ pub struct ExportReport {
     pub triangle_count: usize,
     /// What the source had that the files do not, each thing once.
     pub notes: Vec<ExportNote>,
-}
-
-/// True when this build has the vendored ufbx_write compiled in.
-pub const fn available() -> bool {
-    cfg!(has_ufbxw)
 }
 
 /// Write `lods` to `path` in the file type `options` names. `extras` is only an
@@ -171,9 +169,6 @@ fn fbx(
 ) -> Result<ExportReport, OptError> {
     let _z = crate::prof::zone!("Export FBX");
 
-    if !available() {
-        return Err(OptError::Unavailable);
-    }
     if lods.is_empty() {
         return Err(OptError::EmptyMesh);
     }
@@ -401,7 +396,6 @@ mod tests {
         assert_eq!(c_string("Bo\0dy", "Mesh").to_bytes(), b"Body");
     }
 
-    #[cfg(has_ufbxw)]
     #[test]
     fn error_message_reads_the_bridge_text_and_explains_its_absence() {
         let mut buffer = [0; crate::export_ffi::ERROR_LENGTH];

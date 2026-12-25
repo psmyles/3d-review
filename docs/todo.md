@@ -1,1 +1,0 @@
-Bind poses multiply on export. Each export round trip of a model with an extra skin layer adds a bind pose (2 in, 3 out). Extra layers are written without one (crates/optimize/src/export/deform.rs:302) and the FBX writer then adds one for each. bind_poses_survive stays ignored for that reason; single-layer skins like Triceratops are unaffected.

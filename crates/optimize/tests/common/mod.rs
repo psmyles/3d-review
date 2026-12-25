@@ -3,9 +3,8 @@
 //! Every suite loads a fixture, runs a stack over it and (for the export ones)
 //! reads the written file back, and each had grown its own copy of that
 //! scaffolding. The copies mattered because of the **skip policy**: a checkout
-//! without `assets/test_models`, without vendored ufbx or without a capture must
-//! print a reason and pass rather than fail, and deciding what counts as
-//! skippable is one rule — it was four.
+//! without `assets/test_models` must print a reason and pass rather than fail, and
+//! deciding what counts as skippable is one rule — it was four.
 //!
 //! Each suite uses a subset of what is here, so unused items are expected: a
 //! `tests/common` module is compiled into every test binary that declares it.
@@ -111,29 +110,23 @@ pub fn cad_kit_dir() -> PathBuf {
     dir
 }
 
-/// A fixture with its source-property capture, or `None` when this checkout
-/// cannot run the test.
+/// A fixture with its source-property capture, or `None` when this checkout does
+/// not have it.
 pub fn fixture_full(name: &str) -> Option<(ModelData, SourceExtras)> {
     let path = fixture_path(name);
     if !path.exists() {
         return skip(&format!("{name} is not present"));
     }
-    load_full(&path)
+    Some(load_full(&path))
 }
 
-/// Load a file with its capture, skipping when the build cannot produce one.
-pub fn load_full(path: &Path) -> Option<(ModelData, SourceExtras)> {
+/// Load an FBX with its capture: a fixture, or a file this run just wrote.
+pub fn load_full(path: &Path) -> (ModelData, SourceExtras) {
     match review_import::load_model_full(path) {
-        Ok((model, Some(extras))) => Some((model, extras)),
-        Ok((_, None)) => skip(&format!("{}: no capture in this build", path.display())),
-        Err(error) => panic!("{} is present but failed to load: {error}", path.display()),
+        Ok((model, Some(extras))) => (model, extras),
+        Ok((_, None)) => panic!("{} came without a capture", path.display()),
+        Err(error) => panic!("{} failed to load: {error}", path.display()),
     }
-}
-
-/// Re-import a written file with its capture. Unlike [`load_full`] this is for a
-/// file *we just wrote*, so failing to read it back is a test failure.
-pub fn reload_full(path: &Path) -> (ModelData, SourceExtras) {
-    load_full(path).unwrap_or_else(|| panic!("could not read back {}", path.display()))
 }
 
 /// Re-import a written file, failing with the reader's own message.
@@ -328,8 +321,8 @@ pub fn run_with_extras(
 /// The two suites that use this run the *same* stack over the same fixture at
 /// different thread counts, so the mesh must be identical; which of them runs
 /// first is not defined, and does not need to be. When only one of them runs —
-/// a filtered `cargo test`, or a build with no retopologizer — nothing is
-/// compared, which is the honest outcome rather than a failure.
+/// a filtered `cargo test` — nothing is compared, which is the honest outcome
+/// rather than a failure.
 ///
 /// A recording older than this executable was is **ignored**, not compared
 /// against. The file lives in the target directory and outlives any number of

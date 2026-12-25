@@ -24,9 +24,9 @@
 use std::collections::HashMap;
 
 use glam::{DVec2, Vec2, Vec3};
+use review_model::UnionFind;
 
 use super::element::{Element, elements};
-use super::surface::{root, union};
 use crate::stack::Flattening;
 
 /// As-rigid-as-possible passes a flattening is judged by while seams are
@@ -158,7 +158,7 @@ pub(super) fn shape(domain: &Domain) -> Shape {
     }
 
     // Vertices used, and connected pieces through the triangles.
-    let mut parent: Vec<u32> = (0..n as u32).collect();
+    let mut joined = UnionFind::new(n);
     let mut used = vec![false; n];
     let mut faces = 0i64;
     for corners in proper() {
@@ -166,12 +166,12 @@ pub(super) fn shape(domain: &Domain) -> Shape {
         for &corner in corners {
             used[corner as usize] = true;
         }
-        union(&mut parent, corners[0], corners[1]);
-        union(&mut parent, corners[0], corners[2]);
+        joined.union(corners[0], corners[1]);
+        joined.union(corners[0], corners[2]);
     }
     let vertices = used.iter().filter(|&&used| used).count() as i64;
     let components = (0..n as u32)
-        .filter(|&vertex| used[vertex as usize] && root(&mut parent, vertex) == vertex)
+        .filter(|&vertex| used[vertex as usize] && joined.find(vertex) == vertex)
         .count();
     Shape {
         loops,

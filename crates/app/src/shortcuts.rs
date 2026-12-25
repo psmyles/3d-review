@@ -323,12 +323,12 @@ impl App {
         // `ui.bounds` is the selected clip's motion envelope while a clip is
         // selected, else the model's own bounds — so F frames the whole motion
         // rather than a single pose.
-        let whole = self.ui.bounds.or(self.scene_model.bounds);
+        let whole = self.ui.bounds.or(self.scene.model.bounds);
         let part = match self.ui.selection {
             // The whole selected set, so framing wraps everything highlighted
             // rather than only the last part clicked.
             Selection::Node(_) => selection_bounds(
-                &self.scene_model,
+                &self.scene.model,
                 self.ui.selection,
                 &self.ui.selected_node_set(),
             ),
@@ -371,16 +371,17 @@ mod tests {
 
     use super::{is_the_interfaces, repeats, workspace_for};
     use crate::App;
+    use crate::scene::Scene;
 
     /// `F` steps between the selected part and everything, and everything is the
     /// whole of the selected clip's motion, as it is with nothing selected.
     #[test]
     fn framing_steps_between_the_part_and_the_whole_clip() {
         let mut app = App {
-            scene_model: review_model::demo_cube_model().into(),
+            scene: Scene::showing(review_model::demo_cube_model()),
             ..App::default()
         };
-        let cube = app.scene_model.bounds.expect("the cube has a size");
+        let cube = app.scene.model.bounds.expect("the cube has a size");
         let motion = Bounds {
             min: cube.min * 4.0,
             max: cube.max * 4.0,

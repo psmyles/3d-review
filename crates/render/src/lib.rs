@@ -522,6 +522,11 @@ impl Renderer {
     ///
     /// The composite paints the viewport background itself, wherever the scene left
     /// no coverage, so the frame's clear is only what a skipped composite would show.
+    ///
+    /// An error is not always an empty view, here or in the other `render_*`: a mesh or
+    /// an overlay the device has no room for is left out, the rest is drawn, and the
+    /// first of them is handed back. That is once: the frames after it draw without
+    /// it, and it is made again when what it is made from changes.
     pub fn render_scene(&mut self, frame: &mut Frame<'_>, scene: &SceneFrame<'_>) -> GpuResult<()> {
         frame.set_clear(scene.look.background.gradient_srgb().0);
         let camera = self.camera;
@@ -533,13 +538,14 @@ impl Renderer {
         let Some(scene_gpu) = self.scene.as_mut() else {
             return Ok(());
         };
-        scene_gpu.render(
+        let drawn = scene_gpu.render(
             frame,
             scene,
             &self.material_states,
             material_revision,
             camera,
-        )
+        );
+        drawn.and(scene_gpu.take_refusal())
     }
 
     /// Whether the ambient occlusion is still averaging frames and would visibly
@@ -553,7 +559,8 @@ impl Renderer {
     /// that advanced it, or a single-event redraw would report the state from before
     /// its own reset and the average would stall at one sample.
     ///
-    /// False whenever AO is off, the view is one of the flat data-inspection ones or an
+    /// False whenever AO is off, no shaded surface is drawn (Unlit or Wireframe shading,
+    /// every part hidden), the view is one of the flat data-inspection ones or an
     /// overdraw view, the frame drew no 3D view at all (the UV and Tex viewports), or
     /// the result has already converged — whatever an earlier frame was doing, since
     /// every render entry point idles the averages before deciding which of them run.
@@ -561,10 +568,18 @@ impl Renderer {
         self.scene.as_ref().is_some_and(SceneGpu::ao_converging)
     }
 
-    /// Build the scene resources if this is the first frame that needs them, at the
-    /// live MSAA level so the first frame needs no rebuild. A session that only ever
-    /// looks at textures pays for none of it.
+    /// Get ready to draw the scene: build its resources if this is the first frame that
+    /// needs them, at the live MSAA level so the first frame needs no rebuild. A session
+    /// that only ever looks at textures pays for none of it.
+    ///
+    /// Every view but Tex starts here, so this is where the Tex viewport's uploads go
+    /// (invariant 3): the cache is bounded, but a full one is a gigabyte and more, and
+    /// one visit would hold it for the rest of the session. Its pipelines are kept, so
+    /// going back costs the upload of the texture looked at.
     fn ensure_scene(&mut self, frame: &Frame<'_>, sample_count: u32) -> GpuResult<()> {
+        if let Some(tex) = self.tex.as_mut() {
+            tex.release_cache();
+        }
         if self.scene.is_none() {
             self.scene = Some(SceneGpu::new(frame.clamp_msaa(sample_count))?);
         }
@@ -593,13 +608,14 @@ impl Renderer {
         let Some(scene_gpu) = self.scene.as_mut() else {
             return Ok(());
         };
-        scene_gpu.render_opt(
+        let drawn = scene_gpu.render_opt(
             frame,
             scene,
             uv_camera,
             &self.material_states,
             material_revision,
-        )
+        );
+        drawn.and(scene_gpu.take_refusal())
     }
 
     /// Frame the Opt UV view's layout half on the UV box `min..max`.
@@ -627,17 +643,6 @@ impl Renderer {
         }
     }
 
-    /// Drop the Tex viewport's uploaded textures (invariant 3). Called when the Tex
-    /// workspace is left, so a session that visited it once doesn't hold its mipped
-    /// uploads — a bounded cache, but a full one is hundreds of megabytes of VRAM —
-    /// for the rest of the process. The viewport's pipelines are kept, so re-entering
-    /// costs only the re-upload of whatever is looked at next.
-    pub fn release_tex_cache(&mut self) {
-        if let Some(tex) = self.tex.as_mut() {
-            tex.release_cache();
-        }
-    }
-
     /// Render the 2D UV viewport (instead of the 3D scene): the 0..1 grid + the
     /// optional island fill + the model's UV edges, framed by the renderer's
     /// `uv_camera`.
@@ -649,7 +654,8 @@ impl Renderer {
         let Some(scene_gpu) = self.scene.as_mut() else {
             return Ok(());
         };
-        scene_gpu.render_uv(frame, uv, uv_camera)
+        let drawn = scene_gpu.render_uv(frame, uv, uv_camera);
+        drawn.and(scene_gpu.take_refusal())
     }
 
     /// Render the Aud workspace's split: the 3D scene on the left of `viewport`, the
@@ -672,7 +678,7 @@ impl Renderer {
         let Some(scene_gpu) = self.scene.as_mut() else {
             return Ok(());
         };
-        scene_gpu.render_aud_split(
+        let drawn = scene_gpu.render_aud_split(
             frame,
             scene,
             uv,
@@ -681,7 +687,8 @@ impl Renderer {
             viewport,
             &self.material_states,
             material_revision,
-        )
+        );
+        drawn.and(scene_gpu.take_refusal())
     }
 
     /// Frame the Aud split's UV half on the UV box `min..max`.
@@ -708,21 +715,20 @@ impl Renderer {
     /// (`docs/ARCHITECTURE.md`, Platform decisions: one swapchain pass); the checker
     /// and the image are queued as deferred draws, because the one swapchain pass has
     /// not opened yet.
+    ///
+    /// `model_revision` is the open model's, as in [`SceneFrame::model_revision`]: what
+    /// is uploaded of any other is freed.
     pub fn render_texture(
         &mut self,
         frame: &mut Frame<'_>,
         image: Option<TexImage>,
         background: TexBackground,
+        model_revision: u64,
     ) -> GpuResult<()> {
         // Nothing the 3D, UV or Opt views derived is on screen here (invariant 3).
-        // The meshes themselves stay uploaded, so returning costs no rebuild. No
-        // GTAO runs either, so no average is converging (`is_ao_converging`).
         if let Some(scene) = self.scene.as_mut() {
-            scene.idle_ao_history();
-            scene.release_opt_views();
+            scene.release_scene_views(model_revision);
             scene.release_uv_views();
-            scene.release_overdraw();
-            scene.release_checker();
         }
         // Built on the first Tex frame rather than at startup: a session that never
         // opens this workspace pays for none of it.
@@ -730,6 +736,7 @@ impl Renderer {
             Some(tex) => tex,
             None => self.tex.insert(TexGpu::new()?),
         };
-        tex.render(frame, image, background)
+        tex.render(frame, image, background);
+        Ok(())
     }
 }

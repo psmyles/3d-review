@@ -55,6 +55,7 @@ use winit::raw_window_handle::{
 };
 use winit::window::Window;
 
+use super::FrameTimings;
 use crate::rhi::error::{GpuError, GpuResult, ResourceKind};
 use crate::rhi::format::Format;
 use crate::rhi::gpu_profiler::{TIMESTAMP_SLOTS, Zone};
@@ -338,16 +339,13 @@ impl Device {
     /// 4). `1` is always included. Asked per format, as the D3D11 twin does.
     pub(crate) fn supported_sample_counts(&self, color: Format, depth: Format) -> Vec<u32> {
         let counts = |format: Format, usage: vk::ImageUsageFlags| -> vk::SampleCountFlags {
-            let Some(format) = vk_format(format) else {
-                return vk::SampleCountFlags::TYPE_1;
-            };
             // SAFETY: a read-only capability query on the device's own physical device.
             unsafe {
                 self.ctx
                     .instance
                     .get_physical_device_image_format_properties(
                         self.ctx.physical,
-                        format,
+                        vk_format(format),
                         vk::ImageType::TYPE_2D,
                         vk::ImageTiling::OPTIMAL,
                         usage,
@@ -373,15 +371,22 @@ impl Device {
     }
 }
 
-/// The renderer's attachment formats as Vulkan names them — sokol's own mapping, for
-/// the two formats the sample-count question is asked about. Every other format is
-/// sampled only, and answers single-sample.
-fn vk_format(format: Format) -> Option<vk::Format> {
+/// The renderer's [`Format`] as Vulkan names it, in sokol's own mapping. With no
+/// catch-all arm, for the reason the D3D11 twin's `dxgi_format` gives: a new format is
+/// a compile error here rather than an answer about another one.
+fn vk_format(format: Format) -> vk::Format {
     match format {
-        Format::Rgba16F => Some(vk::Format::R16G16B16A16_SFLOAT),
-        Format::Depth32F => Some(vk::Format::D32_SFLOAT),
-        Format::Swapchain => Some(VK_SWAPCHAIN_FORMAT),
-        _ => None,
+        Format::Rgba8 => vk::Format::R8G8B8A8_UNORM,
+        Format::Rgba8Srgb => vk::Format::R8G8B8A8_SRGB,
+        Format::Rgba16F => vk::Format::R16G16B16A16_SFLOAT,
+        Format::Rg16F => vk::Format::R16G16_SFLOAT,
+        Format::R8 => vk::Format::R8_UNORM,
+        Format::R16F => vk::Format::R16_SFLOAT,
+        Format::R32F => vk::Format::R32_SFLOAT,
+        Format::Bc6hUf16 => vk::Format::BC6H_UFLOAT_BLOCK,
+        Format::Bc7Srgb => vk::Format::BC7_SRGB_BLOCK,
+        Format::Depth32F => vk::Format::D32_SFLOAT,
+        Format::Swapchain => VK_SWAPCHAIN_FORMAT,
     }
 }
 
@@ -836,6 +841,9 @@ impl Swapchain {
                     && let Err(err) = target.copy_out(&ctx)
                 {
                     log::error!("offscreen backbuffer: {err}");
+                    if let GpuError::DeviceLost { reason } = err {
+                        return PresentStatus::DeviceLost { reason };
+                    }
                 }
                 PresentStatus::Presented
             }
@@ -1614,17 +1622,6 @@ impl Offscreen {
 // ---------------------------------------------------------------------------
 // The GPU-timing leaf (Platform decisions D18)
 // ---------------------------------------------------------------------------
-
-/// One frame's resolved GPU timestamps, handed back to [`crate::rhi::gpu_profiler`]
-/// to become Tracy zones. The same struct the other leaves fill.
-pub(crate) struct FrameTimings {
-    /// Bit per timestamp slot that the frame actually recorded.
-    pub(crate) written: u32,
-    /// Ticks per second.
-    pub(crate) frequency: u64,
-    /// The raw begin/end tick pairs, in [`crate::rhi::gpu_profiler::Zone`] order.
-    pub(crate) times: [u64; TIMESTAMP_SLOTS],
-}
 
 /// Ring depth, as on the other leaves: a frame's timestamps have long landed by the
 /// time its slot comes round again, so a read never blocks.

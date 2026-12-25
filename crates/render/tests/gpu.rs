@@ -8,18 +8,22 @@
 #![cfg(feature = "headless")]
 
 use std::ffi::OsStr;
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 
 use glam::{Mat4, Vec2, Vec3, Vec4};
 use review_model::{
     LocalTransform, MaterialImportDefaults, MaterialMap, ModelData, NodeKind, SceneNode,
-    TriangleData, Vertex,
+    TriangleData, Vertex, anim::NodePath, demo_skinned_cube_model,
 };
 use review_render::{
-    AlphaMode, CameraProjection, ChannelSelect, DecodedImage, EguiRenderer, FramingArea, Gpu,
-    GpuResult, MaterialChange, MaterialEdit, MsaaSamples, OrbitCamera, Renderer, RendererConfig,
-    SceneFrame, SceneLook, ShadingMode, TextureSlot,
+    ActiveMaterial, AlphaMode, AntiAliasing, AuditOverlay, CameraProjection, ChannelSelect,
+    DecodedImage, EguiRenderer, EnvironmentMap, Frame, FramingArea, GhostStyle, Gpu, GpuResult,
+    HeatMap, MaterialChange, MaterialEdit, MsaaSamples, OptSceneFrame, OptView, OrbitCamera,
+    OverdrawView, ProcessedModelRef, Renderer, RendererConfig, SceneFrame, SceneLook,
+    SceneViewport, Selection, SelectionView, ShadingMode, TexBackground, TexImage, TextureSlot,
+    TrajectoryOverlay, TrajectoryStyle, UvAuditOverlay, UvFrame, UvShadingMode, UvTexture,
+    VertexColorMode,
 };
 use sokol::gfx as sg;
 
@@ -112,18 +116,96 @@ impl Stage {
             FramingArea::whole(aspect_ratio),
             CameraProjection::Perspective,
         );
-        let scene = SceneFrame::new(model, 1, &self.look);
-        {
+        self.draw(|renderer, frame, look| {
+            renderer.render_scene(frame, &SceneFrame::new(model, 1, look))
+        })
+    }
+
+    /// Draw one frame of whatever `record` puts in it.
+    fn draw(
+        &mut self,
+        record: impl FnOnce(&mut Renderer, &mut Frame<'_>, &SceneLook) -> GpuResult<()>,
+    ) -> GpuResult<Picture> {
+        let (drawn, picture) = self.draw_anyway(record);
+        drawn.map(|()| picture)
+    }
+
+    /// [`Self::draw`], with the picture whatever `record` had to say, as the viewer
+    /// shows it.
+    fn draw_anyway(
+        &mut self,
+        record: impl FnOnce(&mut Renderer, &mut Frame<'_>, &SceneLook) -> GpuResult<()>,
+    ) -> (GpuResult<()>, Picture) {
+        let drawn = {
             let mut frame = self
                 .gpu
                 .begin_frame()
                 .expect("the device is there")
                 .expect("the backbuffer has a size");
-            self.renderer.render_scene(&mut frame, &scene)?;
+            let drawn = record(&mut self.renderer, &mut frame, &self.look);
             frame.begin_swapchain_pass();
             let _ = frame.finish(false);
-        }
-        self.gpu.read_back().map(Picture)
+            drawn
+        };
+        (
+            drawn,
+            Picture(self.gpu.read_back().expect("the frame reads back")),
+        )
+    }
+
+    /// Draw one frame in `workspace`, with `model` open at `revision`, and return what
+    /// the device holds after it.
+    fn visit(&mut self, workspace: Workspace<'_>, model: &ModelData, revision: u64) -> Held {
+        let viewport = SceneViewport::full(self.gpu.size());
+        self.draw(|renderer, frame, look| match workspace {
+            Workspace::ThreeD(selection) => {
+                let hidden = [1];
+                renderer.render_scene(
+                    frame,
+                    &SceneFrame {
+                        selection: SelectionView {
+                            selection,
+                            ..SelectionView::default()
+                        },
+                        // A selection comes with a hidden part, whose list of what is
+                        // left goes the same way as the selection's.
+                        hidden_meshes: if selection.is_active() { &hidden } else { &[] },
+                        ..SceneFrame::new(model, revision, look)
+                    },
+                )
+            }
+            Workspace::Uv => renderer.render_uv_scene(frame, &uv_frame(model, revision)),
+            Workspace::Tex(image) => {
+                let image = image.map(|(path, image)| TexImage {
+                    path: path.to_owned(),
+                    image: Arc::clone(image),
+                    channel: 0,
+                    min_px: [0.0; 2],
+                    size_px: [16.0; 2],
+                });
+                renderer.render_texture(frame, image, TexBackground::Black, revision)
+            }
+            Workspace::Opt(view, (processed, processed_revision)) => {
+                let camera = OrbitCamera::default();
+                renderer.render_opt_scene(
+                    frame,
+                    &OptSceneFrame {
+                        base: SceneFrame::new(model, revision, look),
+                        processed: Some(ProcessedModelRef {
+                            model: processed,
+                            revision: processed_revision,
+                        }),
+                        viewport,
+                        view,
+                        source_camera: camera,
+                        processed_camera: camera,
+                        uv: Some(uv_frame(processed, processed_revision)),
+                    },
+                )
+            }
+        })
+        .expect("the workspace draws");
+        Held::now()
     }
 
     /// Draw `model` until its ambient occlusion has nothing left to average.
@@ -172,6 +254,51 @@ impl Stage {
     }
 }
 
+/// What a [`Stage::visit`] draws.
+#[derive(Clone, Copy)]
+enum Workspace<'a> {
+    /// The scene, with this selected.
+    ThreeD(Selection),
+    Uv,
+    /// The Tex viewport, showing this file.
+    Tex(Option<(&'a Path, &'a Arc<DecodedImage>)>),
+    /// The comparison with this processed mesh, at this revision.
+    Opt(OptView, (&'a ModelData, u64)),
+}
+
+fn uv_frame(model: &ModelData, model_revision: u64) -> UvFrame<'_> {
+    UvFrame {
+        model,
+        model_revision,
+        channel: 0,
+        shading_mode: UvShadingMode::Shaded,
+        anti_aliasing: AntiAliasing::default(),
+        background: TexBackground::Black,
+        selected_nodes: &[],
+        hidden_meshes: &[],
+        texture: None,
+        pixels_per_point: 1.0,
+        audit: None,
+    }
+}
+
+/// How many buffers and images the device holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Held {
+    buffers: u32,
+    images: u32,
+}
+
+impl Held {
+    fn now() -> Self {
+        let total = sg::query_stats().total;
+        Self {
+            buffers: total.buffers.alive,
+            images: total.images.alive,
+        }
+    }
+}
+
 /// A look that shows a model's textures as they are: no light, no occlusion, no tone
 /// curve and no grid.
 fn flat_look() -> SceneLook {
@@ -193,7 +320,17 @@ fn take_image_slots(left: u32) -> Vec<sg::Image> {
     taken
 }
 
+/// The same for buffers.
+fn take_buffer_slots(left: u32) -> Vec<sg::Buffer> {
+    let mut taken = Vec::new();
+    while sg::query_stats().total.buffers.free > left {
+        taken.push(sg::alloc_buffer());
+    }
+    taken
+}
+
 /// A finished frame, as RGBA8 rows.
+#[derive(PartialEq)]
 struct Picture(Vec<u8>);
 
 impl Picture {
@@ -442,6 +579,7 @@ fn the_occlusion_follows_what_a_material_cuts_away() {
     };
     let wall = tiled_wall(2);
     stage.look.gtao.enabled = true;
+    stage.look.debug.shading_mode = ShadingMode::Shaded;
     stage.renderer.set_model_materials(&wall.materials);
     stage.draw_until_settled(&wall);
 
@@ -483,6 +621,471 @@ fn the_occlusion_follows_what_a_material_cuts_away() {
         stage.draw_flat(&wall);
         assert_eq!(stage.renderer.is_ao_converging(), starts_over, "{name}");
         stage.draw_until_settled(&wall);
+    }
+}
+
+/// Only the ambient light of a shaded surface is darkened, so a view without one has no
+/// occlusion to work out, and none to go on drawing frames for.
+#[test]
+fn the_occlusion_is_worked_out_only_for_a_shaded_surface() {
+    let Some(mut stage) = Stage::new(64, 64) else {
+        return;
+    };
+    let wall = tiled_wall(2);
+    stage.look.gtao.enabled = true;
+    stage.renderer.set_model_materials(&wall.materials);
+    for (view, shading_mode, hidden, darkens) in [
+        ("shaded", ShadingMode::Shaded, &[][..], true),
+        ("all of it hidden", ShadingMode::Shaded, &[0], false),
+        ("unlit", ShadingMode::Unlit, &[], false),
+        ("wireframe", ShadingMode::Wireframe, &[], false),
+    ] {
+        stage.look.debug.shading_mode = shading_mode;
+        // Its first frame starts the average over, so one that is still being worked
+        // out cannot have settled.
+        stage.look.gtao.radius += 0.1;
+        stage
+            .draw(|renderer, frame, look| {
+                renderer.render_scene(
+                    frame,
+                    &SceneFrame {
+                        hidden_meshes: hidden,
+                        ..SceneFrame::new(&wall, 1, look)
+                    },
+                )
+            })
+            .expect("the scene draws");
+        assert_eq!(stage.renderer.is_ao_converging(), darkens, "{view}");
+    }
+}
+
+/// A look with every view on that is built from the mesh and drawn in 3D alone.
+fn everything_derived() -> SceneLook {
+    let mut look = flat_look();
+    look.debug.active_material = ActiveMaterial::UvChecker;
+    look.debug.show_bounding_box = true;
+    look.debug.show_pivot = true;
+    look.debug.face_normals = true;
+    look.debug.vertex_normals = true;
+    look.debug.heat_map = HeatMap::UvStretch { limit: 2.0 };
+    look.debug.overdraw = OverdrawView::Layered;
+    look
+}
+
+/// The UV and Tex viewports hold the mesh and nothing the 3D view derived from it, and
+/// neither does the UV view of Opt for the mesh it leaves out.
+#[test]
+fn what_the_scene_derives_is_freed_where_it_is_not_drawn() {
+    let Some(mut stage) = Stage::new(64, 64) else {
+        return;
+    };
+    // Two parts, so that hiding one leaves the other to draw.
+    let mut wall = tiled_wall(4);
+    wall.nodes.push(wall.nodes[0].clone());
+    wall.triangles.node[4..].fill(1);
+    let processed = tiled_wall(3);
+    let plain = Workspace::ThreeD(Selection::None);
+    let dressed = Workspace::ThreeD(Selection::Node(0));
+    let tex = Workspace::Tex(None);
+    let opt = |view| Workspace::Opt(view, (&processed, 2));
+    let overlay = OptView::Overlay {
+        ghost: GhostStyle::Xray,
+        swap: false,
+        tint: [1.0; 3],
+    };
+
+    // What Tex holds before anything was ever derived, and the processed mesh.
+    let scene = stage.visit(plain, &wall, 1);
+    let mut meshes = stage.visit(tex, &wall, 1);
+    stage.visit(opt(OptView::Split), &wall, 1);
+    meshes.buffers += 2;
+
+    stage.look = everything_derived();
+    let shown = stage.visit(dressed, &wall, 1);
+    assert!(shown.buffers >= scene.buffers + 8, "{scene:?}, {shown:?}");
+
+    for (name, to) in [
+        ("tex", tex),
+        ("uv", Workspace::Uv),
+        ("opt uv", opt(OptView::Uv)),
+    ] {
+        assert_eq!(stage.visit(tex, &wall, 1), meshes);
+        let alone = stage.visit(to, &wall, 1);
+        for (before, from) in [
+            ("3d", dressed),
+            ("uv", Workspace::Uv),
+            ("opt split", opt(OptView::Split)),
+            ("opt overlay", opt(overlay)),
+        ] {
+            stage.visit(from, &wall, 1);
+            assert_eq!(stage.visit(to, &wall, 1), alone, "{name} after {before}");
+        }
+    }
+}
+
+/// A model loaded where the last one's mesh is not drawn does not leave that mesh and
+/// its textures on the device until the next 3D frame.
+#[test]
+fn a_model_loaded_outside_3d_lets_the_last_one_go() {
+    let Some(mut stage) = Stage::new(64, 64) else {
+        return;
+    };
+    const TEXTURES: u32 = 6;
+    let wall = tiled_wall(TEXTURES as usize);
+    let processed = tiled_wall(3);
+    let mut revision = 1;
+    for (name, workspace) in [
+        ("tex", Workspace::Tex(None)),
+        ("uv", Workspace::Uv),
+        ("opt uv", Workspace::Opt(OptView::Uv, (&processed, 1))),
+    ] {
+        revision += 1;
+        bind_swatches(&mut stage.renderer, &wall);
+        stage.visit(Workspace::ThreeD(Selection::None), &wall, revision);
+        let before = stage.visit(workspace, &wall, revision);
+        assert_eq!(stage.visit(workspace, &wall, revision), before, "{name}");
+
+        revision += 1;
+        stage.renderer.set_model_materials(&[]);
+        let after = Held {
+            buffers: before.buffers - 2,
+            images: before.images - TEXTURES,
+        };
+        assert_eq!(stage.visit(workspace, &wall, revision), after, "{name}");
+    }
+}
+
+/// The Tex viewport's uploads go when another view is drawn, and with the image they
+/// were made of, which being looked at does not keep.
+#[test]
+fn the_tex_viewport_keeps_no_texture_past_its_use() {
+    let Some(mut stage) = Stage::new(64, 64) else {
+        return;
+    };
+    let wall = tiled_wall(1);
+    let processed = tiled_wall(2);
+    for (name, elsewhere) in [
+        ("3d", Workspace::ThreeD(Selection::None)),
+        ("uv", Workspace::Uv),
+        ("opt", Workspace::Opt(OptView::Split, (&processed, 2))),
+    ] {
+        let image = flat_image([200, 40, 40]);
+        let viewed = Workspace::Tex(Some((Path::new("viewed.png"), &image)));
+        let before = stage.visit(elsewhere, &wall, 1);
+        let without = stage.visit(Workspace::Tex(None), &wall, 1);
+        let with = stage.visit(viewed, &wall, 1);
+        assert_eq!(with.images, without.images + 1, "{name}");
+        assert_eq!(stage.visit(elsewhere, &wall, 1), before, "{name}");
+
+        stage.visit(viewed, &wall, 1);
+        assert_eq!(Arc::strong_count(&image), 1);
+        drop(image);
+        assert_eq!(stage.visit(Workspace::Tex(None), &wall, 1), without);
+    }
+}
+
+/// A picture the device refuses is missing from the UV and Tex viewports and nothing
+/// else is: the frame is drawn, the file is named once however often the view is come
+/// back to, and only another decode of it is tried.
+#[test]
+fn a_refused_picture_costs_only_itself() {
+    const RED: [u8; 3] = [200, 40, 40];
+    let Some(mut stage) = Stage::new(64, 64) else {
+        return;
+    };
+    let wall = tiled_wall(1);
+    let path = Path::new("viewed.png");
+    stage.visit(Workspace::ThreeD(Selection::None), &wall, 1);
+    let mut draw = |tex: bool, image: &Arc<DecodedImage>| {
+        let before = Held::now().images;
+        let picture = if tex {
+            let shown = Workspace::Tex(Some((path, image)));
+            stage.visit(shown, &wall, 1);
+            stage.gpu.read_back().map(Picture)
+        } else {
+            stage.draw(|renderer, frame, _| {
+                let uv = UvFrame {
+                    shading_mode: UvShadingMode::Wire,
+                    texture: Some(UvTexture { path, image }),
+                    ..uv_frame(&wall, 1)
+                };
+                renderer.render_uv_scene(frame, &uv)
+            })
+        };
+        let shown = picture.expect("the view draws").pixels_of(RED) > 0;
+        // Leaving the view lets go of the picture.
+        let after = stage.visit(Workspace::ThreeD(Selection::None), &wall, 1);
+        assert_eq!(after.images, before, "tex: {tex}");
+        (shown, stage.renderer.take_refused_textures())
+    };
+    for tex in [false, true] {
+        let image = flat_image(RED);
+        // Once with room for it, so that only the picture is new after that.
+        assert_eq!(draw(tex, &image), (true, Vec::new()), "tex: {tex}");
+
+        let image = flat_image(RED);
+        let taken = take_image_slots(0);
+        assert_eq!(draw(tex, &image), (false, vec![path.to_owned()]));
+        taken.into_iter().for_each(sg::dealloc_image);
+        assert_eq!(draw(tex, &image), (false, Vec::new()), "tex: {tex}");
+
+        assert_eq!(draw(tex, &flat_image(RED)), (true, Vec::new()));
+    }
+}
+
+/// A mesh the device has no room for fails one frame. The frames after it draw without
+/// the mesh rather than building all of it again to fail again.
+#[test]
+fn a_refused_mesh_is_not_built_again_every_frame() {
+    let Some(mut stage) = Stage::new(64, 64) else {
+        return;
+    };
+    let wall = tiled_wall(1);
+    let mut draw = |model: &ModelData, revision| {
+        stage.draw(|renderer, frame, look| {
+            renderer.render_scene(frame, &SceneFrame::new(model, revision, look))
+        })
+    };
+    draw(&ModelData::default(), 1).expect("there is room for an empty scene");
+
+    // Room for the vertices, and then none for the indices.
+    let taken = take_buffer_slots(1);
+    assert!(draw(&wall, 2).is_err());
+    for _ in 0..2 {
+        draw(&wall, 2).expect("the refusal is not met again");
+    }
+
+    taken.into_iter().for_each(sg::dealloc_buffer);
+    let picture = draw(&wall, 3).expect("there is room again");
+    assert_ne!(picture.0, draw(&ModelData::default(), 4).expect("draws").0);
+}
+
+/// What a frame without its refused view looks like.
+#[derive(Clone, Copy)]
+enum Without {
+    /// The scene the view would have been drawn over.
+    Overlay,
+    /// No surface at all: the view was to colour it.
+    Surface,
+    /// Neither, and not judged here.
+    Else,
+}
+use Without::{Else, Overlay, Surface};
+
+/// How much room a case of [`a_refused_view_is_drawn_without`] leaves on the device.
+#[derive(Clone, Copy)]
+enum Room {
+    Buffers(u32),
+    Images(u32),
+}
+use Room::{Buffers, Images};
+
+/// How a case switches its view on.
+#[derive(Clone, Copy)]
+enum View {
+    Look(fn(&mut SceneLook)),
+    Scene(for<'a> fn(SceneFrame<'a>) -> SceneFrame<'a>),
+    Uv(for<'a> fn(UvFrame<'a>) -> UvFrame<'a>),
+    /// The Opt overlay, with one of its meshes a wireframe.
+    Ghost,
+    /// The Aud split, the UV layout beside the scene.
+    Split,
+}
+
+impl View {
+    const PLAIN: Self = Self::Look(|_| {});
+
+    /// Draw one frame of `model`, open at `revision`.
+    fn draw(
+        self,
+        stage: &mut Stage,
+        (model, revision): (&ModelData, u64),
+    ) -> (GpuResult<()>, Picture) {
+        stage.look = flat_look();
+        // Lit, so that there is an environment to see.
+        stage.look.debug.shading_mode = ShadingMode::Shaded;
+        if let Self::Look(edit) = self {
+            edit(&mut stage.look);
+        }
+        let viewport = SceneViewport::full(stage.gpu.size());
+        stage.draw_anyway(|renderer, frame, look| {
+            let scene = SceneFrame::new(model, revision, look);
+            match self {
+                Self::Look(_) => renderer.render_scene(frame, &scene),
+                Self::Scene(edit) => renderer.render_scene(frame, &edit(scene)),
+                Self::Uv(edit) => renderer.render_uv_scene(frame, &edit(uv_frame(model, revision))),
+                Self::Split => {
+                    let uv = uv_frame(model, revision);
+                    renderer.render_aud_split(frame, &scene, &uv, viewport)
+                }
+                Self::Ghost => {
+                    let camera = renderer.camera;
+                    let opt = OptSceneFrame {
+                        base: scene,
+                        processed: Some(ProcessedModelRef {
+                            model,
+                            revision: revision + 1,
+                        }),
+                        viewport,
+                        view: OptView::Overlay {
+                            ghost: GhostStyle::Wireframe,
+                            swap: false,
+                            tint: [1.0; 3],
+                        },
+                        source_camera: camera,
+                        processed_camera: camera,
+                        uv: None,
+                    };
+                    renderer.render_opt_scene(frame, &opt)
+                }
+            }
+        })
+    }
+}
+
+/// One offender of each kind.
+const OFFENDERS: AuditOverlay<'_> = AuditOverlay {
+    revision: 1,
+    fills: [&[0], &[], &[]],
+    edges: [&[[0, 1]], &[], &[]],
+    corner_dots: [&[2], &[], &[]],
+    point_dots: [&[], &[], &[]],
+    colors: [[1.0; 4]; 3],
+    hidden_alpha: 0.5,
+};
+
+/// The path of the bone of [`demo_skinned_cube_model`].
+static PATHS: LazyLock<[NodePath; 1]> = LazyLock::new(|| {
+    let points = vec![Vec3::ZERO, Vec3::Y];
+    [NodePath { node: 1, points }]
+});
+
+/// Every view that can be refused, under the name its refusal gives it.
+#[rustfmt::skip]
+const REFUSED_VIEWS: [(&str, Room, Without, View); 28] = [
+    ("wireframe", Buffers(0), Overlay, View::Look(|look| look.debug.wireframe_overlay = true)),
+    ("bounding box", Buffers(0), Overlay, View::Look(|look| look.debug.show_bounding_box = true)),
+    ("face normals", Buffers(0), Overlay, View::Look(|look| look.debug.face_normals = true)),
+    ("vertex normals", Buffers(0), Overlay, View::Look(|look| look.debug.vertex_normals = true)),
+    ("UV seams", Buffers(0), Overlay, View::Look(|look| look.debug.uv_seams = true)),
+    ("pivot", Buffers(0), Overlay, View::Look(|look| look.debug.show_pivot = true)),
+    ("skeleton", Buffers(0), Overlay, View::Look(|look| look.debug.show_skeleton = true)),
+    ("skeleton outline", Buffers(1), Else, View::Look(|look| look.debug.show_skeleton = true)),
+    ("skin weights", Buffers(0), Surface, View::Look(|look| look.debug.active_material = ActiveMaterial::SkinWeights)),
+    ("heat map", Buffers(0), Surface, View::Look(|look| look.debug.heat_map = HeatMap::UvStretch { limit: 2.0 })),
+    ("vertex colors", Buffers(0), Surface, View::Look(|look| {
+        look.debug.active_material = ActiveMaterial::VertexColors;
+        look.debug.vertex_color_mode = VertexColorMode::Red;
+    })),
+    ("overdraw", Buffers(0), Else, View::Look(|look| look.debug.overdraw = OverdrawView::Layered)),
+    ("uv checker", Images(0), Else, View::Look(|look| look.debug.active_material = ActiveMaterial::UvChecker)),
+    ("ibl irradiance", Images(0), Overlay, View::Look(|look| look.environment.map = EnvironmentMap::Hdr02)),
+    ("animation curves", Buffers(0), Overlay, View::Scene(|scene| SceneFrame {
+        trajectories: Some(TrajectoryOverlay {
+            revision: 1,
+            paths: &*PATHS,
+            shown: &[0],
+            style: TrajectoryStyle::default(),
+        }),
+        ..scene
+    })),
+    ("collision mesh edges", Buffers(0), Overlay, View::Scene(|scene| SceneFrame { wire_meshes: &[0], ..scene })),
+    ("highlighted faces", Buffers(0), Overlay, View::Scene(|scene| SceneFrame { audit: Some(OFFENDERS), ..scene })),
+    ("highlighted edges", Buffers(1), Else, View::Scene(|scene| SceneFrame { audit: Some(OFFENDERS), ..scene })),
+    ("highlight dots", Buffers(2), Else, View::Scene(|scene| SceneFrame { audit: Some(OFFENDERS), ..scene })),
+    ("selection", Buffers(0), Overlay, View::Scene(|scene| SceneFrame {
+        selection: SelectionView { selection: Selection::Node(0), ..scene.selection },
+        ..scene
+    })),
+    ("hover", Buffers(0), Overlay, View::Scene(|scene| SceneFrame { hover: Some(0), ..scene })),
+    ("visible parts", Buffers(0), Overlay, View::Scene(|scene| SceneFrame { hidden_meshes: &[0], ..scene })),
+    ("ghost wireframe", Buffers(0), Else, View::Ghost),
+    ("UV edges", Buffers(0), Else, View::Uv(|uv| uv)),
+    ("UV edges", Buffers(0), Else, View::Split),
+    ("UV islands", Buffers(1), Else, View::Uv(|uv| uv)),
+    ("uv checker quad", Buffers(2), Else, View::Uv(|uv| UvFrame {
+        background: TexBackground::Checker { cell_px: 8.0 },
+        ..uv
+    })),
+    ("highlighted UVs", Buffers(2), Else, View::Uv(|uv| UvFrame {
+        audit: Some(UvAuditOverlay { revision: 1, fills: OFFENDERS.fills, colors: OFFENDERS.colors }),
+        ..uv
+    })),
+];
+
+/// A view that changes takes the place of what it was rather than standing beside it, so
+/// a device it has filled does not refuse it.
+#[test]
+fn a_view_that_changes_needs_no_room_beside_the_old_one() {
+    let Some(mut stage) = Stage::new(64, 64) else {
+        return;
+    };
+    let wall = tiled_wall(1);
+    stage.look.debug.show_bounding_box = true;
+    stage.draw_flat(&wall);
+    take_buffer_slots(0);
+    stage.look.debug.bounding_box_color = [1.0; 4];
+    stage.draw_flat(&wall);
+}
+
+/// A view the device has no room for is left out of the picture and nothing else is:
+/// the frame it is refused in is drawn and names it, the frames after that do not ask
+/// again, and once there is room it is there when it is next switched on.
+#[test]
+fn a_refused_view_is_drawn_without() {
+    let Some(mut stage) = Stage::new(64, 64) else {
+        return;
+    };
+    // Two parts, and one bone reaching to the next.
+    let mut model = demo_skinned_cube_model();
+    model.recompute_bounds();
+    model.nodes.push(model.nodes[0].clone());
+    model.triangles.node[6..].fill(2);
+    model.nodes[1].transform = Mat4::IDENTITY;
+    model.nodes.push(SceneNode {
+        parent: Some(1),
+        transform: Mat4::from_translation(Vec3::Y),
+        ..model.nodes[1].clone()
+    });
+    stage.renderer.set_camera_aspect_ratio(1.0);
+    stage
+        .renderer
+        .snap_camera_to_bounds(model.bounds.expect("a cube"));
+    let nothing = (&ModelData::default(), 1);
+    let model = (&model, 2);
+    let (_, bare) = View::PLAIN.draw(&mut stage, nothing);
+
+    for (name, room, without, view) in REFUSED_VIEWS {
+        // Another model, so that not even the wireframe is left of the last case.
+        let _ = View::PLAIN.draw(&mut stage, nothing);
+        let (drawn, plain) = View::PLAIN.draw(&mut stage, model);
+        drawn.unwrap_or_else(|error| panic!("before {name}: {error}"));
+        let before = Held::now();
+        let (buffers, images) = match room {
+            Buffers(left) => (take_buffer_slots(left), Vec::new()),
+            Images(left) => (Vec::new(), take_image_slots(left)),
+        };
+
+        let (drawn, picture) = view.draw(&mut stage, model);
+        let refusal = drawn.expect_err(name).to_string();
+        assert!(refusal.contains(&format!("'{name}'")), "{name}: {refusal}");
+        let expected = match without {
+            Overlay => &plain,
+            Surface => &bare,
+            Else => &picture,
+        };
+        assert!(picture == *expected, "{name}");
+        let (drawn, next) = view.draw(&mut stage, model);
+        assert!(drawn.is_ok(), "{name} is asked for again: {drawn:?}");
+        assert!(next == picture, "{name}");
+
+        buffers.into_iter().for_each(sg::dealloc_buffer);
+        images.into_iter().for_each(sg::dealloc_image);
+        View::PLAIN.draw(&mut stage, model).0.expect(name);
+        assert_eq!(Held::now(), before, "{name}");
+        let (drawn, picture) = view.draw(&mut stage, model);
+        assert!(drawn.is_ok(), "{name}: {drawn:?}");
+        assert!(picture != next, "{name} is still missing");
     }
 }
 

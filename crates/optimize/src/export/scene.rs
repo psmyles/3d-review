@@ -318,6 +318,16 @@ pub(crate) struct VideoData {
     pub(crate) props: PropRange,
 }
 
+/// One UV or colour set: its values, and which one each corner of the
+/// polygon-vertex stream takes.
+#[cfg_attr(test, derive(Default))]
+pub(crate) struct CornerSet {
+    pub(crate) name: CString,
+    /// Two each for a UV set, four for a colour set.
+    pub(crate) values: Vec<f64>,
+    pub(crate) indices: Vec<i32>,
+}
+
 #[cfg_attr(test, derive(Default))]
 pub(crate) struct MeshData {
     pub(crate) name: CString,
@@ -328,23 +338,23 @@ pub(crate) struct MeshData {
     pub(crate) face_offsets: Vec<i32>,
     /// How many triangles the faces amount to, for the report.
     pub(crate) triangle_count: usize,
+    /// How many points there are: one per point of the surface, however many
+    /// normals and UVs meet there.
     pub(crate) vertex_count: usize,
+    /// Whether `normals` and `tangents` have an entry per corner of the
+    /// polygon-vertex stream rather than one per point.
+    pub(crate) basis_per_corner: bool,
     pub(crate) normals: Vec<f64>,
-    pub(crate) colors: Vec<f64>,
-    /// `4 * vertex_count` (xyz + handedness), empty when the source authored
-    /// no tangent layer.
+    /// xyz + handedness, empty when the source authored no tangent layer.
     pub(crate) tangents: Vec<f64>,
-    pub(crate) uv_sets: Vec<Vec<f64>>,
-    pub(crate) uv_set_names: Vec<CString>,
+    pub(crate) uv_sets: Vec<CornerSet>,
+    pub(crate) color_sets: Vec<CornerSet>,
     pub(crate) material_slots: Vec<i32>,
     /// Per face; empty for a single-material mesh.
     pub(crate) face_materials: Vec<i32>,
-    pub(crate) color_set_name: Option<CString>,
-    /// Sets beyond the first: name and `4 * vertex_count` values.
-    pub(crate) color_sets: Vec<(CString, Vec<f64>)>,
-    /// Per local vertex, the level vertex it came from (Rust-side only).
+    /// Per point, a level vertex it stands for (Rust-side only).
     pub(crate) level_vertices: Vec<u32>,
-    /// Per local vertex, a source corner it came from (`u32::MAX` unknown).
+    /// Per point, a source corner it came from (`u32::MAX` unknown).
     pub(crate) source_corners: Vec<u32>,
     /// Per exported face / edge, the source face / part edge (`u32::MAX` for
     /// one the stack made).
