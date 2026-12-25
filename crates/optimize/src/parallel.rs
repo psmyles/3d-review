@@ -24,8 +24,8 @@
 //! A shared claim counter rather than buckets dealt up front, because these
 //! jobs are wildly uneven — a trunk and a leaf are the same job to a scheduler
 //! and minutes apart in fact — so a static split leaves cores idle behind the
-//! one long node. (`ao.rs` deals its buckets up front for the opposite reason:
-//! its jobs are fixed-size vertex chunks.)
+//! one long node. ([`share`] deals its jobs up front for the opposite reason: they
+//! are chunks of a fixed size.)
 //!
 //! Results come back down a channel to the thread that opened the scope, which
 //! is what keeps the progress sink single-threaded — it is a `&dyn Fn`, and it
@@ -211,34 +211,9 @@ where
     T: Send,
     F: Fn(usize, &mut [T]) + Sync,
 {
-    if out.is_empty() {
-        return;
-    }
-    let chunks = out.len().div_ceil(CHUNK);
-    let workers = threads.max(1).min(chunks);
-    if workers <= 1 {
-        for (index, chunk) in out.chunks_mut(CHUNK).enumerate() {
-            body(index * CHUNK, chunk);
-        }
-        return;
-    }
-
-    // Dealt round-robin before the threads start, as `ao.rs` does: the chunks
-    // are a fixed size, so a static split is already balanced and needs no
-    // shared counter.
-    let mut buckets: Vec<Vec<(usize, &mut [T])>> = (0..workers).map(|_| Vec::new()).collect();
-    for (index, chunk) in out.chunks_mut(CHUNK).enumerate() {
-        buckets[index % workers].push((index * CHUNK, chunk));
-    }
-    std::thread::scope(|scope| {
-        for bucket in buckets {
-            let body = &body;
-            scope.spawn(move || {
-                for (base, chunk) in bucket {
-                    body(base, chunk);
-                }
-            });
-        }
+    let jobs = out.chunks_mut(CHUNK).enumerate().collect();
+    share(jobs, threads, None, |(index, chunk)| {
+        body(index * CHUNK, chunk);
     });
 }
 
@@ -253,33 +228,11 @@ where
     A: Send,
     F: Fn(std::ops::Range<usize>) -> A + Sync,
 {
-    if len == 0 {
-        return Vec::new();
-    }
-    let chunks = len.div_ceil(CHUNK);
-    let range_of = |chunk: usize| {
-        let start = chunk * CHUNK;
-        start..((start + CHUNK).min(len))
-    };
-    let workers = threads.max(1).min(chunks);
-    if workers <= 1 {
-        return (0..chunks).map(|chunk| fold(range_of(chunk))).collect();
-    }
-
-    let mut out: Vec<Option<A>> = (0..chunks).map(|_| None).collect();
-    let mut buckets: Vec<Vec<(usize, &mut Option<A>)>> = (0..workers).map(|_| Vec::new()).collect();
-    for (index, slot) in out.iter_mut().enumerate() {
-        buckets[index % workers].push((index, slot));
-    }
-    std::thread::scope(|scope| {
-        for bucket in buckets {
-            let fold = &fold;
-            scope.spawn(move || {
-                for (index, slot) in bucket {
-                    *slot = Some(fold(range_of(index)));
-                }
-            });
-        }
+    let mut out: Vec<Option<A>> = (0..len.div_ceil(CHUNK)).map(|_| None).collect();
+    let jobs = out.iter_mut().enumerate().collect();
+    share(jobs, threads, None, |(index, slot)| {
+        let start = index * CHUNK;
+        *slot = Some(fold(start..(start + CHUNK).min(len)));
     });
     out.into_iter()
         .map(|partial| partial.expect("every chunk is folded exactly once"))

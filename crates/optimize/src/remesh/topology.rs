@@ -31,10 +31,10 @@
 //! Each undirected edge is *counted* at its lower-numbered endpoint only, so the
 //! totals are exact rather than doubled.
 
+use review_model::UnionFind;
+
 use crate::cancel::{CancelToken, cancelled};
 use crate::parallel;
-
-use super::union_find::UnionFind;
 
 /// One undirected edge as seen from a vertex.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

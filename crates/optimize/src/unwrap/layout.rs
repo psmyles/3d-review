@@ -4,10 +4,12 @@
 use std::collections::HashMap;
 
 use glam::{Vec2, Vec3};
+use review_model::UnionFind;
 
 use super::charts::Chart;
-use super::islands::{REFERENCE_SEAM_GAP, canonical, root, union};
+use super::islands::REFERENCE_SEAM_GAP;
 use crate::stack::{UnwrapParams, UvLayout};
+use crate::welded::{EdgeFaces, Points, sides};
 use crate::xatlas::PackOptions;
 
 /// Below this, an area is no area: a chart this small has no shape to scale.
@@ -253,53 +255,51 @@ fn largest_reference_piece(
     indices: &[u32],
     reference: &[Vec2],
 ) -> Option<Vec<usize>> {
-    let point = |corner: usize| {
-        positions[indices[corner] as usize]
-            .to_array()
-            .map(canonical)
+    // Per slot, its triangle's vertices and the points they are at.
+    let corners: Vec<[u32; 3]> = chart
+        .triangles
+        .iter()
+        .map(|&triangle| {
+            let base = triangle as usize * 3;
+            [indices[base], indices[base + 1], indices[base + 2]]
+        })
+        .collect();
+    let mut numbered = Points::default();
+    let points: Vec<[u32; 3]> = corners
+        .iter()
+        .map(|corners| corners.map(|vertex| numbered.number(positions[vertex as usize])))
+        .collect();
+    let edges = EdgeFaces::of(points.iter().copied());
+    let reference_at = |slot: u32, point: u32| {
+        let slot = slot as usize;
+        points[slot]
+            .iter()
+            .zip(corners[slot])
+            .find(|&(&at, _)| at == point)
+            .map(|(_, vertex)| reference[vertex as usize])
     };
-    // Each edge, by its two points, with the chart's triangles (by slot) that
-    // use it and the corners at its ends, in key order.
-    type Point = [u32; 3];
-    type Use = (u32, usize, usize);
-    let mut edges: HashMap<(Point, Point), Vec<Use>> = HashMap::new();
-    let edge = |slot: usize, k: usize| {
-        let base = chart.triangles[slot] as usize * 3;
-        let (a, b) = (base + k, base + (k + 1) % 3);
-        let (pa, pb) = (point(a), point(b));
-        if pa < pb {
-            ((pa, pb), a, b)
-        } else {
-            ((pb, pa), b, a)
-        }
-    };
-    for slot in 0..chart.triangles.len() {
-        for k in 0..3 {
-            let (key, a, b) = edge(slot, k);
-            if key.0 != key.1 {
-                edges.entry(key).or_default().push((slot as u32, a, b));
+    let mut joined = UnionFind::new(points.len());
+    for &points in &points {
+        for (a, b) in sides(points) {
+            if a == b {
+                continue;
             }
-        }
-    }
-    let agree = |x: usize, y: usize| {
-        reference[indices[x] as usize].distance(reference[indices[y] as usize])
-            <= REFERENCE_SEAM_GAP
-    };
-    let mut parent: Vec<u32> = (0..chart.triangles.len() as u32).collect();
-    // Walk the triangles' own edges in order; the map is only looked up.
-    for slot in 0..chart.triangles.len() {
-        for k in 0..3 {
-            let (key, _, _) = edge(slot, k);
-            let Some([(s0, a0, b0), (s1, a1, b1)]) = edges.get(&key).map(Vec::as_slice) else {
+            let &[first, second] = edges.along(a, b) else {
                 continue;
             };
-            if agree(*a0, *a1) && agree(*b0, *b1) {
-                union(&mut parent, *s0, *s1);
+            let agree = [a, b].iter().all(|&point| {
+                match (reference_at(first, point), reference_at(second, point)) {
+                    (Some(one), Some(other)) => one.distance(other) <= REFERENCE_SEAM_GAP,
+                    _ => false,
+                }
+            });
+            if agree {
+                joined.union(first, second);
             }
         }
     }
-    let roots: Vec<u32> = (0..parent.len() as u32)
-        .map(|slot| root(&mut parent, slot))
+    let roots: Vec<u32> = (0..points.len() as u32)
+        .map(|slot| joined.find(slot))
         .collect();
     if roots.iter().all(|&at| at == roots[0]) {
         return None;

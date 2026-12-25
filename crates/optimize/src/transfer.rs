@@ -19,7 +19,7 @@ use crate::parallel;
 use crate::process::{RunContext, is_excluded, resolve_op};
 use crate::quality::normal_at;
 use crate::stack::{AoTarget, BakeSource, NodeOverride, OpInstance, OpKind, OptStack};
-use crate::submesh::Submesh;
+use crate::submesh::{Submesh, joined};
 
 /// The bake's settings' source, target and sRGB flag.
 fn source_of(kind: &OpKind) -> Option<(BakeSource, AoTarget, bool)> {
@@ -128,17 +128,9 @@ pub(crate) fn bake(
         if hidden_nodes.contains(&node) {
             continue;
         }
-        // The object's baked surface, and its values.
-        let mut surface = ModelData::default();
-        let mut values: Vec<f32> = Vec::new();
-        for piece in baked.iter().filter(|piece| piece.node == node) {
-            let base = surface.vertices.len() as u32;
-            surface.vertices.extend_from_slice(&piece.vertices);
-            surface
-                .indices
-                .extend(piece.indices.iter().map(|&index| index + base));
-            values.extend(piece.vertices.iter().map(|vertex| vertex.vertex_color.w));
-        }
+        // The object's baked surface, its values in alpha.
+        let surface = joined(baked.iter().filter(|piece| piece.node == node));
+        let value = |corner: u32| surface.vertices[corner as usize].vertex_color.w;
         if surface.indices.is_empty() {
             continue;
         }
@@ -154,9 +146,9 @@ pub(crate) fn bake(
                 };
                 let corners =
                     &surface.indices[hit.triangle as usize * 3..hit.triangle as usize * 3 + 3];
-                let value = hit.barycentric.x * values[corners[0] as usize]
-                    + hit.barycentric.y * values[corners[1] as usize]
-                    + hit.barycentric.z * values[corners[2] as usize];
+                let value = hit.barycentric.x * value(corners[0])
+                    + hit.barycentric.y * value(corners[1])
+                    + hit.barycentric.z * value(corners[2]);
                 crate::ao::write_target(
                     &mut vertex.vertex_color,
                     value.clamp(0.0, 1.0),

@@ -9,13 +9,15 @@
 
 use std::collections::HashMap;
 
-use review_model::Vertex;
+use review_model::topology::{canonical_bits, position_key};
+use review_model::{UnionFind, Vertex};
 
 use crate::OptError;
 use crate::meshopt::options::simplify as simplify_options;
 use crate::meshopt::{self, SimplifyAttributes};
 use crate::stack::{AttributeWeights, SimplifyAlgorithm, SimplifySettings, WeldParams};
 use crate::submesh::Submesh;
+use crate::welded::Points;
 
 /// Merge vertices per [`WeldParams`].
 ///
@@ -629,15 +631,6 @@ fn deal_triangles(
     dealt
 }
 
-/// A position as exact bits, `-0.0` folded into `0.0`.
-fn position_key(position: glam::Vec3) -> [u32; 3] {
-    [
-        canonical(position.x).to_bits(),
-        canonical(position.y).to_bits(),
-        canonical(position.z).to_bits(),
-    ]
-}
-
 /// The simplifier proper, over a vertex array (with its extra UV sets) and a
 /// triangle list over it. Returns the reduced index buffer, still addressing
 /// `vertices`, and the error to report for it.
@@ -771,40 +764,23 @@ fn simplify_appearance(
 /// connected through shared *positions*, as meshoptimizer's own components are,
 /// so a piece split by a UV seam is still one piece.
 fn drop_pruned_components(indices: &[u32], simplified: &[u32], vertices: &[Vertex]) -> Vec<u32> {
-    // One id per distinct position, then a union-find over the triangles.
-    let mut ids: HashMap<[u32; 3], u32> = HashMap::new();
-    let position_id: Vec<u32> = vertices
-        .iter()
-        .map(|vertex| {
-            let next = ids.len() as u32;
-            *ids.entry(position_key(vertex.position)).or_insert(next)
-        })
-        .collect();
-    let mut parent: Vec<u32> = (0..ids.len() as u32).collect();
-    fn root(parent: &mut [u32], mut node: u32) -> u32 {
-        while parent[node as usize] != node {
-            parent[node as usize] = parent[parent[node as usize] as usize];
-            node = parent[node as usize];
-        }
-        node
+    let mut points = Points::default();
+    let point = points.numbers(vertices.iter().map(|vertex| vertex.position));
+    let mut parts = UnionFind::new(points.len());
+    for corners in indices.as_chunks::<3>().0 {
+        let [a, b, c] = corners.map(|corner| point[corner as usize]);
+        parts.union(a, b);
+        parts.union(a, c);
     }
-    for triangle in indices.as_chunks::<3>().0.iter() {
-        let a = root(&mut parent, position_id[triangle[0] as usize]);
-        for &corner in &triangle[1..] {
-            let b = root(&mut parent, position_id[corner as usize]);
-            parent[b as usize] = a;
-        }
-    }
-    let mut alive = vec![false; parent.len()];
+    let mut alive = vec![false; points.len()];
     for &corner in simplified {
-        let component = root(&mut parent, position_id[corner as usize]);
-        alive[component as usize] = true;
+        alive[parts.find(point[corner as usize]) as usize] = true;
     }
     indices
         .as_chunks::<3>()
         .0
         .iter()
-        .filter(|triangle| alive[root(&mut parent, position_id[triangle[0] as usize]) as usize])
+        .filter(|triangle| alive[parts.find(point[triangle[0] as usize]) as usize])
         .flatten()
         .copied()
         .collect()
@@ -946,7 +922,7 @@ fn vertex_key(submesh: &Submesh, compared: Compared, row_ids: &[u32]) -> (Vec<u8
 
     let mut bytes = Vec::with_capacity(submesh.vertices.len() * stride);
     let push = |value: f32, bytes: &mut Vec<u8>| {
-        bytes.extend_from_slice(&canonical(value).to_ne_bytes());
+        bytes.extend_from_slice(&canonical_bits(value).to_ne_bytes());
     };
 
     for (index, vertex) in submesh.vertices.iter().enumerate() {
@@ -1028,18 +1004,6 @@ fn key_uv_sets(submesh: &Submesh, compared: Compared) -> usize {
         1
     } else {
         submesh.uv_channels.len()
-    }
-}
-
-/// Fold `-0.0` to `0.0` and every NaN to one bit pattern, so bitwise equality
-/// matches numeric equality for the values a mesh actually contains.
-fn canonical(value: f32) -> f32 {
-    if value.is_nan() {
-        f32::NAN
-    } else if value == 0.0 {
-        0.0
-    } else {
-        value
     }
 }
 

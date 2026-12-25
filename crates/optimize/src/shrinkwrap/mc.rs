@@ -28,9 +28,9 @@
 use std::collections::HashMap;
 
 use glam::{IVec3, Vec3};
+use review_model::UnionFind;
 
 use crate::cancel::{CancelToken, cancelled};
-use crate::remesh::union_find::UnionFind;
 
 use super::grid::{BLOCK, Field, GridDesc};
 
@@ -604,7 +604,7 @@ mod tests {
             let distinct: HashSet<[u32; 3]> = surface
                 .positions
                 .iter()
-                .map(|&position| crate::remesh::weld::position_key(position))
+                .map(|&position| review_model::topology::position_key(position))
                 .collect();
             assert!(surface.triangle_count() > 200, "at {centre}");
             assert_eq!(
