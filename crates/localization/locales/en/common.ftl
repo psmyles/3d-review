@@ -23,3 +23,7 @@ common-copied = Copied to clipboard
 # The button that stops the job a Working card describes, and the one that leaves a
 # question without changing anything.
 common-cancel = Cancel
+# In the Opt list and the audit's profile. The second is the same button while a
+# click first asks where to save a file.
+common-copy-command = Copy review3d-cli command
+common-copy-command-asks = Copy review3d-cli command...

@@ -62,7 +62,7 @@ workspace, and has four parts.
 - **About** shows which version of the viewer this is, which graphics system
   it is drawing with, and a link to the project's page on GitHub.
 - **Documentation** opens this manual.
-- **Check for Updates** (macOS) asks GitHub whether a newer version has been
+- **Check for Updates** (macOS and Linux) asks GitHub whether a newer version has been
   released. If there is one, the releases page opens in your web browser so you
   can download it; if not, a note says you already have the latest version. It
   needs an internet connection. On Windows the menu has no such item: 3D Review
@@ -102,6 +102,7 @@ day. The file's location is shown at the bottom of the window:
 
 - Windows: `%LOCALAPPDATA%\3D Review\logs\3d-review-<date>.log`
 - macOS: `~/Library/Logs/3D Review/3d-review-<date>.log`
+- Linux: `~/.local/share/3D Review/logs/3d-review-<date>.log`
 
 The log file is a good thing to attach when you
 [report an issue](#help).
@@ -141,6 +142,7 @@ next to the file that remembers where the window was:
 
 - Windows: `%APPDATA%\3D Review\settings.cfg`
 - macOS: `~/Library/Application Support/3D Review/settings.cfg`
+- Linux: `~/.config/3D Review/settings.cfg`
 
 ## Reload changed files
 

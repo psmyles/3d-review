@@ -12,11 +12,12 @@
 //! whole surface in `extern "C"`, so the platform default calling convention
 //! applies on both sides. `size_t` maps to `usize`, `unsigned int` to `u32`.
 //!
-//! Keep this file in lockstep with the vendored header when refreshing it —
-//! a silently changed parameter list is the one thing the compiler cannot
-//! catch here, which is why `build.rs` pins the header's version and checks
-//! every declaration bound below against it (`MESHOPT_BOUND`): add each new
-//! binding to that list too.
+//! Keep this file in lockstep with the vendored header when refreshing it. A
+//! parameter list that changed there would still compile and link here, and pass
+//! its arguments in the wrong places, so two things look: `build.rs` refuses a
+//! header of another release than the one this was written against, and the test
+//! `xtask/tests/c_bindings` reads both as text and compares every function and
+//! struct bound below with the header's.
 //!
 //! Three bindings are **experimental** upstream and may change shape in any
 //! release: `meshopt_remesh`, `meshopt_generateNormals`, and the
@@ -26,7 +27,6 @@
     unsafe_code,
     reason = "invariant 9: the raw meshoptimizer declarations"
 )]
-#![cfg(has_meshopt)]
 
 use std::ffi::{c_float, c_int, c_uint, c_void};
 
@@ -60,10 +60,6 @@ pub struct OverdrawStatistics {
     /// Shaded pixels / covered pixels.
     pub overdraw: c_float,
 }
-
-// The option bitmasks live in `crate::meshopt::options`, outside this
-// module's `has_meshopt` gate, because the stack's parameter types need them
-// in either build.
 
 /// `meshopt_Stream`: one attribute stream of a multi-stream call.
 #[repr(C)]

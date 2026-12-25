@@ -5,6 +5,7 @@
 //! are measured off the buffers. The viewer's corner-split vertex buffer is an
 //! internal layout, not a stat, and is surfaced nowhere.
 
+use crate::topology::canonical_bits;
 use crate::*;
 
 /// Size in bytes of one *engine-equivalent* vertex: position, normal, UV,
@@ -199,18 +200,8 @@ impl ModelData {
             .filter(|attribute| attribute.vertex_count() == self.vertices.len())
             .collect();
 
-        // Fold a component to the canonical bit pattern (`-0.0` -> `+0.0`, any
-        // NaN -> the one `f32::NAN`), so equality is by value, not encoding.
-        let canonical = |value: f32| -> [u8; 4] {
-            let folded = if value.is_nan() {
-                f32::NAN
-            } else if value == 0.0 {
-                0.0
-            } else {
-                value
-            };
-            folded.to_ne_bytes()
-        };
+        // Equality is by value, not encoding.
+        let canonical = |value: f32| canonical_bits(value).to_ne_bytes();
 
         let mut groups: Vec<MeshGroupStats> = Vec::new();
         let mut group_of: HashMap<(u32, u32), usize> = HashMap::new();

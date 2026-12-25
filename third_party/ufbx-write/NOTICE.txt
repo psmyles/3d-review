@@ -86,9 +86,8 @@ files that no longer load.
 How it is built
 ---------------
 `crates/optimize/build.rs` compiles this alongside `src/export_bridge.c` with
-`cc`, and sets `cfg(has_ufbxw)` only when this directory is present — the same
-optional-vendoring contract `crates/import` has for ufbx. Delete this directory
-and the workspace still builds; export then reports `OptError::Unavailable`.
+`cc`. The export calls it directly, so the workspace does not build without this
+directory.
 In non-release profiles it also compiles `src/ufbxw_probe.c`
 (`cfg(has_ufbxw_probe)`), the test-only scene that drives every patched entry
 point for `tests/ufbxw_patches.rs`.

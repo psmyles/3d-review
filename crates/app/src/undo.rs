@@ -362,9 +362,8 @@ impl App {
         // The pool/cache changed wholesale; bump so the next capture rebuilds the
         // textures `Arc` for the baseline rather than reusing a stale one.
         self.textures.revision = self.textures.revision.wrapping_add(1);
-        // Re-watch each restored path's directory (idempotent per directory; stale
-        // extra watches on no-longer-pooled dirs are harmless — a reload event for
-        // an unbound path is a no-op).
+        // Watch each restored file again (idempotent; still watching one no longer in
+        // the pool is harmless — a change to a file nothing holds is a no-op).
         let pooled: Vec<PathBuf> = self.textures.pool.clone();
         for path in &pooled {
             self.watch_texture(path);

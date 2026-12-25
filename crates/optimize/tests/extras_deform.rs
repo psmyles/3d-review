@@ -5,8 +5,6 @@
 //! bounds check cannot see: the geometry round-trips either way, and it is the
 //! posed mesh that breaks, so the matrices are compared numerically.
 
-#![cfg(all(has_meshopt, has_ufbxw))]
-
 use review_model::ModelData;
 use review_optimize::{
     FbxFormat, LodLevel, OpKind, OptStack, ReduceParams, SimplifySettings, WeldParams,
@@ -29,7 +27,7 @@ fn cluster_key(model: &ModelData, cluster: &review_model::SkinCluster) -> (Strin
 /// matrix scaled by the unit the wrong way shows — loaded as a skin, never as
 /// the writer described it.
 #[cfg(has_ufbxw_probe)]
-fn probe(dir: &std::path::Path) -> Option<(ModelData, review_model::SourceExtras)> {
+fn probe(dir: &std::path::Path) -> (ModelData, review_model::SourceExtras) {
     let probe_path = dir.join("probe.fbx");
     review_optimize::probe::write_patch_probe(&probe_path, false).expect("probe written");
     load(&probe_path)
@@ -41,9 +39,7 @@ fn probe(dir: &std::path::Path) -> Option<(ModelData, review_model::SourceExtras
 #[test]
 fn skin_survives_with_its_authored_cluster_matrices() {
     let dir = temp_dir("extras_skin");
-    let Some((model, extras)) = probe(&dir) else {
-        return;
-    };
+    let (model, extras) = probe(&dir);
     assert!(
         (model.stats.source_unit_meters - 0.01).abs() < 1e-6,
         "the probe is centimeters, so the unit scaling is exercised"
@@ -152,6 +148,28 @@ fn skin_survives(model: &ModelData, extras: &review_model::SourceExtras, dir: &s
             "{label}: every vertex has an influence"
         );
         if *label == "passthrough" {
+            // Corner for corner the weights the file had, and none twice: a point
+            // several normals meet at is one point of the skin.
+            let weights = |model: &ModelData, skin: &review_model::SkinData| {
+                let weighted = |&corner: &u32| {
+                    let range =
+                        skin.influence_range(model.corner_to_logical[corner as usize] as usize);
+                    let mut row: Vec<_> = range
+                        .map(|at| {
+                            let cluster = &skin.clusters[skin.influence_cluster[at] as usize];
+                            (cluster_key(model, cluster), skin.weights[at].to_bits())
+                        })
+                        .collect();
+                    row.sort_unstable();
+                    row
+                };
+                model.indices.iter().map(weighted).collect::<Vec<_>>()
+            };
+            assert!(
+                weights(&loaded, skin) == weights(model, source_skin),
+                "{label}: the weights at every corner"
+            );
+            assert_eq!(skin.weights.len(), source_skin.weights.len());
             let source_bounds = model.bounds.expect("bounds");
             let back_bounds = loaded.bounds.expect("bounds");
             assert!(
@@ -185,9 +203,7 @@ fn skin_survives(model: &ModelData, extras: &review_model::SourceExtras, dir: &s
 #[ignore = "export bug: an extra skin layer is written without its bind pose, so ufbx_write adds one"]
 fn bind_poses_survive() {
     let dir = temp_dir("extras_poses");
-    let Some((model, extras)) = probe(&dir) else {
-        return;
-    };
+    let (model, extras) = probe(&dir);
     bind_poses_survive_round_trip(&model, &extras, &dir);
 }
 
@@ -247,9 +263,7 @@ fn dual_quaternion_weights_skin_layers_and_blend_shapes_survive() {
     let dir = temp_dir("extras_deform");
     let probe_path = dir.join("probe.fbx");
     review_optimize::probe::write_patch_probe(&probe_path, false).expect("probe written");
-    let Some((model, extras)) = load(&probe_path) else {
-        return;
-    };
+    let (model, extras) = load(&probe_path);
     let quad = node_by_name(&model, "Quad").unwrap().0 as u32;
     let source_part = extras.mesh_of_node(quad).unwrap();
     assert_eq!(source_part.dq_weights.len(), 2);
@@ -260,7 +274,8 @@ fn dual_quaternion_weights_skin_layers_and_blend_shapes_survive() {
     let back_quad = node_by_name(&loaded, "Quad").unwrap().0 as u32;
     let back_part = loaded_extras.mesh_of_node(back_quad).unwrap();
 
-    // Positions are the stable identity across the export's vertex split.
+    // Positions are the stable identity: the file numbers its points in the order
+    // its faces reach them.
     let position_of = |model: &ModelData, logical: u32, part: &review_model::extras::MeshExtras| {
         let corner = model
             .corner_to_logical
@@ -283,7 +298,6 @@ fn dual_quaternion_weights_skin_layers_and_blend_shapes_survive() {
         .map(|&(vertex, weight)| (position_of(&loaded, vertex, back_part), weight))
         .collect();
     dq.sort_by(|a, b| a.0.to_array().partial_cmp(&b.0.to_array()).unwrap());
-    dq.dedup();
     let mut source_dq: Vec<(glam::Vec3, f32)> = source_part
         .dq_weights
         .iter()
@@ -298,11 +312,7 @@ fn dual_quaternion_weights_skin_layers_and_blend_shapes_survive() {
     assert_eq!(layer.clusters.len(), 1);
     assert_eq!(layer.clusters[0].name, "BoneLayer");
     let weighted: Vec<f32> = layer.influences.iter().map(|&(_, weight)| weight).collect();
-    assert!(
-        weighted.iter().all(|&weight| (weight - 0.25).abs() < 1e-6),
-        "{weighted:?}"
-    );
-    assert!(!weighted.is_empty());
+    assert_eq!(weighted, [0.25]);
 
     // The blend shape: same channel, same rest weight, same offsets by position.
     let morph = loaded.morph.as_ref().expect("blend shape written");
@@ -313,9 +323,7 @@ fn dual_quaternion_weights_skin_layers_and_blend_shapes_survive() {
     let offsets_by_position = |model: &ModelData, morph: &review_model::MorphData| {
         let mut out: Vec<([i32; 3], [i32; 3], [i32; 3])> = Vec::new();
         for (corner, &logical) in model.corner_to_logical.iter().enumerate() {
-            let range = morph.offsets[logical as usize] as usize
-                ..morph.offsets[logical as usize + 1] as usize;
-            for index in range {
+            for index in morph.entry_range(logical as usize) {
                 let quantize = |v: glam::Vec3| {
                     let q = (v * 1000.0).round();
                     [q.x as i32, q.y as i32, q.z as i32]
@@ -328,11 +336,11 @@ fn dual_quaternion_weights_skin_layers_and_blend_shapes_survive() {
             }
         }
         out.sort_unstable();
-        out.dedup();
         out
     };
     assert_eq!(
         offsets_by_position(&loaded, morph),
         offsets_by_position(&model, source_morph)
     );
+    assert_eq!(morph.position.len(), source_morph.position.len());
 }

@@ -14,11 +14,9 @@
 //! use here: it is 95 pieces of about twelve triangles each, every one of them
 //! too small to rebuild, so a Remesh hands it back untouched.)
 //!
-//! Each fixture test skips itself when its fixture or a vendored tree is absent,
-//! so a checkout without them still passes. `REVIEW_REQUIRE_FIXTURES=1` turns
-//! every skip into a failure.
-
-#![cfg(has_meshopt)]
+//! Each fixture test skips itself when its fixture is absent, so a checkout
+//! without them still passes. `REVIEW_REQUIRE_FIXTURES=1` turns every skip into a
+//! failure.
 
 use glam::{Quat, Vec2, Vec3};
 use review_model::ModelData;

@@ -43,7 +43,8 @@ written: export it as FBX, or write each level to its own file.
 For an FBX, from an FBX model, everything the operations did not change:
 
 - **Shape** - four-sided and many-sided faces survive wherever no operation
-  rebuilt the surface. A simplified level is written as triangles.
+  rebuilt the surface. A simplified level is written as triangles. The surface
+  stays in one piece across hard edges and UV seams, ready to be worked on.
 - **Materials** - just as they were, with their texture paths, embedded images
   and layered textures.
 - **Structure** - pivots, rotation orders, custom properties, lights, cameras,
@@ -55,6 +56,8 @@ For an FBX, from an FBX model, everything the operations did not change:
 
 For an FBX, from a glTF model:
 
+- **Shape** - triangles, as glTF has them. A glTF cuts the surface at every hard
+  edge and UV seam; the FBX joins it again, and the edges stay hard.
 - **Structure** - every node with its name and its own transform: groups,
   sockets and bones as well as meshes. A light or a camera becomes an empty in
   the same place.
@@ -98,7 +101,9 @@ only mentions things your model really had.
 
 A list of operations, with its per-object overrides and export settings, can
 be saved as a small preset file and loaded again later. That is what lets a
-team share one setup and reuse it across many models of the same kind.
+team share one setup and reuse it across many models of the same kind. To run a
+preset on a whole folder without opening each model, see
+[The command line tool](../command-line.md).
 
 A preset can name a setting your version doesn't have, because a newer version
 saved it or someone misspelt it in a text editor. The rest of the preset loads as

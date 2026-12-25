@@ -2,8 +2,6 @@
 //! did not. Each scene is written here as text, one with one of everything a
 //! file can lose and one with none, and the whole list of notes is compared.
 
-#![cfg(all(has_meshopt, has_ufbxw))]
-
 use std::path::Path;
 
 use review_model::{ModelData, SourceExtras};
@@ -89,7 +87,7 @@ fn special(id: u64, name: &str, kind: &str) -> String {
 /// A hidden quad with every layer FBX has, a loose point and a smooth preview,
 /// under an LOD group, beside a light, a camera and a rig control, with a
 /// see-through textured material, a display layer and a selection set.
-fn everything(dir: &Path) -> Option<(ModelData, SourceExtras)> {
+fn everything(dir: &Path) -> (ModelData, SourceExtras) {
     let mesh = format!(
         r#"	Geometry: 1000, "Geometry::Panel", "Mesh" {{
 		Vertices: *15 {{
@@ -168,9 +166,7 @@ fn an_fbx_says_what_each_kind_of_file_has_no_place_for() {
     use Lost::*;
 
     let dir = temp_dir("notes_everything");
-    let Some((source, extras)) = everything(&dir) else {
-        return;
-    };
+    let (source, extras) = everything(&dir);
     let of = |file_type, hierarchy| notes(&dir, &source, Some(&extras), file_type, hierarchy);
     assert_eq!(
         of(Fbx, Rebuild),
@@ -251,9 +247,7 @@ fn an_fbx_says_what_each_kind_of_file_has_no_place_for() {
 #[test]
 fn an_export_without_the_sources_properties_says_so() {
     let dir = temp_dir("notes_no_capture");
-    let Some((source, _)) = everything(&dir) else {
-        return;
-    };
+    let (source, _) = everything(&dir);
     let plain = ExportNote::PlainNodes {
         lost: vec![Lost::Lights, Lost::Cameras],
     };
@@ -303,10 +297,7 @@ fn a_plain_fbx_loses_nothing_but_its_quads() {
         (8001, 8000),
     ]);
     let dir = temp_dir("notes_plain_fbx");
-    let Some((source, extras)) = import(&dir, "plain", &scene(100.0, &objects, &connections))
-    else {
-        return;
-    };
+    let (source, extras) = import(&dir, "plain", &scene(100.0, &objects, &connections));
     for (file_type, hierarchy) in ALL {
         let expected: &[ExportNote] = match file_type {
             Fbx => &[],
@@ -347,10 +338,7 @@ fn a_part_can_be_hidden_by_itself_its_group_or_its_layer() {
         (2003, 0),
     ]);
     let dir = temp_dir("notes_hidden");
-    let Some((source, extras)) = import(&dir, "hidden", &scene(100.0, &objects, &connections))
-    else {
-        return;
-    };
+    let (source, extras) = import(&dir, "hidden", &scene(100.0, &objects, &connections));
     for (file_type, hierarchy) in ALL {
         let raised = notes(&dir, &source, Some(&extras), file_type, hierarchy);
         let told = raised.contains(&ExportNote::HiddenPartsShown { count: 3 });
@@ -375,9 +363,7 @@ fn a_part_scaled_to_zero_is_said_to_be_flat() {
         &objects,
         &links(&[(1000, 2000), (2000, 0), (1001, 2001), (2001, 2000)]),
     );
-    let Some((source, extras)) = import(&dir, "squashed", &text) else {
-        return;
-    };
+    let (source, extras) = import(&dir, "squashed", &text);
     let squashed = ExportNote::Squashed {
         node: "Hatch".to_owned(),
         count: 2,

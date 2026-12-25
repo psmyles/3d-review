@@ -91,7 +91,7 @@ fn every_panel_row_label_fits_its_column() {
     );
 }
 
-/// The four workspace segments share one fixed group, so each has a quarter of it.
+/// The workspace segments are all one width, so the longest word has to fit it.
 #[test]
 fn every_workspace_segment_fits_its_tile() {
     let ctx = styled_context();

@@ -50,8 +50,7 @@ pub(crate) struct FlyCam {
 
 impl FlyCam {
     /// Drop every held direction. Called wherever a drag ends, so a key still
-    /// down when the button comes up (or the pointer leaves) can't quietly arm
-    /// the next flight.
+    /// down when the button comes up can't quietly arm the next flight.
     pub(crate) fn release_all(&mut self) {
         self.keys = FlyKeys::default();
     }

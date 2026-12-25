@@ -39,7 +39,7 @@ the rest of the time it switches modes.
   a selection cannot wipe it out.
 - **`Esc`** clears the selection from anywhere.
 
-On Mac, use `Cmd` wherever this says `Ctrl`.
+On a Mac, use `Cmd` wherever this page says `Ctrl`.
 
 The Outliner takes the same two modifiers, so you can start a selection in one
 and finish it in the other. There is one difference, because a list has an order

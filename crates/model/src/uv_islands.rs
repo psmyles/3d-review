@@ -6,8 +6,8 @@
 //! apart: two faces stacked on the same UVs but on opposite sides of a model
 //! share no edge, so they are two islands.
 
-use crate::ModelData;
 use crate::topology::{EdgeUse, edge_uses, group_edge_uses, logical_ids};
+use crate::{ModelData, UnionFind};
 
 /// The UV grid two corners are compared on. A non-seam edge's two sides are one
 /// source UV element copied into two corners, so they normally agree bit for
@@ -68,14 +68,14 @@ pub fn uv_islands(model: &ModelData, channel: usize, skip_node: impl Fn(u32) -> 
         quantize(a.low) == quantize(b.low) && quantize(a.high) == quantize(b.high)
     };
 
-    let mut parent: Vec<u32> = (0..element_count as u32).collect();
+    let mut sets = UnionFind::new(element_count);
     for group in group_edge_uses(&mut edges) {
         // Manifold edges hold two uses, so the pairwise scan is effectively
         // constant.
         for (i, a) in group.iter().enumerate() {
             for b in &group[i + 1..] {
                 if continuous(a, b) {
-                    union(&mut parent, a.face, b.face);
+                    sets.union(a.face, b.face);
                 }
             }
         }
@@ -85,7 +85,7 @@ pub fn uv_islands(model: &ModelData, channel: usize, skip_node: impl Fn(u32) -> 
     let mut island = vec![0; element_count];
     let mut count = 0;
     for element in 0..element_count as u32 {
-        let root = find(&mut parent, element) as usize;
+        let root = sets.find(element) as usize;
         if root_island[root] == u32::MAX {
             root_island[root] = count;
             count += 1;
@@ -96,24 +96,6 @@ pub fn uv_islands(model: &ModelData, channel: usize, skip_node: impl Fn(u32) -> 
         island,
         count,
         by_triangle,
-    }
-}
-
-fn find(parent: &mut [u32], mut x: u32) -> u32 {
-    while parent[x as usize] != x {
-        let next = parent[parent[x as usize] as usize];
-        parent[x as usize] = next;
-        x = next;
-    }
-    x
-}
-
-fn union(parent: &mut [u32], a: u32, b: u32) {
-    let (ra, rb) = (find(parent, a), find(parent, b));
-    if ra != rb {
-        // Lower root wins so the result does not depend on edge order.
-        let (keep, merge) = if ra < rb { (ra, rb) } else { (rb, ra) };
-        parent[merge as usize] = keep;
     }
 }
 

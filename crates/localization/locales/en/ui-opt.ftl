@@ -19,11 +19,19 @@ ui-opt-move-down = Move down
     .description = Operations run from top to bottom, so this one will run later.
 ui-opt-remove-operation = Remove this operation
 ui-opt-one-lod-only = A stack can hold only one LOD operation
-ui-opt-save-preset = Save preset
+ui-opt-save-preset = Save preset...
     .description = Saves this list of operations, along with any per-object settings and
-        the export settings, to a small file you can share or reuse.
-ui-opt-load-preset = Load preset
+        the export settings, to a small file you can share or reuse. The review3d-cli
+        command can run it on any number of models.
+ui-opt-load-preset = Load preset...
     .description = Replaces this list with one loaded from a saved preset file.
+# The tooltips of Copy review3d-cli command (common-copy-command).
+ui-opt-command-ready = Copies a command that runs this list on this model without
+    opening 3D Review. Paste it into a terminal, or use it in a script.
+ui-opt-command-unsaved = Copies a command that runs this list on this model without
+    opening 3D Review. The command reads the list from a preset file, so you choose
+    where to save it first.
+ui-opt-command-not-yet = Open a model and add an operation first.
 
 ## The Inspector, retargeted
 

@@ -11,7 +11,6 @@
 //! the model they play on.
 
 use std::sync::Arc;
-use std::sync::atomic::AtomicU64;
 use std::time::Instant;
 
 use review_import::{
@@ -23,16 +22,13 @@ use review_ui::ActivityId;
 
 use super::parse::{ModelLoadProgress, StageClock, progress_message};
 use crate::events::UserEvent;
+use crate::jobs::{JobKind, Post, Worker};
 use crate::{App, keys, prof};
 
 /// What one load leaves to be measured once it is on screen.
 pub(super) struct MeasureJob {
-    /// The measure generation of the model on screen (`App::measure_generation`)
-    /// — not the load generation, which a request bumps before it is known to
-    /// succeed.
-    pub(super) generation: u64,
-    /// The loading card the request opened: the job's last message closes it.
-    pub(super) activity: ActivityId,
+    /// Whether [`Self::model`] is still the one on screen (`LoadQueue::model_token`).
+    pub(super) wanted: CancelToken,
     pub(super) model: Arc<ModelData>,
     /// `Some` when [`Self::model`] has just been put on screen: its source
     /// capture, pick BVH, own clip envelopes and stats table are measured too.
@@ -48,9 +44,8 @@ pub(super) struct MeasureJob {
 /// capture did not describe the model (nothing is kept, and the export says so).
 #[derive(Debug)]
 pub(crate) struct SourceExtrasReady {
-    /// Matched against the current measure generation exactly as
-    /// [`ModelMeasured`] is.
-    generation: u64,
+    /// Checked as [`ModelMeasured::wanted`] is.
+    wanted: CancelToken,
     extras: Result<Option<Arc<SourceExtras>>, ImportError>,
 }
 
@@ -70,73 +65,61 @@ pub(crate) enum ModelMeasurement {
     MeshGroups(Vec<MeshGroupStats>),
     /// The triangle BVH the viewport pick and the dimension labels query.
     SceneBvh(Arc<SceneBvh>),
-    /// The job is done: the loading card comes down. Exactly one message per
-    /// job ends it, this or [`Self::Cancelled`].
+    /// The job has ended, measured out or stopped: the loading card comes down.
+    /// Exactly one message per job ends it, this or [`Self::Failed`].
     Finished,
-    /// The job stopped because its load was superseded, or its card's Cancel
-    /// stopped it. Carries nothing to apply; it exists so the loading card still
-    /// comes down.
-    Cancelled,
+    /// The job broke off, and why.
+    Failed(String),
 }
 
 /// A measurement arriving from a measuring worker.
 #[derive(Debug)]
 pub(crate) struct ModelMeasured {
-    /// Matched against the current measure generation, so a measurement of a
-    /// model no longer on screen is dropped.
-    generation: u64,
+    /// Whether the model it describes is still the one on screen: if not, it is
+    /// dropped.
+    wanted: CancelToken,
     measurement: ModelMeasurement,
     /// The loading card this job's request opened.
     activity: ActivityId,
 }
 
-/// Where a job sends what it measures: through the event loop from a worker,
-/// or straight into a list when there is no event loop to post to.
-type Sink<'a> = &'a dyn Fn(UserEvent);
-
-/// Measure everything `job` asks for, sending each result as it lands.
-///
-/// `cancel` is the measure generation's: a new model supersedes every job at
-/// once. `stop` is this job's own, which its loading card's Cancel moves.
-fn run(job: MeasureJob, cancel: &CancelToken, stop: Option<&CancelToken>, send: Sink<'_>) {
+/// Measure everything `measure` asks for, posting each result as it lands, until the
+/// model leaves the screen. `job` is the token of its loading card, `activity`, whose
+/// Cancel stops only what the viewer can do without.
+fn run(measure: MeasureJob, activity: ActivityId, job: &CancelToken, post: Post<'_>) {
     let MeasureJob {
-        generation,
-        activity,
+        wanted,
         model,
         new_model,
         attached,
         started,
-    } = job;
+    } = measure;
     let measure_groups = new_model.is_some();
     let clock = StageClock::new(model.name.clone());
     let report = |stage: ImportStage| {
         clock.enter(stage);
-        send(UserEvent::ModelLoadProgress(ModelLoadProgress {
-            generation,
-            measuring: true,
+        post(UserEvent::ModelLoadProgress(ModelLoadProgress {
             message: progress_message(ImportProgress::stage(stage)),
             fraction: None,
             activity,
         }));
     };
     let measured = |measurement| {
-        send(UserEvent::ModelMeasured(Box::new(ModelMeasured {
-            generation,
+        post(UserEvent::ModelMeasured(Box::new(ModelMeasured {
+            wanted: wanted.clone(),
             measurement,
             activity,
         })));
     };
     // Checked before each stage below. Together they are the majority of a large
     // load — on a 2.8M-triangle scene the mesh groups alone are ~2.6 s — and none
-    // of it is worth doing once the user has opened something else. The worker
-    // still has to say it stopped, since that is what closes the loading card.
+    // of it is worth doing once the user has opened something else.
     let superseded = || {
-        if !cancel.is_cancelled() {
+        if !wanted.is_cancelled() {
             return false;
         }
         clock.finish();
         log::debug!("measuring {} superseded", model.name);
-        measured(ModelMeasurement::Cancelled);
         true
     };
     // The card's Cancel, which only the measurements nothing depends on obey:
@@ -148,12 +131,11 @@ fn run(job: MeasureJob, cancel: &CancelToken, stop: Option<&CancelToken>, send: 
         if superseded() {
             return true;
         }
-        if !stop.is_some_and(CancelToken::is_cancelled) {
+        if !job.is_cancelled() {
             return false;
         }
         clock.finish();
         log::debug!("measuring {} stopped from its card", model.name);
-        measured(ModelMeasurement::Cancelled);
         true
     };
 
@@ -165,8 +147,8 @@ fn run(job: MeasureJob, cancel: &CancelToken, stop: Option<&CancelToken>, send: 
             let _z = prof::zone!("Marshal Extras");
             report(ImportStage::Extras);
             let extras = pending.marshal(&model).map(|extras| extras.map(Arc::new));
-            send(UserEvent::SourceExtrasReady(Box::new(SourceExtrasReady {
-                generation,
+            post(UserEvent::SourceExtrasReady(Box::new(SourceExtrasReady {
+                wanted: wanted.clone(),
                 extras,
             })));
         }
@@ -218,65 +200,41 @@ fn run(job: MeasureJob, cancel: &CancelToken, stop: Option<&CancelToken>, send: 
         model.name,
         started.elapsed().as_secs_f64()
     );
-    measured(ModelMeasurement::Finished);
 }
 
 impl App {
-    /// Measure `job` on a worker thread — or in place, when there is no event
-    /// loop to post back to.
-    pub(super) fn spawn_measure(&mut self, job: MeasureJob) {
-        let cancel = CancelToken::new(Arc::clone(&self.measure_generation), job.generation);
-        let Some(proxy) = self.textures.proxy.clone() else {
-            let landed = std::cell::RefCell::new(Vec::new());
-            run(job, &cancel, None, &|event| landed.borrow_mut().push(event));
-            for event in landed.into_inner() {
-                match event {
-                    UserEvent::ModelMeasured(message) => self.handle_model_measured(*message),
-                    UserEvent::SourceExtrasReady(message) => {
-                        self.handle_source_extras_ready(*message);
-                    }
-                    _ => {}
-                }
-            }
-            return;
+    /// Measure on a worker thread, under the loading card `activity` its files were
+    /// read under, and with that card's token.
+    pub(super) fn spawn_measure(
+        &mut self,
+        measure: MeasureJob,
+        activity: ActivityId,
+        job: CancelToken,
+    ) {
+        self.jobs.becomes(activity, JobKind::Measure);
+        let wanted = measure.wanted.clone();
+        let ended = move |measurement| {
+            UserEvent::ModelMeasured(Box::new(ModelMeasured {
+                wanted,
+                measurement,
+                activity,
+            }))
         };
-        let activity = job.activity;
-        // This job's own stop, for its card's Cancel (`App::cancel_load`).
-        let counter = Arc::new(AtomicU64::new(0));
-        let stop = CancelToken::new(Arc::clone(&counter), 0);
-        self.loads.measuring.push((activity, counter));
-        let spawned = std::thread::Builder::new()
-            .name("model-measure".into())
-            .spawn(move || {
-                prof::thread_name("model-measure");
-                // A send failure only means the event loop has exited.
-                run(job, &cancel, Some(&stop), &|event| {
-                    let _ = proxy.send_event(event);
-                });
-            });
-        if let Err(error) = spawned {
-            // No worker, so nothing will close the card; the model stays on screen
-            // unmeasured, which every consumer already reads as "not yet".
-            log::error!("could not start the measuring thread: {error}");
-            self.loads.measuring.retain(|(card, _)| *card != activity);
-            self.notifications.end_activity(activity);
-        }
+        let failed = {
+            let ended = ended.clone();
+            move |reason| ended(ModelMeasurement::Failed(reason))
+        };
+        let run = move |post: Post<'_>| {
+            run(measure, activity, &job, post);
+            ended(ModelMeasurement::Finished)
+        };
+        self.spawn_job(Worker::Thread("model-measure"), run, failed);
     }
 
     /// Fold one deferred measurement into the UI. The model it describes is
-    /// already on screen; a measurement whose generation has been superseded is
-    /// dropped, but the message that ends a job still brings its card down.
+    /// already on screen; a measurement of one no longer there is dropped.
     pub(crate) fn handle_model_measured(&mut self, message: ModelMeasured) {
-        if matches!(
-            message.measurement,
-            ModelMeasurement::Finished | ModelMeasurement::Cancelled
-        ) {
-            self.loads
-                .measuring
-                .retain(|(card, _)| *card != message.activity);
-            self.notifications.end_activity(message.activity);
-        }
-        if message.generation != self.measure_generation() {
+        if message.wanted.is_cancelled() {
             return;
         }
         match message.measurement {
@@ -292,16 +250,22 @@ impl App {
             // Until this lands the viewport cannot be picked and the dimension
             // labels do not occlude; both simply start working when it does.
             ModelMeasurement::SceneBvh(bvh) => self.scene_bvh = Some(bvh),
-            ModelMeasurement::Finished | ModelMeasurement::Cancelled => {}
+            ModelMeasurement::Finished => self.end_job(message.activity),
+            ModelMeasurement::Failed(detail) => {
+                self.end_job(message.activity);
+                self.notifications
+                    .warning(keys::app_notifications::couldnt_measure(detail));
+                // Whether it had got to the capture or not, none is coming any more.
+                self.audit_capture_settled();
+            }
         }
         self.request_redraw();
     }
 
-    /// Keep the source-property capture of the model on screen. A capture whose
-    /// generation has been superseded describes a model no longer shown and is
-    /// dropped.
+    /// Keep the source-property capture of the model on screen. A capture of a
+    /// model no longer shown is dropped.
     pub(crate) fn handle_source_extras_ready(&mut self, message: SourceExtrasReady) {
-        if message.generation != self.measure_generation() {
+        if message.wanted.is_cancelled() {
             return;
         }
         // Landed or failed, the capture has settled: the audit can run now
@@ -331,6 +295,50 @@ impl App {
                         error.to_string(),
                     ));
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::jobs::JobKind;
+    use crate::test_scene::{Paint, Part, TestScene, viewer};
+
+    use super::*;
+
+    /// The loading card's Cancel comes once the model is on screen. The export, the
+    /// audit and every click on the model wait for the capture and the pick index, so
+    /// those are made all the same, and the rest is left out.
+    #[test]
+    fn a_model_whose_measuring_is_cancelled_can_still_be_picked_and_exported() {
+        let scene = TestScene::new("measure_cancelled");
+        scene.export(
+            &[Part("Body", None, "Wood")],
+            &[Paint("Wood", [0.5; 3], None)],
+        );
+        for cancelled in [false, true] {
+            let mut app = viewer();
+            let (activity, job) = app.begin_job(JobKind::Read, "");
+            if cancelled {
+                app.cancel_job(activity);
+            }
+            let staged = review_import::load_model_staged(scene.model(), &|_| {});
+            let staged = staged.expect("the test scene opens");
+            app.scene_model = Arc::new(staged.model);
+            app.spawn_measure(
+                MeasureJob {
+                    wanted: app.loads.model_token(),
+                    model: Arc::clone(&app.scene_model),
+                    new_model: Some(staged.extras),
+                    attached: Vec::new(),
+                    started: Instant::now(),
+                },
+                activity,
+                job,
+            );
+            assert!(app.scene_bvh.is_some() && app.scene_extras.is_some());
+            assert_eq!(app.ui.stats.gpu_vertex_count == 0, cancelled);
+            assert_eq!(app.jobs.count(JobKind::Measure), 0);
         }
     }
 }

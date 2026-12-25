@@ -5,6 +5,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use review_optimize::preset;
+use review_ui::SavedFile;
 
 use super::*;
 use crate::last_used::LastUsed;
@@ -59,7 +60,10 @@ impl App {
     /// export captures its chain: the chrome keeps running behind the dialog, so
     /// the stack the user was looking at when they clicked Save is the one that
     /// gets written, not whatever it has become by the time they choose a name.
-    pub(super) fn save_opt_preset(&mut self) {
+    ///
+    /// With `copy_command`, the `review3d-cli` command that runs the preset is on
+    /// the clipboard once it is saved.
+    pub(crate) fn save_opt_preset(&mut self, copy_command: bool) {
         // Per-object overrides address node *indices*, which mean nothing in
         // another file. Record the name of each one's object on the way out so
         // the preset can be rebound wherever it is loaded; the live stack keeps
@@ -76,28 +80,42 @@ impl App {
                 return;
             }
         };
-        self.ask(Dialog::SavePreset { json });
+        self.ask(Dialog::SavePreset {
+            json,
+            stack: Arc::clone(&self.ui.opt.stack),
+            copy_command,
+        });
     }
 
-    /// Write a serialized preset to the chosen path.
+    /// Write a serialized preset to the chosen path. `stack` is what it was made
+    /// from. Returns whether it was written.
     ///
     /// Replaced rather than overwritten (`write_bytes_replacing`): saving over an
     /// existing preset truncates it before the first byte lands, so a failure
     /// halfway through would cost the user the setup they were replacing as well
     /// as the one they were saving.
-    pub(crate) fn write_opt_preset(&mut self, path: &Path, json: &str) {
+    pub(crate) fn write_opt_preset(
+        &mut self,
+        path: &Path,
+        json: &str,
+        stack: Arc<OptStack>,
+    ) -> bool {
         match review_optimize::write_bytes_replacing(path, json) {
-            Ok(()) => self
-                .notifications
-                .success(keys::app_notifications::preset_saved(
-                    crate::loading::file_label(path),
-                )),
+            Ok(()) => {
+                self.ui.opt.saved = Some(SavedFile::new(path.to_owned(), stack));
+                self.notifications
+                    .success(keys::app_notifications::preset_saved(
+                        crate::loading::file_label(path),
+                    ));
+                true
+            }
             Err(error) => {
                 log::error!("preset save failed {}: {error}", path.display());
                 self.notifications
                     .error(keys::app_notifications::couldnt_save(
                         crate::loading::file_label(path),
                     ));
+                false
             }
         }
     }
@@ -137,7 +155,9 @@ impl App {
         // has no unambiguous answer for.
         let report = stack.rebind_to_model(&self.scene_model.nodes);
 
-        self.ui.opt.set_stack(Arc::new(stack));
+        let stack = Arc::new(stack);
+        self.ui.opt.saved = Some(SavedFile::new(path.to_owned(), Arc::clone(&stack)));
+        self.ui.opt.set_stack(stack);
         self.schedule_reprocess();
         self.redraw.requested = true;
 

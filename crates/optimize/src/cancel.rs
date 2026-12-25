@@ -31,9 +31,10 @@
 //! ## How fine it can be
 //!
 //! Checks sit wherever the run is between units of work: between operations,
-//! between LOD levels, between assembled levels, per submesh in a simplify, per
-//! vertex chunk in an AO bake, per object in a rebuild, and between the stages
-//! of one object's rebuild.
+//! between LOD levels, between assembled levels, per submesh in an edit, per
+//! object in a simplify and per candidate a quality limit tries, per vertex chunk
+//! in an AO bake and in a bake read back from the original, per object in a
+//! rebuild, and between the stages of one object's rebuild.
 //!
 //! Inside a Remesh object the floor is **one pass**. `remesh::solve` checks
 //! between every stage, and the stages that iterate check again between their

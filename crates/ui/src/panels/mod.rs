@@ -12,6 +12,7 @@ mod bounding_box;
 mod buffer_view;
 mod camera;
 mod colliders;
+mod copy_command;
 mod environment;
 mod gtao;
 pub(crate) mod inspector;

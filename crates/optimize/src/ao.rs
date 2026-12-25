@@ -66,9 +66,10 @@ use review_model::naming::node_lod;
 use review_model::triangle_positions;
 use review_model::{Bounds, Bvh, ModelData, Vertex};
 
+use crate::parallel;
 use crate::process::{is_excluded, resolve_op};
 use crate::stack::{AoTarget, BakeAoParams, OpInstance, OpKind, OptStack};
-use crate::submesh::Submesh;
+use crate::submesh::{Submesh, joined};
 
 /// Vertices per job in the thread-scope work list — small enough to balance
 /// uneven submesh sizes across workers, large enough that job bookkeeping is
@@ -267,31 +268,11 @@ pub(crate) fn bake_submeshes(
         return;
     }
 
-    // Deal the jobs round-robin into per-worker buckets *before* spawning: no
-    // shared queue, no atomics, and the fixed chunk size keeps the static
-    // partition balanced. Scheduling cannot affect the result — each vertex is
-    // a pure function of its own bits.
-    let workers = std::thread::available_parallelism()
-        .map_or(1, std::num::NonZero::get)
-        .min(jobs.len());
-    let mut buckets: Vec<Vec<(&mut [Vertex], BakeAoParams, &OccluderScene)>> =
-        (0..workers).map(|_| Vec::new()).collect();
-    for (slot, job) in jobs.into_iter().enumerate() {
-        buckets[slot % workers].push(job);
-    }
-    std::thread::scope(|scope| {
-        for bucket in buckets {
-            scope.spawn(move || {
-                for (chunk, params, scene) in bucket {
-                    // Per chunk, so a superseded bake stops within one chunk's
-                    // worth of rays rather than finishing the whole scene.
-                    if crate::cancel::cancelled(cancel) {
-                        return;
-                    }
-                    bake_chunk(chunk, &params, scene);
-                }
-            });
-        }
+    // A superseded bake stops within one chunk's worth of rays rather than
+    // finishing the whole scene.
+    let threads = parallel::default_threads();
+    parallel::share(jobs, threads, cancel, |(chunk, params, scene)| {
+        bake_chunk(chunk, &params, scene);
     });
 }
 
@@ -309,34 +290,24 @@ fn occluder_scene(
     hidden_nodes: &[u32],
     group: Option<u32>,
 ) -> OccluderScene {
-    let members = || {
-        submeshes
-            .iter()
-            .zip(piece_lods)
-            .filter(|(piece, lod)| {
-                !hidden_nodes.contains(&piece.node)
-                    && match (**lod, group) {
-                        (None, _) => true,
-                        (Some(lod), Some(group)) => lod == group,
-                        // Only a hidden piece can reach this: a `None` group
-                        // means no visible piece carries a suffix.
-                        (Some(_), None) => false,
-                    }
-            })
-            .map(|(piece, _)| piece)
-    };
-    let total_vertices: usize = members().map(|piece| piece.vertices.len()).sum();
-    let total_indices: usize = members().map(|piece| piece.indices.len()).sum();
-    let mut vertices = Vec::with_capacity(total_vertices);
-    let mut indices = Vec::with_capacity(total_indices);
-    for piece in members() {
-        let base = vertices.len() as u32;
-        vertices.extend_from_slice(&piece.vertices);
-        indices.extend(piece.indices.iter().map(|&index| base + index));
-    }
+    let members = submeshes
+        .iter()
+        .zip(piece_lods)
+        .filter(|(piece, lod)| {
+            !hidden_nodes.contains(&piece.node)
+                && match (**lod, group) {
+                    (None, _) => true,
+                    (Some(lod), Some(group)) => lod == group,
+                    // Only a hidden piece can reach this: a `None` group
+                    // means no visible piece carries a suffix.
+                    (Some(_), None) => false,
+                }
+        })
+        .map(|(piece, _)| piece);
+    let occluders = joined(members);
 
     let mut bounds = Bounds::EMPTY;
-    for vertex in &vertices {
+    for vertex in &occluders.vertices {
         bounds.include_point(vertex.position);
     }
     let radius = if bounds.is_empty() {
@@ -345,11 +316,6 @@ fn occluder_scene(
         bounds.radius()
     };
 
-    let occluders = ModelData {
-        vertices,
-        indices,
-        ..Default::default()
-    };
     let bvh = Bvh::build(&occluders);
     let adjacency = CornerAdjacency::build(&occluders);
     // Scale-aware self-intersection bias: models are normalized to meters but

@@ -30,8 +30,8 @@ under.
 **The gate is `scripts/check.ps1` (or `.sh`); run it before calling a change
 done.** It runs fmt, clippy (the workspace, and `review-render` with its `bake`
 feature, which nothing else compiles), the tests with `REVIEW_REQUIRE_FIXTURES=1`
-— so a suite that cannot find its fixture or vendored tree *fails* rather than
-printing "skipping" — and the shader bytecode check. Every build is `--locked`.
+— so a suite that cannot find its fixture *fails* rather than printing
+"skipping" — and the shader bytecode check. Every build is `--locked`.
 
 **GitHub runs the same scripts on Windows, macOS and Linux**, for every push to
 `main` and every pull request (`.github/workflows/check.yml`), because no one
@@ -53,7 +53,7 @@ cube could not: `tests/real_models.rs` (welds, LOD targets, per-triangle tag
 survival, exclusions) and `tests/export_round_trip.rs`, which checks every written
 FBX by **reading it back** through the vendored ufbx reader — the writer's own
 return value only proves it did not error. Each test skips itself when its fixture
-or a vendored tree is absent. `tests/remesh.rs` and `tests/remesh_fidelity.rs`
+is absent. `tests/remesh.rs` and `tests/remesh_fidelity.rs`
 are the Remesh pair — see [Remesh](#remesh) for why validity alone is not enough.
 
 **A fixture that leaves the repo takes its tests' meaning with it.** The
@@ -77,8 +77,8 @@ can change without a change here. Asked for without the variable, they fail
 rather than skip. Everything else uses the committed fixtures.
 
 **The output's bytes are pinned across OSes** (D27). `review-cli`'s
-`tests/determinism.rs` runs `optimize` through four stacks over the committed
-fixtures, and compares every file's SHA-256 with `tests/determinism.sha256`.
+`tests/determinism.rs` runs `optimize` over the committed fixtures, through stacks
+that between them hold every operation, and compares every file's SHA-256 with `tests/determinism.sha256`.
 The hashes were recorded on one OS and are checked on the others, so a failure
 on one machine only is two toolchains rounding differently: find the operation
 the named files share and make it agree, rather than re-recording. Both
@@ -824,9 +824,27 @@ array* — so vertex-mapped values become `ByVertice` + `IndexToDirect` with a
 per-control-point index. That is legal FBX that no reader assuming an indexed
 UV or colour layer is per polygon vertex can load: Unity rejects the mesh with
 "has invalid UV coordinates" / "invalid vertex Colors" and blames the exporting
-tool. `export_bridge.c` therefore uses the `*_indexed` setters with the mesh's own
-index buffer. Normals are unaffected — their layer forbids indices, so they stay
-vertex-mapped and `Direct`.
+tool. `export_bridge.c` therefore uses the `*_indexed` setters with an index per
+corner. The normal, tangent and binormal layers forbid indices, so those are
+`Direct`: one per control point where no point has several, else one per corner.
+
+### An FBX has one control point per point of the surface
+
+A processed level has a vertex per combination of position, normal, UV and colour,
+24 for a cube, and written one control point each, every hard edge and UV seam
+opens in Maya or Blender as a tear: the edge is two borders, a smooth or a bevel
+stops there, a skin has the point's weights twice. `export/points.rs` says which
+vertices are one point, and three things about it are not obvious:
+
+- **The file's own points win over places.** `LevelCarry::source_corner` leads back
+  to the FBX control point, and two points at one place stay two: artists leave
+  seams open on purpose. A glTF's vertices, and those of a rebuilt surface, have
+  nothing but their places, and are joined over the edges two faces share.
+- **Never weld by place alone.** It puts a two-sided card's back on the points of
+  its front, and Blender's importer throws one of two faces on the same points away.
+- **A UV entry belongs to one point.** Maya and 3ds Max join UVs by the *entry* the
+  corners name, not by its value: an entry per vertex cuts the UVs at every hard
+  edge, and an entry per distinct value sews overlapping islands together.
 
 ### Recovering from a malformed index drops the whole triangle, never one corner
 
@@ -1018,8 +1036,7 @@ triangles and in-range indices, exact stream lengths, a voxel resolution in
 `4..=256`, a crease angle in `[0, π]`, non-negative smoothing, and only the
 documented option bits (`meshopt_remesh` keeps a private debug bit at `1 << 30`).
 Each `// SAFETY:` comment names the asserts it satisfies. Do the same for any new
-binding, and extend `MESHOPT_BOUND` in `build.rs`, which is what turns a changed
-upstream signature into a build error rather than an ABI mismatch.
+binding.
 
 ### Normals and tangents are per corner; the split happens on the pieces
 
@@ -1708,7 +1725,7 @@ gone.
   So an import is a step and its pixels are not, and there is one decode of a
   file in the whole history. A texture taken out of the scene is still in the
   steps before that, so the watcher answers for those too
-  (`UndoStack::texture_paths`), or Undo would bring it back as it was.
+  (`UndoStack::holds_texture`), or Undo would bring it back as it was.
 - **Bound the history by what it keeps alive, not by steps.** Thirty 4K textures
   tried on and taken off again are 2.5 GB in thirty steps. `UNDO_BYTES` counts
   every image and material table once, leaving out what is on screen anyway.
@@ -1742,13 +1759,13 @@ finds the model's file still exactly so is dropped (`App::reload_if_due`).
 - The event can come first, so a change waits while an export that writes the
   model is still running (`App::exporting_over`).
 
-### Two load generations, not one
+### Opening a file does not stop the measuring of the model on screen
 
-`model_load_generation` cancels parses and is bumped the moment a request is
-made. `measure_generation` cancels the on-screen model's measuring and is bumped
-only when a model actually replaces it. One counter for both left a model
-unmeasured for the rest of the session — no pick BVH, no capture, no audit, no
-clip envelopes — whenever an open failed.
+A request stops the parse before it the moment it is made, but the measuring of
+the model on screen only when it has a model to put in its place
+(`LoadQueue::model_token`). Stopped together, whenever an open failed the model
+that stayed was left unmeasured for the rest of the session — no pick BVH, no
+capture, no audit, no clip envelopes.
 
 ### An Opt preview has its own revision
 
@@ -1840,10 +1857,11 @@ It is a Perl script macOS ships and Fedora does not. The scripts that hash
 It can land one unit in the last place away from the number it read. The
 `--staged` cache stores each model's findings as JSON and hands them back as the
 next run's results, so a cached run's figures differed from the fresh run's in
-their last digit (`0.9209926312659023` against `...024`) until `review3d-cli`
-switched on serde_json's `float_roundtrip`. Anything that writes a value as JSON
-and compares or republishes what it reads back needs the same feature, as the FBX
-export does for the numbers in a glTF's `extras`.
+their last digit (`0.9209926312659023` against `...024`) without serde_json's
+`float_roundtrip`. Anything that writes a value as JSON and compares or
+republishes what it reads back needs it, as the FBX export does for the numbers
+in a glTF's `extras`. It is on in the workspace's `Cargo.toml`, so for every
+crate.
 
 ### The static CRT lives in `.cargo/config.toml`, and `RUSTFLAGS` replaces it
 

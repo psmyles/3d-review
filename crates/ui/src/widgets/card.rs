@@ -4,7 +4,7 @@
 use crate::theme::{color, font, size};
 
 /// A floating stats-style overlay card anchored bottom-left above the status
-/// bar: the shared `Area` + framed card (translucent fill, hairline border,
+/// bar: the shared `Area` + framed card (dark fill, hairline border,
 /// fixed width) used by the model-stats and texture-stats panels so their look
 /// can't drift apart.
 pub(crate) fn stats_overlay_card(

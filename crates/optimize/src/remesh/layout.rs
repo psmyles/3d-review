@@ -124,7 +124,7 @@ fn lead_corner(output: &RemeshOutput, corners: &[u32]) -> Option<usize> {
 
 /// A position's exact bits, as a sort key.
 ///
-/// Not [`super::weld::position_key`], which reads `-0.0` as `+0.0`: that is
+/// Not [`review_model::topology::position_key`], which reads `-0.0` as `+0.0`: that is
 /// right for deciding two corners are one point and wrong for ordering them,
 /// where every distinct bit pattern has to sort apart or a tie falls back to the
 /// order the rebuild emitted its faces in - the very thing this module removes.
