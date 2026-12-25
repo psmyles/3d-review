@@ -2,8 +2,6 @@
 //! did not. Each scene is written here as text, one with one of everything a
 //! file can lose and one with none, and the whole list of notes is compared.
 
-#![cfg(all(has_meshopt, has_ufbxw))]
-
 use std::path::Path;
 
 use review_model::{ModelData, SourceExtras};

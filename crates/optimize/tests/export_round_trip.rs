@@ -6,8 +6,6 @@
 //! real FBX reader recovers the mesh — which is also what catches a breaking
 //! change when the vendored copy is refreshed.
 
-#![cfg(all(has_meshopt, has_ufbxw))]
-
 use review_model::ModelData;
 use review_optimize::{
     AoQuality, AoTarget, BakeAoParams, ExportOptions, FbxFormat, HierarchyMode, LodLevel,

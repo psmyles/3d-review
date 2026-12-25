@@ -5,8 +5,6 @@
 //! bounds check cannot see: the geometry round-trips either way, and it is the
 //! posed mesh that breaks, so the matrices are compared numerically.
 
-#![cfg(all(has_meshopt, has_ufbxw))]
-
 use review_model::ModelData;
 use review_optimize::{
     FbxFormat, LodLevel, OpKind, OptStack, ReduceParams, SimplifySettings, WeldParams,

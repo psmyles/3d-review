@@ -5,8 +5,6 @@
 //! Written like that, every hard edge and every UV seam opens in Maya or Blender
 //! as a tear.
 
-#![cfg(all(has_meshopt, has_ufbxw))]
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 

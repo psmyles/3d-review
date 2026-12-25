@@ -1426,7 +1426,7 @@ line and a terminal's, not the viewer's chrome.
 | `third_party/ufbx-write` | `ufbx_write.c` / `.h` — the Opt FBX export. **Patched** (`review.patch`, listed in `NOTICE.txt`): property flags + explicit values, the `Null` attribute, topology layers, LOD groups + layered textures, curve nodes with only the curves asked for |
 | `vendor/sokol-rust` | The graphics API bindings |
 
-The first three are compiled only if present, and the workspace still builds
+The first two are compiled only if present, and the workspace still builds
 without them; the dependent features report themselves unavailable.
 
 ---

@@ -4,8 +4,6 @@
 //! viewer plays, which are derived), the display layers and selection sets, and
 //! the synthetic stack ufbx_write seeds every scene with.
 
-#![cfg(all(has_meshopt, has_ufbxw))]
-
 use review_model::extras::ElementRef;
 use review_model::{ModelData, SourceExtras};
 use review_optimize::FbxFormat;
