@@ -418,6 +418,13 @@ impl Swapchain {
     /// `Present` instead. An offscreen backbuffer waits on nothing and leaves `sc`
     /// alone: its pass attaches the image instead ([`Self::pass_attachment`]).
     pub(crate) fn acquire(&mut self, sc: &mut sg::Swapchain) -> bool {
+        #[cfg_attr(
+            not(feature = "headless"),
+            expect(
+                clippy::infallible_destructuring_match,
+                reason = "the window is the only surface without the headless feature"
+            )
+        )]
         let window = match &mut self.surface {
             Surface::Window(window) => window,
             #[cfg(feature = "headless")]
@@ -462,6 +469,13 @@ impl Swapchain {
     /// There is no `DeviceLost` to report: Metal has no device-removed HRESULT, and a
     /// GPU fault kills the process rather than handing back a status.
     pub(crate) fn present(&mut self, vsync: bool) -> PresentStatus {
+        #[cfg_attr(
+            not(feature = "headless"),
+            expect(
+                clippy::infallible_destructuring_match,
+                reason = "the window is the only surface without the headless feature"
+            )
+        )]
         let window = match &mut self.surface {
             Surface::Window(window) => window,
             // Nothing to show it on; the frame stays in the image for `read_back`.

@@ -44,6 +44,12 @@
 //! decodes the PNG nor builds the chain. Unlike the shaders that needs no external
 //! tool, so it runs on every host and nothing it produces is committed.
 
+// intel_tex_2's prebuilt ISPC kernels carry no platform load command, so Apple's linker
+// says it is assuming macOS for them, on every build. It assumes right, and 0.5.0 is the
+// latest release. Crate-wide because the lint takes no narrower scope, and it hides only
+// what linking this build script prints.
+#![cfg_attr(target_os = "macos", allow(linker_messages))]
+
 #[cfg(any(windows, target_os = "macos"))]
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

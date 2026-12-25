@@ -13,6 +13,9 @@
 //! is freshness-gated — it only invokes this when a baked `.bin` is missing or older
 //! than something that determines its bytes.
 
+// intel_tex_2's prebuilt kernels carry no platform load command (see `build.rs`).
+#![cfg_attr(target_os = "macos", allow(linker_messages))]
+
 /// Everything the bake logs, to stderr. The viewer's logger lives in `app`, which
 /// this tool does not link; without one, sokol's validation messages - the whole
 /// point of reproducing a bad bake in debug - would go nowhere.
