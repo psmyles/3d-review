@@ -726,6 +726,7 @@ impl Renderer {
             Some(tex) => tex,
             None => self.tex.insert(TexGpu::new()?),
         };
-        tex.render(frame, image, background)
+        tex.render(frame, image, background);
+        Ok(())
     }
 }

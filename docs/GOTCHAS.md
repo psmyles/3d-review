@@ -77,8 +77,8 @@ can change without a change here. Asked for without the variable, they fail
 rather than skip. Everything else uses the committed fixtures.
 
 **The output's bytes are pinned across OSes** (D27). `review-cli`'s
-`tests/determinism.rs` runs `optimize` through four stacks over the committed
-fixtures, and compares every file's SHA-256 with `tests/determinism.sha256`.
+`tests/determinism.rs` runs `optimize` over the committed fixtures, through stacks
+that between them hold every operation, and compares every file's SHA-256 with `tests/determinism.sha256`.
 The hashes were recorded on one OS and are checked on the others, so a failure
 on one machine only is two toolchains rounding differently: find the operation
 the named files share and make it agree, rather than re-recording. Both
@@ -572,7 +572,8 @@ drops the levels above `max_image_size_2d` from the image's chain and makes the
 first that fits the base. An upload that is refused all the same, for want of
 memory, costs that texture alone: the slot draws its fallback, the refusal is
 remembered for as long as the decoded image is, so nothing retries it, and
-`Renderer::take_refused_textures` names the file once for the viewer's notice.
+`Renderer::take_refused_textures` names the file once for the viewer's notice. The
+UV and Tex viewports treat the picture they were asked to show the same way.
 
 ---
 
