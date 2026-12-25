@@ -135,8 +135,9 @@ happens to point, so one inverted part turns a whole region inside out.
 This uses the **winding number** instead: how much of the surface, in total,
 wraps around the point. It is 1 inside a closed shape and 0 outside, 2 where two
 parts overlap - which still reads as solid, which is the whole trick - and it
-sags gently rather than flipping where the model has a hole. A model with a
-missing face, a part turned inside out or fifty overlapping boxes all wrap
+sags gently rather than flipping where the model has a hole. A closed part that
+faces in is turned around before the measuring starts. So a model with a missing
+face, one with a part turned inside out, or fifty overlapping boxes all wrap
 correctly, without being repaired first.
 
 ## What comes out

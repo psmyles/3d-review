@@ -213,6 +213,75 @@ fn a_solid_object_comes_back_solid() {
     }
 }
 
+/// `model` without the triangles lying wholly at `height` or above: boxes with
+/// their tops taken off.
+fn without_tops(model: &ModelData, height: f32) -> ModelData {
+    let mut model = model.clone();
+    let tops: Vec<usize> = (0..model.indices.len() / 3)
+        .filter(|&triangle| {
+            model.indices[triangle * 3..][..3]
+                .iter()
+                .all(|&corner| model.vertices[corner as usize].position.y >= height)
+        })
+        .collect();
+    for &top in tops.iter().rev() {
+        model.indices.drain(top * 3..top * 3 + 3);
+        model.triangles.node.remove(top);
+        model.triangles.material.remove(top);
+        model.triangles.to_face.remove(top);
+    }
+    model
+}
+
+/// A part modelled inside out is as solid as the rest: on its own, and where it
+/// runs into another. The inside of a cup faces in too, and is not one: it is
+/// open, and the cup stays a cup.
+#[test]
+fn a_part_turned_inside_out_is_as_solid_as_the_rest() {
+    let turned = |model: &ModelData, from: usize, to: usize| -> ModelData {
+        let mut model = model.clone();
+        for triangle in &mut model.indices.as_chunks_mut::<3>().0[from..to] {
+            triangle.swap(1, 2);
+        }
+        for vertex in &mut model.vertices[from * 2..to * 2] {
+            vertex.normal = -vertex.normal;
+        }
+        model
+    };
+    let wrapped = |model: &ModelData| {
+        let result = run(model, &wrap_stack(ShrinkwrapParams::default()));
+        assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+        let level = result.lods.into_iter().next().expect("a level").model;
+        assert_closed_per_node(&level, "the wrap");
+        volume(&level)
+    };
+    let two = one_object_of(&[
+        (Vec3::ZERO, Vec3::new(1.0, 0.6, 0.8)),
+        (Vec3::new(0.7, 0.3, 0.2), Vec3::new(1.5, 1.4, 0.7)),
+    ]);
+    let solid = wrapped(&two);
+    for (label, from, to) in [("one part", 12, 24), ("the whole object", 0, 24)] {
+        let held = wrapped(&turned(&two, from, to));
+        assert!(
+            (held / solid - 1.0).abs() < 0.001,
+            "{label} inside out: {held:.4} of {solid:.4} cubic meters"
+        );
+    }
+
+    // A square cup: an outer box and an inner one, both without their top, the
+    // inner facing into the cup, and a gap between their rims.
+    let cup = one_object_of(&[
+        (Vec3::ZERO, Vec3::ONE),
+        (Vec3::splat(0.2), Vec3::new(0.8, 1.001, 0.8)),
+    ]);
+    let cup = without_tops(&turned(&cup, 12, 24), 1.0);
+    let held = wrapped(&cup);
+    assert!(
+        (0.69..0.73).contains(&held),
+        "a cup of 0.71 cubic meters of wall holds {held:.3}"
+    );
+}
+
 /// Every chunk of a real wall comes back closed: 94 irregular pieces with faces
 /// flat to the axes, standing up to a few meters from the origin.
 #[test]
