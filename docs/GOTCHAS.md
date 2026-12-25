@@ -1547,13 +1547,15 @@ save then writes over the user's on disk. Every load goes through
 ### What comes from a file is never an undo step
 
 A model opened again because its file changed keeps its review and its undo
-history, and a model's own textures land a moment after it. Neither is an edit,
-but a step holds whole tables — every material, the whole texture pool — so one
-recorded before either would bring the old file back with it: the previous
-version's colours on materials nobody touched, or no textures at all. So nothing
-is recorded, and **every step is written over onto the file as it is now**
-(`app/undo/carry.rs`), the state on screen included. Undo then always lands on a
-state of the model on screen, and never on something of a version that is gone.
+history, a model's own textures land a moment after it, and a texture is read
+again each time it is saved. None of these is an edit, but a step holds whole
+tables — every material, the whole texture pool — so one recorded before them
+would bring the old file back with it: the previous version's colours on
+materials nobody touched, no textures at all, or pixels painted over since. So
+nothing is recorded, and **every step is written over onto the file as it is
+now** (`app/undo/carry.rs`), the state on screen included. Undo then always lands
+on a state of the model on screen, and never on something of a version that is
+gone.
 
 - **An edit is what differs from the file.** `App::file_materials` is the table
   the file gives on its own. A value equal to it was never edited and becomes
@@ -1565,6 +1567,14 @@ state of the model on screen, and never on something of a version that is gone.
   settings are attached by. Never match by position, however alike the two look.
 - **What has nowhere to go leaves every step**, and what it was is named on one
   card. A step that then changes nothing goes too, or Undo would seem broken.
+- **A texture's pixels are the file's; that it is in the pool is the user's.**
+  So an import is a step and its pixels are not, and there is one decode of a
+  file in the whole history. A texture taken out of the scene is still in the
+  steps before that, so the watcher answers for those too
+  (`UndoStack::texture_paths`), or Undo would bring it back as it was.
+- **Bound the history by what it keeps alive, not by steps.** Thirty 4K textures
+  tried on and taken off again are 2.5 GB in thirty steps. `UNDO_BYTES` counts
+  every image and material table once, leaving out what is on screen anyway.
 - A new field of `EditSnapshot` that indexes the model has to be moved in
   `carry_to_model`. `same_state` takes the snapshot apart field by field, so the
   compiler stops at a new one.

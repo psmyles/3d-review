@@ -10,8 +10,9 @@
 //! step.** Each step, the state on screen included, is written over onto the
 //! file as it is now, so it is always a step about the model on screen, and
 //! Undo can never bring back something of a version that is gone. That holds for
-//! the model opened again ([`App::carry_review`]) and for its own textures,
-//! which land a moment after it ([`App::set_file_textures`]).
+//! the model opened again ([`App::carry_review`]), for its own textures, which
+//! land a moment after it ([`App::set_file_textures`]), and for any texture read
+//! again because it was saved ([`App::show_texture_file`]).
 //!
 //! **An edit is what differs from the file.** A step holds a whole material
 //! table, the file's values and the user's side by side. [`FileMaterials`] is
@@ -22,6 +23,7 @@
 //! done to one that is gone leaves the history with it, and is named on a card
 //! ([`App::dropped_edits`]).
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -52,12 +54,52 @@ pub(crate) struct FileMaterials {
 type NamedImage = (PathBuf, Arc<DecodedImage>);
 
 impl UndoStack {
-    /// Every step of the history, the current state among them.
+    /// Every step of the history, the current state among them, and the one a
+    /// drag in progress started from.
     fn steps_mut(&mut self) -> impl Iterator<Item = &mut EditSnapshot> {
         self.undo
             .iter_mut()
             .chain(&mut self.redo)
+            .chain(&mut self.drag_open)
             .chain(std::iter::once(&mut self.baseline))
+    }
+
+    /// Every texture some step holds, the current state's among them.
+    pub(crate) fn texture_paths(&self) -> HashSet<&PathBuf> {
+        let steps = self.undo.iter().chain(&self.redo).chain(&self.drag_open);
+        steps
+            .chain(std::iter::once(&self.baseline))
+            .flat_map(|step| step.textures.cache.keys())
+            .collect()
+    }
+
+    /// Have every step that holds the texture at `path` hold it as `image`, the
+    /// file's pixels as they are now.
+    fn show_texture(&mut self, path: &Path, image: &Arc<DecodedImage>) {
+        let images = [(path.to_path_buf(), Arc::clone(image))];
+        let tables = self.steps_mut().map(|step| &mut step.materials);
+        rewrite_shared(tables.filter(|table| shows(table, path)), |table| {
+            let mut table = table.clone();
+            show_images(&mut table, &images);
+            table
+        });
+        let pools = self.steps_mut().map(|step| &mut step.textures);
+        rewrite_shared(pools.filter(|pool| pool.cache.contains_key(path)), |pool| {
+            let mut pool = pool.clone();
+            pool.cache.extend(images.iter().cloned());
+            pool
+        });
+    }
+
+    /// The renderer's table went from the revision `was` to `now` without an
+    /// edit. A step that had the old one has the new one, and any other goes on
+    /// differing: an edit made since the last frame is still recorded.
+    fn retag_materials(&mut self, was: u64, now: u64) {
+        for step in self.steps_mut() {
+            if step.material_revision == was {
+                step.material_revision = now;
+            }
+        }
     }
 
     /// Write every step over onto the next version of the model: its parts and
@@ -293,22 +335,16 @@ fn carry_pool(
     was: &[PathBuf],
     images: &[NamedImage],
 ) -> TexturePool {
-    let shown = |path: &Path| {
-        table
-            .iter()
-            .flat_map(|state| state.textures.iter().flatten())
-            .any(|binding| binding.path == path)
-    };
     let named = |path: &Path| images.iter().any(|(name, _)| name == path);
     let mut paths: Vec<PathBuf> = pool
         .pool
         .iter()
-        .filter(|path| !was.contains(path) || named(path) || shown(path))
+        .filter(|path| !was.contains(path) || named(path) || shows(table, path))
         .cloned()
         .collect();
     for (path, _) in images {
         let taken_out = was.contains(path) && !pool.pool.contains(path);
-        if !paths.contains(path) && (!taken_out || shown(path)) {
+        if !paths.contains(path) && (!taken_out || shows(table, path)) {
             paths.push(path.clone());
         }
     }
@@ -325,6 +361,14 @@ fn carry_pool(
         .filter_map(|path| Some((path.clone(), decoded(path)?)))
         .collect();
     TexturePool { pool: paths, cache }
+}
+
+/// Whether any slot of `table` shows the texture at `path`.
+fn shows(table: &[MaterialState], path: &Path) -> bool {
+    table
+        .iter()
+        .flat_map(|state| state.textures.iter().flatten())
+        .any(|binding| binding.path == path)
 }
 
 /// Have every slot that shows one of `images` show it as decoded there: the file
@@ -433,6 +477,32 @@ impl App {
         self.undo
             .carry_to_textures(&was, &self.file_materials, &images);
         self.restore_newest_state();
+        bound
+    }
+
+    /// The texture at `path` was read, and `image` is what the file holds now:
+    /// everything that holds the file's pixels holds these, on screen and in every
+    /// step of the history. Whether a material on screen shows it.
+    ///
+    /// Not an edit, so no step is recorded and nothing is taken off the redo
+    /// branch. An edit of the last moment, or a drag that is still going on, is
+    /// recorded as it would have been.
+    pub(crate) fn show_texture_file(&mut self, path: &Path, image: &Arc<DecodedImage>) -> bool {
+        if let Some(held) = self.textures.cache.get_mut(path) {
+            *held = Arc::clone(image);
+        }
+        let images = [(path.to_path_buf(), Arc::clone(image))];
+        show_images(&mut self.file_materials.textured, &images);
+        self.undo.show_texture(path, image);
+        let Some(renderer) = self.renderer.as_mut() else {
+            return false;
+        };
+        let was = renderer.material_revision();
+        let bound = renderer.reload_texture(path, Arc::clone(image));
+        self.undo.retag_materials(was, renderer.material_revision());
+        if bound {
+            self.refresh_materials();
+        }
         bound
     }
 
@@ -777,6 +847,124 @@ mod tests {
         app.undo();
         assert_eq!(state(&app, "Wood").roughness, 0.5);
         assert_eq!(worn(&app, "Wood").as_deref(), Some("wood.png"));
+    }
+
+    const OLD: [u8; 4] = [90, 60, 30, 255];
+    const NEW: [u8; 4] = [10, 200, 40, 255];
+
+    /// The color of the texture on `name`'s base color; the ones here have one.
+    fn shown(app: &App, name: &str) -> [u8; 4] {
+        let slot = &state(app, name).textures[TextureSlot::BaseColor.index()];
+        let binding = slot.as_ref().expect("a texture is on it");
+        *binding.image.rgba.first_chunk().expect("it has pixels")
+    }
+
+    /// An artist paints with the model open. Every save shows, and none is
+    /// anything to undo: the steps before it are as they were, the redo branch is
+    /// still there, and all of them have the file's pixels as they are now.
+    #[test]
+    fn a_texture_saved_again_is_not_an_edit() {
+        let scene = TestScene::new("carry_saved");
+        let wood = scene.paint_texture("wood.png", OLD);
+        scene.export(
+            &[Part("Body", None, "Wood")],
+            &[Paint("Wood", WOOD, Some("wood.png"))],
+        );
+        let mut app = viewer();
+        scene.open_in(&mut app);
+        edit(&mut app, |app| set_roughness(app, "Wood", 0.25));
+        edit(&mut app, |app| set_roughness(app, "Wood", 0.125));
+        app.undo();
+        assert_eq!((app.undo.undo.len(), app.undo.redo.len()), (1, 1));
+
+        scene.paint_texture("wood.png", NEW);
+        app.reload_texture_file(&wood);
+        app.observe_edit_state();
+        assert_eq!(shown(&app, "Wood"), NEW);
+        assert_eq!((app.undo.undo.len(), app.undo.redo.len()), (1, 1));
+        // What the materials wear while a model opened again has its textures read.
+        let file = &app.file_materials.textured[0].textures[TextureSlot::BaseColor.index()];
+        assert_eq!(file.as_ref().expect("the file's own").image.rgba[..4], NEW);
+
+        app.undo();
+        assert_eq!(state(&app, "Wood").roughness, 0.5);
+        assert_eq!(shown(&app, "Wood"), NEW);
+        app.redo();
+        app.redo();
+        assert_eq!(state(&app, "Wood").roughness, 0.125);
+        assert_eq!(shown(&app, "Wood"), NEW);
+    }
+
+    /// Bringing a texture into the scene is one, though its pixels are the
+    /// file's.
+    #[test]
+    fn an_imported_texture_is_a_step() {
+        let scene = TestScene::new("carry_import");
+        let rust = scene.paint_texture("rust.png", OLD);
+        let mut app = viewer();
+        edit(&mut app, |app| app.import_texture_path(rust.clone()));
+        assert!(app.textures.pool.contains(&rust));
+        assert_eq!(app.undo.undo.len(), 1);
+        app.undo();
+        assert!(app.textures.pool.is_empty());
+        app.redo();
+        assert!(app.textures.pool.contains(&rust));
+        assert_eq!(app.textures.cache[&rust].rgba[..4], OLD);
+    }
+
+    /// Nothing on screen shows a texture taken out of the scene, but Undo brings
+    /// it back, and with it what the file holds by then.
+    #[test]
+    fn a_removed_texture_comes_back_as_its_file_is_now() {
+        let scene = TestScene::new("carry_removed");
+        let rust = scene.paint_texture("rust.png", OLD);
+        scene.export(&[Part("Body", None, "Wood")], &[Paint("Wood", WOOD, None)]);
+        let mut app = viewer();
+        scene.open_in(&mut app);
+        edit(&mut app, |app| assign(app, "Wood", rust.clone()));
+        edit(&mut app, |app| app.remove_texture(&rust));
+        assert_eq!(worn(&app, "Wood"), None);
+
+        scene.paint_texture("rust.png", NEW);
+        app.reload_texture_file(&rust);
+        app.undo();
+        assert_eq!(shown(&app, "Wood"), NEW);
+        assert_eq!(app.textures.cache[&rust].rgba[..4], NEW);
+    }
+
+    /// A decode lands when it is done, whatever the user is doing just then. An
+    /// edit of that moment is still a step of its own, and a drag that goes on
+    /// over it is still one - or none, let go of where it began.
+    #[test]
+    fn a_texture_landing_is_no_part_of_the_edit_being_made() {
+        let scene = TestScene::new("carry_amid");
+        let wood = scene.paint_texture("wood.png", OLD);
+        scene.export(
+            &[Part("Body", None, "Wood")],
+            &[Paint("Wood", WOOD, Some("wood.png"))],
+        );
+        let mut app = viewer();
+        scene.open_in(&mut app);
+
+        set_roughness(&mut app, "Wood", 0.25);
+        app.reload_texture_file(&wood);
+        app.observe_edit_state();
+        assert_eq!(app.undo.undo.len(), 1, "the edit is recorded");
+
+        app.drag_in_progress = true;
+        app.observe_edit_state();
+        app.reload_texture_file(&wood);
+        edit(&mut app, |app| app.drag_in_progress = false);
+        assert_eq!(app.undo.undo.len(), 1, "nothing was dragged anywhere");
+
+        app.drag_in_progress = true;
+        edit(&mut app, |app| set_roughness(app, "Wood", 0.5));
+        app.reload_texture_file(&wood);
+        edit(&mut app, |app| set_roughness(app, "Wood", 0.75));
+        edit(&mut app, |app| app.drag_in_progress = false);
+        assert_eq!(app.undo.undo.len(), 2, "one drag, one step");
+        app.undo();
+        assert_eq!(state(&app, "Wood").roughness, 0.25);
     }
 
     fn image() -> Arc<DecodedImage> {

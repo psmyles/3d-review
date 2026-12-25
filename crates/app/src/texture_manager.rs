@@ -230,21 +230,9 @@ impl App {
     /// Hand `request`'s source image to a decode worker, which posts the result back to
     /// the event loop. Decoding (especially a large PSD composite or a 4K image) can
     /// take a while, so it must never run on the main thread.
+    ///
+    /// Without an event loop to post back through (a test), it is decoded in place.
     fn spawn_decode(&mut self, request: TextureDecodeRequest, activity: ActivityId) {
-        let Some(proxy) = self.textures.proxy.clone() else {
-            // Without a proxy the decode can never land back: end the paired
-            // "Decoding…" / "Reloading…" activity toast (it would otherwise hang
-            // forever) and surface the failure instead of silently dropping it.
-            log::error!("no event-loop proxy; cannot decode texture off-thread");
-            self.textures
-                .finish_decode(self.textures.generation, request.path());
-            self.notifications.end_activity(activity);
-            self.notifications
-                .error(keys::app_notifications::texture_failed(file_label(
-                    request.path(),
-                )));
-            return;
-        };
         let generation = self.textures.generation;
         let failed_path = request.path().to_path_buf();
         // A reload is uploaded as its last decode was, so the chains that decode was uploaded
@@ -258,7 +246,7 @@ impl App {
                 .unwrap_or_default(),
             TextureDecodeRequest::Import { .. } => Vec::new(),
         };
-        let submitted = self.textures.workers.submit(Box::new(move || {
+        let decode = move || {
             // Time the decode in Tracy (a no-op unless `--tracy`).
             let result = {
                 let _z = prof::zone!("Decode Image");
@@ -268,13 +256,20 @@ impl App {
                 let _z = prof::zone!("Build Mips");
                 image.prepare_mips(uploads);
             });
-            // A send failure only means the event loop has exited; nothing to do.
-            let _ = proxy.send_event(UserEvent::TextureDecoded(TextureDecode {
+            TextureDecode {
                 request,
                 generation,
                 result,
                 activity,
-            }));
+            }
+        };
+        let Some(proxy) = self.textures.proxy.clone() else {
+            self.handle_texture_decoded(decode());
+            return;
+        };
+        let submitted = self.textures.workers.submit(Box::new(move || {
+            // A send failure only means the event loop has exited; nothing to do.
+            let _ = proxy.send_event(UserEvent::TextureDecoded(decode()));
         }));
         // Registered once it is queued; its result lands on this thread later.
         if submitted.is_ok() {
@@ -354,24 +349,18 @@ impl App {
         match result {
             Ok(image) => {
                 let image = Arc::new(image);
-                self.textures.cache.insert(path.clone(), Arc::clone(&image));
-                // The pool/cache changed (an import landed, or a watched file
-                // re-decoded), so bump the undo system's texture change tag.
-                self.textures.revision = self.textures.revision.wrapping_add(1);
-                // A reload re-uploads every slot the file is bound to.
-                let bound = matches!(request, TextureDecodeRequest::Reload { .. })
-                    && self
-                        .renderer
-                        .as_mut()
-                        .is_some_and(|renderer| renderer.reload_texture(&path, image));
-                if bound {
-                    self.refresh_materials();
-                }
-                if outcome.pool || matches!(request, TextureDecodeRequest::Import { .. }) {
+                // Whatever it was read for, this is what the file holds now, and
+                // that is not an edit: older pixels of it are kept nowhere, not in
+                // the undo history either.
+                let bound = self.show_texture_file(&path, &image);
+                if outcome.pool {
                     // An import — or one folded into a reload of the same file
-                    // while it ran, which this result answers just the same.
+                    // while it ran, which this result answers just the same. The
+                    // file joining the pool is the user's doing, and a step.
                     if !self.textures.pool.contains(&path) {
                         self.textures.pool.push(path.clone());
+                        self.textures.cache.insert(path.clone(), image);
+                        self.textures.revision = self.textures.revision.wrapping_add(1);
                     }
                     self.watch_texture(&path);
                     self.refresh_texture_pool();
@@ -479,8 +468,9 @@ impl App {
 
     /// Re-decode + re-upload a texture that changed on disk (the watcher event).
     /// Matches the event path against every texture the scene holds - the ones
-    /// bound to a material slot and the ones only imported into the pool, which
-    /// the Tex viewport shows just the same - canonicalizing to tolerate
+    /// bound to a material slot, the ones only imported into the pool, which the
+    /// Tex viewport shows just the same, and the ones only an undo step still has,
+    /// which Undo would bring back as they were - canonicalizing to tolerate
     /// path-form differences. Decodes off-thread (like an assign) so a slow
     /// re-decode of an edited PSD never freezes the loop; the reload is applied in
     /// `handle_texture_decoded`.
@@ -492,6 +482,7 @@ impl App {
             .texture_paths()
             .into_iter()
             .chain(self.textures.pool.iter().cloned())
+            .chain(self.undo.texture_paths().into_iter().cloned())
             .find(|held| crate::paths::same_file(held, changed))
         else {
             return;
@@ -564,10 +555,11 @@ pub(crate) struct TextureSubsystem {
     /// into `UiState::texture_pool` by `App::refresh_texture_pool`). Cleared for
     /// another model.
     pub(crate) pool: Vec<PathBuf>,
-    /// Monotonic change tag for the pool + cache, bumped on every mutation. Lets
-    /// `App::capture_edit_state` detect pool changes (and share the pool snapshot
-    /// `Arc` when unchanged) as cheaply as the renderer's `material_revision`
-    /// does for the material table.
+    /// Monotonic change tag for the pool + cache, bumped when a file joins or
+    /// leaves them. Lets `App::capture_edit_state` detect pool changes (and share
+    /// the pool snapshot `Arc` when unchanged) as cheaply as the renderer's
+    /// `material_revision` does for the material table. A file read again leaves it
+    /// alone, being no edit ([`App::show_texture_file`]).
     pub(crate) revision: u64,
     /// Which scene the pool and cache describe, bumped whenever they are cleared
     /// for another model. A decode carries the generation it was started for and is
