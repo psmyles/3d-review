@@ -63,11 +63,10 @@ pub struct OptProgress<'a> {
     pub stage: OptStage,
     /// The operation being applied, for [`OptStage::Operation`].
     pub op: Option<&'a OpKind>,
-    /// The object it is on right now, for an operation that rebuilds one
-    /// surface at a time. A node name, so it is the user's own word for the
-    /// thing they are waiting on.
+    /// The object it has just finished, for an operation that rebuilds one
+    /// surface at a time. A node name, so it is the user's own word for it.
     pub object: Option<&'a str>,
-    /// How far through this stage, in whatever this stage counts. `total` is 0
+    /// How many are finished, in whatever this stage counts. `total` is 0
     /// when the stage has no denominator, in which case only the stage and its
     /// operation are meaningful.
     pub done: u32,
@@ -107,7 +106,8 @@ impl<'a> OptProgress<'a> {
         }
     }
 
-    /// An operation part way through its objects.
+    /// An operation that has just finished `object`, one of the `done` it is through
+    /// with.
     pub fn object(op: &'a OpKind, object: &'a str, done: u32, total: u32) -> Self {
         Self {
             object: Some(object),
