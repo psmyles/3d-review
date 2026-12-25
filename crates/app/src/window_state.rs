@@ -390,6 +390,39 @@ pub(crate) fn monitor_refresh_interval(window: &Window) -> Duration {
         .unwrap_or_else(|| Duration::from_secs_f64(1.0 / FALLBACK_REFRESH_HZ))
 }
 
+/// A window's restored (non-maximized) bounds, as [`PlacementTracker`] samples them.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct WindowBounds {
+    /// The outer position, or `None` where the platform reports none (Wayland).
+    pub(crate) position: Option<(i32, i32)>,
+    /// The inner (client) size.
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+}
+
+/// The window-placement tracker: the maximized state and the windowed bounds
+/// sampled for session persistence, grouped out of [`App`].
+#[derive(Default)]
+pub(crate) struct PlacementTracker {
+    /// Whether the window is maximized, as of the last sample taken while it was
+    /// not minimized — what the saved placement records. Starts as the startup
+    /// window's first state (the saved one, or a **Run: Maximized** launch).
+    pub(crate) maximized: bool,
+    /// The most recent *non-maximized* window placement (outer position + inner
+    /// size), tracked from `Moved`/`Resized` events so it's available to persist
+    /// on exit. Recorded only while the window isn't maximized, so un-maximizing
+    /// a restored session returns to a real window rather than a fullscreen rect.
+    pub(crate) last_windowed_bounds: Option<WindowBounds>,
+    /// Set when a `Moved`/`Resized` event arrives; the windowed bounds are then
+    /// sampled once in `about_to_wait`, after the event burst has settled. This
+    /// deferral matters for maximize: winit dispatches `Moved` (from
+    /// `WM_WINDOWPOSCHANGED`) *before* the `WM_SIZE` that sets its maximized flag,
+    /// so sampling eagerly in the `Moved` handler would record the maximized
+    /// geometry as if it were windowed. By `about_to_wait` the flag is set, so
+    /// `record_windowed_bounds`'s `is_maximized()` guard sees the real state.
+    pub(crate) bounds_dirty: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -525,37 +558,4 @@ mod tests {
         // A snapped half-width window is at the origin but not full width.
         assert!(!fills(&placement(0, 0, 960, 1040), origin, size));
     }
-}
-
-/// A window's restored (non-maximized) bounds, as [`PlacementTracker`] samples them.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct WindowBounds {
-    /// The outer position, or `None` where the platform reports none (Wayland).
-    pub(crate) position: Option<(i32, i32)>,
-    /// The inner (client) size.
-    pub(crate) width: u32,
-    pub(crate) height: u32,
-}
-
-/// The window-placement tracker: the maximized state and the windowed bounds
-/// sampled for session persistence, grouped out of [`App`].
-#[derive(Default)]
-pub(crate) struct PlacementTracker {
-    /// Whether the window is maximized, as of the last sample taken while it was
-    /// not minimized — what the saved placement records. Starts as the startup
-    /// window's first state (the saved one, or a **Run: Maximized** launch).
-    pub(crate) maximized: bool,
-    /// The most recent *non-maximized* window placement (outer position + inner
-    /// size), tracked from `Moved`/`Resized` events so it's available to persist
-    /// on exit. Recorded only while the window isn't maximized, so un-maximizing
-    /// a restored session returns to a real window rather than a fullscreen rect.
-    pub(crate) last_windowed_bounds: Option<WindowBounds>,
-    /// Set when a `Moved`/`Resized` event arrives; the windowed bounds are then
-    /// sampled once in `about_to_wait`, after the event burst has settled. This
-    /// deferral matters for maximize: winit dispatches `Moved` (from
-    /// `WM_WINDOWPOSCHANGED`) *before* the `WM_SIZE` that sets its maximized flag,
-    /// so sampling eagerly in the `Moved` handler would record the maximized
-    /// geometry as if it were windowed. By `about_to_wait` the flag is set, so
-    /// `record_windowed_bounds`'s `is_maximized()` guard sees the real state.
-    pub(crate) bounds_dirty: bool,
 }
