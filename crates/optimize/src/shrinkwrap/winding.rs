@@ -29,12 +29,8 @@
 //! from the surface costs a handful of dipole evaluations and a point near it
 //! costs the exact sum over its own neighbourhood.
 
-use std::collections::HashMap;
-
-use glam::{DVec3, Vec3};
+use glam::Vec3;
 use review_model::{Bounds, exact};
-
-use crate::remesh::union_find::UnionFind;
 
 /// How many times its own radius a cluster must be away before its dipole
 /// approximation is used instead of descending into it.
@@ -94,7 +90,6 @@ impl Tree {
             };
             triangles.push([at(corners[0]), at(corners[1]), at(corners[2])]);
         }
-        turn_parts_outward(&mut triangles, indices, positions.len() / 3);
 
         let count = triangles.len();
         if count == 0 {
@@ -189,67 +184,6 @@ impl Tree {
     pub(super) fn is_inside(&self, query: Vec3) -> bool {
         let Bounds { min, max } = self.bounds;
         query.cmpge(min).all() && query.cmple(max).all() && self.winding(query) > 0.5
-    }
-}
-
-/// One connected part of the surface, measured for which way it faces.
-struct Part {
-    /// Where the volume is measured from: a corner of the part, so that what it
-    /// holds is not lost in how far it stands from the origin.
-    origin: DVec3,
-    /// Six times the volume it holds, negative when it faces in.
-    volume: f64,
-    /// Twice the sum of its triangles' area vectors: what the volume changes by
-    /// when it is measured from a unit further away.
-    area: DVec3,
-    min: DVec3,
-    max: DVec3,
-}
-
-impl Part {
-    /// Whether the part is a closed one turned inside out. A closed part holds the
-    /// same measured from anywhere, so one that would hold a hundredth more or less
-    /// from across its box is open, and is left as it is: the inside of a cup,
-    /// modelled as a part of its own, faces in as it should.
-    fn is_inside_out(&self) -> bool {
-        let spread = self.area.abs().dot(self.max - self.min);
-        self.volume < -100.0 * spread
-    }
-}
-
-/// Turn the closed parts of the surface that are inside out the right way out.
-///
-/// A part counts towards the solid where it faces out and against it where it
-/// faces in, so one turned inside out would be nothing on its own, and a bite out
-/// of whatever it overlaps.
-fn turn_parts_outward(triangles: &mut [[Vec3; 3]], indices: &[u32], vertex_count: usize) {
-    let mut sets = UnionFind::new(vertex_count);
-    for corners in indices.as_chunks::<3>().0 {
-        sets.union(corners[0], corners[1]);
-        sets.union(corners[0], corners[2]);
-    }
-    let mut parts: HashMap<u32, Part> = HashMap::new();
-    for (corners, triangle) in indices.as_chunks::<3>().0.iter().zip(triangles.iter()) {
-        let points = triangle.map(|corner| corner.as_dvec3());
-        let part = parts.entry(sets.find(corners[0])).or_insert(Part {
-            origin: points[0],
-            volume: 0.0,
-            area: DVec3::ZERO,
-            min: points[0],
-            max: points[0],
-        });
-        let [a, b, c] = points.map(|point| point - part.origin);
-        part.volume += a.dot(b.cross(c));
-        part.area += (b - a).cross(c - a);
-        for point in points {
-            part.min = part.min.min(point);
-            part.max = part.max.max(point);
-        }
-    }
-    for (corners, triangle) in indices.as_chunks::<3>().0.iter().zip(triangles) {
-        if parts[&sets.find(corners[0])].is_inside_out() {
-            triangle.swap(1, 2);
-        }
     }
 }
 

@@ -76,8 +76,7 @@ and both offer a **Normals** choice for it:
 - **Worked out fresh** - the new surface's normals are built from its own shape,
   exactly as Recalculate Normals would, with the same crease angle and smoothing
   settings. Choose this where the original has no sensible shading to give: where
-  a wrap fused overlapping parts, or where a thin sheet sits so close to another
-  that a point can read the wrong side of it.
+  a wrap fused overlapping parts, or went around a sheet that has only one side.
 
 Working them out fresh looks at the whole object at once, so the border between
 two materials is not made into a hard edge.

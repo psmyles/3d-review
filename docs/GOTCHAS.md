@@ -1080,7 +1080,7 @@ can be used twice in each direction. Its closedness is *balanced* directed edges
 (each matched by as many reversed ones), not one edge one twin — the distance
 field's test would reject a correct result. The same sheets z-fight when
 back-face rendering is on, and are why the method defaults to generated normals:
-projection would read one side's shading onto both.
+a sheet with one side has one shading, and projection reads it onto both.
 
 ### No unwrap seam may run inside a source polygon
 
@@ -1393,6 +1393,19 @@ object's size) put a small prop's whole shell past it: every face came back with
 nothing to read, and the object was replaced by an empty piece without a word.
 `ProjectionSource` now searches unbounded, and a face that still cannot be placed
 leaves the object as it was, with a warning.
+
+### The nearest source triangle can be a thin wall's other side
+
+A new face is a chord of the surface it was made from, so in a thin wall its middle
+is often nearer to the other side: two thirds of the outside of a 1 cm pipe came
+back from a Remesh with the inside's material. `ProjectionSource::nearest` passes
+over a triangle that faces away from the new surface for the nearest that does not,
+no further off than the longest new edge there. The distance is what keeps a
+one-sided sheet's back reading the sheet rather than whatever lies behind it, and
+the longest edge *around* a face is needed, not its own: a wrap's slivers have none
+long enough. A wrap and a hull face out whatever the source does, so both turn the
+source's inside-out parts around first (`outward.rs`), or every face of one would
+read its far side.
 
 ### A distance-field wrap closes an opening because every block has a value
 

@@ -17,6 +17,7 @@ use review_model::glob::GlobSet;
 
 use crate::Warnings;
 use crate::notice::OptWarning;
+use crate::outward::turned_outward;
 use crate::remesh::{self, nodes};
 use crate::stack::{HULL_VERTICES_MIN, HullParams, NormalParams, OpInstance, OpKind, OptStack};
 use crate::submesh::Submesh;
@@ -337,16 +338,17 @@ fn hull_node(
         corners: hull.triangles.iter().flatten().copied().collect(),
     };
     let token = run.token();
-    let source = remesh::ProjectionSource::build(pieces, token)?;
+    let turned = turned_outward(pieces);
+    let pieces: Vec<&Submesh> = turned.iter().map(AsRef::as_ref).collect();
+    let source = remesh::ProjectionSource::build(&pieces, token)?;
     // Flat: a hull's faces meet at edges, never across a curve.
     let normals = NormalParams {
         crease_angle: 1.0,
         ..NormalParams::default()
     };
-    match output
-        .validate()
-        .and_then(|()| remesh::build_pieces_from(&output, &source, pieces, Some(normals), 1, token))
-    {
+    match output.validate().and_then(|()| {
+        remesh::build_pieces_from(&output, &source, &pieces, Some(normals), 1, token)
+    }) {
         Ok(built) if !built.is_empty() => Some(built),
         Ok(_) => None,
         Err(crate::OptError::Cancelled) => None,
