@@ -234,6 +234,11 @@ pub fn explain_export_note(note: &ExportNote) -> String {
     match note {
         ExportNote::CaptureNotLoaded => tr(k::NOTE_CAPTURE_NOT_LOADED).into_owned(),
         ExportNote::GltfIntoFbx => tr(k::NOTE_GLTF_INTO_FBX).into_owned(),
+        ExportNote::CustomAttributesLeftOut { names } => k::NoteCustomAttributesLeftOut {
+            count: count(names.len()),
+            names: names.join(", "),
+        }
+        .text(),
         ExportNote::FbxIntoGlb => tr(k::NOTE_FBX_INTO_GLB).into_owned(),
         ExportNote::GlbNoDeform => tr(k::NOTE_GLB_NO_DEFORM).into_owned(),
         ExportNote::GlbExtraColorSets => tr(k::NOTE_GLB_EXTRA_COLOR_SETS).into_owned(),

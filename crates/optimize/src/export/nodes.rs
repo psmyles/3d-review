@@ -3,8 +3,9 @@
 //!
 //! With the capture that is all the file declared, its properties defining the
 //! transform. Without it (a glTF source, which has none, or an export made
-//! before it landed) it is the transform the viewer has, and a bone or a plain
-//! empty: a light's or a camera's own settings are only in the capture.
+//! before it landed) it is the transform the viewer has, a glTF's custom
+//! properties, and a bone or a plain empty: a light's or a camera's own settings
+//! are only in the capture.
 //!
 //! The unit factor is applied **once**, at the top of the hierarchy: a computed
 //! top node is worked out against a root frame rather than the identity, so the
@@ -61,34 +62,49 @@ pub(crate) fn build_nodes(
     let helpers = extras.map(|extras| scale_helpers(source, extras));
     for node in tree.nodes() {
         let parent = node.parent.map_or(NO_PARENT, |parent| parent as i32);
+        let authored = node.source.and_then(|index| extras?.nodes.get(index));
         let data = match node.source {
-            Some(index) if tree.hierarchy() == HierarchyMode::Rebuild => {
-                match extras.and_then(|extras| extras.nodes.get(index)) {
+            Some(index) if tree.hierarchy() == HierarchyMode::Rebuild => match authored {
+                Some(authored) => {
+                    let helper = helpers.as_ref().and_then(|of| of.get(&index).copied());
+                    authored_node(scene, &node.name, parent, authored, helper)
+                }
+                None => NodeData {
+                    name: c_string(&node.name, "Node"),
+                    parent,
+                    local: Some(computed_local(
+                        scene.unit, tree, node, index, source, report,
+                    )),
+                    props: scene.push_props(&user_props(gltf_extras(source, node.source))),
+                    attribute_kind: plain_attribute_code(source.nodes[index].kind),
+                    ..NodeData::default()
+                },
+            },
+            // Flat, or a model without nodes: the geometry is in world space,
+            // and of the node's own properties only the artist's still apply.
+            _ => {
+                let props = match authored {
                     Some(authored) => {
-                        let helper = helpers.as_ref().and_then(|of| of.get(&index).copied());
-                        authored_node(scene, &node.name, parent, authored, helper)
+                        scene.push_props(authored.props.iter().filter(|prop| prop.user_defined()))
                     }
-                    None => NodeData {
-                        name: c_string(&node.name, "Node"),
-                        parent,
-                        local: Some(computed_local(
-                            scene.unit, tree, node, index, source, report,
-                        )),
-                        attribute_kind: plain_attribute_code(source.nodes[index].kind),
-                        ..NodeData::default()
-                    },
+                    None => scene.push_props(&user_props(gltf_extras(source, node.source))),
+                };
+                NodeData {
+                    name: c_string(&node.name, "Mesh"),
+                    parent,
+                    local: Some(LocalTransform::IDENTITY),
+                    props,
+                    ..NodeData::default()
                 }
             }
-            // Flat, or a model without nodes: the geometry is in world space.
-            _ => NodeData {
-                name: c_string(&node.name, "Mesh"),
-                parent,
-                local: Some(LocalTransform::IDENTITY),
-                ..NodeData::default()
-            },
         };
         scene.nodes.push(data);
     }
+}
+
+/// The custom properties the glTF gave node `index`.
+fn gltf_extras(source: &ModelData, index: Option<usize>) -> Option<&str> {
+    gltf_node(source, index)?.extras.as_deref()
 }
 
 /// Source node -> the scale helper ufbx put below it, when it needed one.

@@ -879,7 +879,8 @@ triangles because a simplify rebuilt it, an unmapped animation target, an export
 issued before the capture landed. Output is written in the source file's own
 unit (`UnitScale`), since import normalizes every file to meters. A glTF source
 has no capture: every node is written all the same, named and placed as the glTF
-stored it, a light or a camera as an empty.
+stored it, a light or a camera as an empty, and the `extras` of its nodes, meshes
+and materials go out as user properties (`user_props.rs`).
 
 `unwrap/` is the Unwrap operation, a seams / unfold / layout pipeline of our
 own that uses the vendored xatlas only to pack (`xatlas/`, whose `ffi.rs` is

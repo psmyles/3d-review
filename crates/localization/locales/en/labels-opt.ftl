@@ -186,8 +186,12 @@ labels-opt-note-capture-not-loaded =
     The source's properties had not finished loading: node transforms, materials and scene
     settings were written from what the viewer shows, without textures or user properties.
 labels-opt-note-gltf-into-fbx =
-    The source is glTF: its nodes and material factors were written, its extras and textures
-    were not, since FBX has no place for them. Export as glb to keep them.
+    The source is glTF: its nodes and material factors were written, its textures were not.
+    Export as glb to keep them.
+labels-opt-note-custom-attributes-left-out = { $count ->
+        [one] The custom vertex attribute { $names } was not written: FBX has no place for it. Export as glb to keep it.
+       *[other] The custom vertex attributes { $names } were not written: FBX has no place for them. Export as glb to keep them.
+    }
 labels-opt-note-fbx-into-glb =
     The source is not glTF: its nodes, geometry and material factors were written, its user
     properties and textures were not.

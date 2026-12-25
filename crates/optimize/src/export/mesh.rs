@@ -87,7 +87,10 @@ pub(crate) fn build_mesh(
 
     let channel_count = model.uv_channels.len();
     let uv_plan = uv_plan(part, source, channel_count);
-    let write_tangents = part.is_some_and(|part| part.tangents_authored);
+    let write_tangents = match part {
+        Some(part) => part.tangents_authored,
+        None => had_gltf_tangents(model, carry, group, source),
+    };
     // Import works in the baked world space and the file in the node's: a
     // mirroring node turns a basis's handedness over between the two, so the
     // world-space sign the viewer holds goes out flipped there.
@@ -399,11 +402,12 @@ pub(crate) fn build_mesh(
         (any_edge_smoothing, any_edge_crease, any_edge_visibility),
     );
 
-    // The geometry element keeps its own authored name when the capture has
-    // it; a node and its mesh are named separately in FBX.
+    // The geometry element keeps its own authored name when it had one: a node
+    // and its mesh are named separately, in FBX and in glTF.
     let name = part
-        .filter(|part| !part.name.is_empty())
         .map(|part| part.name.clone())
+        .or_else(|| gltf_node(source, group.source_node)?.mesh_name.clone())
+        .filter(|name| !name.is_empty())
         .or_else(|| source_node.map(|node| node.name.clone()))
         .unwrap_or_else(|| model.name.clone());
     let name = match suffix_level {
@@ -498,6 +502,33 @@ pub(crate) fn build_mesh(
         skins: Vec::new(),
         blend_channels: Vec::new(),
     }
+}
+
+/// Whether the mesh had tangents in the glTF it was read from: on any vertex it
+/// still has from there, or anywhere in the file when it has none.
+fn had_gltf_tangents(
+    model: &ModelData,
+    carry: &LevelCarry,
+    group: &NodeGroup,
+    source: &ModelData,
+) -> bool {
+    let Some(gltf) = source.gltf.as_deref().filter(|gltf| gltf.tangents) else {
+        return false;
+    };
+    let mut vertices = group
+        .triangles
+        .iter()
+        .flat_map(|&triangle| &model.indices[triangle * 3..triangle * 3 + 3])
+        .filter_map(|&vertex| {
+            let corner = *carry.source_corner.get(vertex as usize)?;
+            source.corner_to_logical.get(corner as usize)
+        })
+        .peekable();
+    vertices.peek().is_none()
+        || vertices.any(|&vertex| {
+            let tangent = gltf.vertices.tangents.get(vertex as usize);
+            tangent.is_some_and(Option::is_some)
+        })
 }
 
 /// The UV sets one mesh writes: `(model channel, name)` for each, in order.

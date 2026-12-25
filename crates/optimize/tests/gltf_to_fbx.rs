@@ -7,11 +7,12 @@
 
 use std::path::Path;
 
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Vec3, Vec4};
+use review_model::extras::{MeshExtras, Prop, PropType};
 use review_model::{ModelData, NodeKind, SourceExtras};
 use review_optimize::{
-    ExportOptions, ExportReport, HierarchyMode, LodLevel, LodParams, OpKind, OptStack, WeldParams,
-    export,
+    ExportNote, ExportOptions, ExportReport, FbxFormat, HierarchyMode, LodLevel, LodParams, OpKind,
+    OptStack, export,
 };
 
 mod common;
@@ -21,7 +22,8 @@ use common::{load_full, reimport, run, temp_dir};
 /// A rig as a pipeline exports one: a root with no name, a group turned, scaled
 /// and holding a mesh with a socket on it, a camera, a light and two bones, and
 /// a second mesh mirrored in Y a quarter turn about it, where neither the scale
-/// nor the Euler angles have only one answer.
+/// nor the Euler angles have only one answer. The first mesh has tangents and a
+/// CAD face id, and custom properties are on everything that can have them.
 const SCENE: &str = r#"{
   "asset": { "version": "2.0" },
   "extensionsUsed": ["KHR_lights_punctual"],
@@ -36,14 +38,20 @@ const SCENE: &str = r#"{
       "scale": [2, 2, 2],
       "children": [2, 4, 5, 6]
     },
-    { "name": "Body", "mesh": 0, "translation": [0, 0.5, 0], "children": [3] },
-    { "name": "SOCKET_Hand", "translation": [0.25, 0, 0.125] },
+    {
+      "name": "Body",
+      "mesh": 0,
+      "translation": [0, 0.5, 0],
+      "children": [3],
+      "extras": { "part": "the \"left\" <arm> & more", "Visibility": 0, "hp": 12.1 }
+    },
+    { "name": "SOCKET_Hand", "translation": [0.25, 0, 0.125], "extras": { "slot": 3 } },
     { "name": "Cam", "camera": 0, "translation": [0, 1, 5] },
     { "name": "Lamp", "extensions": { "KHR_lights_punctual": { "light": 0 } } },
     { "name": "Hips", "translation": [0, 1, 0], "children": [8] },
     {
       "name": "Sign",
-      "mesh": 0,
+      "mesh": 1,
       "rotation": [0, 0.70710677, 0, 0.70710677],
       "scale": [1, -3, 1]
     },
@@ -51,24 +59,51 @@ const SCENE: &str = r#"{
   ],
   "cameras": [{ "type": "perspective", "perspective": { "yfov": 0.8, "znear": 0.1 } }],
   "skins": [{ "joints": [6, 8] }],
-  "meshes": [{
-    "name": "triangle",
-    "primitives": [{ "attributes": { "POSITION": 0 } }]
-  }],
-  "accessors": [{
-    "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3",
-    "min": [0, 0, 0], "max": [1, 1, 0]
-  }],
-  "bufferViews": [{ "buffer": 0, "byteLength": 36 }],
-  "buffers": [{ "byteLength": 36, "uri": "scene.bin" }]
+  "materials": [{ "name": "Paint", "extras": { "surface": "metal", "DiffuseColor": "red" } }],
+  "meshes": [
+    {
+      "name": "torso",
+      "extras": { "aim": [0, 0.5, -1] },
+      "primitives": [{
+        "attributes": { "POSITION": 0, "TEXCOORD_0": 1, "TANGENT": 2, "_CAD_FACE": 3 },
+        "material": 0
+      }]
+    },
+    { "name": "board", "primitives": [{ "attributes": { "POSITION": 0, "TEXCOORD_0": 1 } }] }
+  ],
+  "accessors": [
+    {
+      "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3",
+      "min": [0, 0, 0], "max": [1, 1, 0]
+    },
+    { "bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC2" },
+    { "bufferView": 2, "componentType": 5126, "count": 3, "type": "VEC4" },
+    { "bufferView": 3, "componentType": 5126, "count": 3, "type": "SCALAR" }
+  ],
+  "bufferViews": [
+    { "buffer": 0, "byteLength": 36 },
+    { "buffer": 0, "byteOffset": 36, "byteLength": 24 },
+    { "buffer": 0, "byteOffset": 60, "byteLength": 48 },
+    { "buffer": 0, "byteOffset": 108, "byteLength": 12 }
+  ],
+  "buffers": [{ "byteLength": 120, "uri": "scene.bin" }]
 }"#;
 
-const TRIANGLE: [f32; 9] = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+const POSITIONS: [f32; 9] = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+const UVS: [f32; 6] = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0];
+/// Along Y, where the UVs would have them along X.
+const TANGENTS: [f32; 12] = [
+    0.0, 1.0, 0.0, -1.0, 0.0, 1.0, 0.0, -1.0, 0.0, 1.0, 0.0, -1.0,
+];
+const CAD_FACES: [f32; 3] = [7.0, 7.0, 7.0];
 
 /// [`SCENE`], read.
 fn scene(dir: &Path) -> ModelData {
-    let bytes: Vec<u8> = TRIANGLE
+    let bytes: Vec<u8> = POSITIONS
         .iter()
+        .chain(&UVS)
+        .chain(&TANGENTS)
+        .chain(&CAD_FACES)
         .flat_map(|value| value.to_le_bytes())
         .collect();
     std::fs::write(dir.join("scene.bin"), bytes).expect("write the buffer");
@@ -77,10 +112,11 @@ fn scene(dir: &Path) -> ModelData {
     reimport(&path)
 }
 
-/// A stack that changes nothing.
+/// A stack that changes nothing: one triangle has no order to improve, and a
+/// reorder keeps the tangents a file had.
 fn no_op() -> OptStack {
     let mut stack = OptStack::default();
-    stack.push_op(OpKind::Weld(WeldParams::default()));
+    stack.push_op(OpKind::VertexCache);
     stack
 }
 
@@ -244,5 +280,130 @@ fn a_chain_keeps_one_of_every_other_node() {
             "Sign_LOD1 < Node",
             "Spine < Hips"
         ]
+    );
+}
+
+/// Each of `props` the artist made, and its value.
+fn custom(props: &[Prop]) -> Vec<String> {
+    props
+        .iter()
+        .filter(|prop| prop.user_defined())
+        .map(|prop| {
+            let value = match prop.kind {
+                PropType::Text => prop.value_str.clone(),
+                PropType::Vector => format!("{:?}", &prop.value_real[..3]),
+                PropType::Number => format!("{}", prop.value_real[0]),
+                _ => prop.value_int.to_string(),
+            };
+            format!("{} = {value}", prop.name)
+        })
+        .collect()
+}
+
+/// The capture of the mesh on the node called `name`.
+fn mesh<'a>(written: &ModelData, extras: &'a SourceExtras, name: &str) -> &'a MeshExtras {
+    let node = written.nodes.iter().position(|node| node.name == name);
+    extras
+        .mesh_of_node(node.expect("the node was written") as u32)
+        .expect("a mesh is on it")
+}
+
+/// A custom property is on the element it was on, in the type and with the value
+/// it had, and one named like a property of FBX's own is not taken for it.
+#[test]
+fn custom_properties_stay_where_they_were() {
+    let dir = temp_dir("gltf_to_fbx_properties");
+    let source = scene(&dir);
+    for hierarchy in HierarchyMode::ALL {
+        for format in FbxFormat::ALL {
+            let path = dir.join(format!("{hierarchy:?}_{format:?}.fbx"));
+            let options = ExportOptions {
+                hierarchy,
+                format,
+                ..ExportOptions::default()
+            };
+            export(&run(&source, &no_op()).lods, &source, None, &path, &options)
+                .expect("the export succeeds");
+            let (written, extras) = load_full(&path).expect("the FBX reads back");
+            let mut properties = Vec::new();
+            for (node, authored) in written.nodes.iter().zip(&extras.nodes) {
+                assert!(authored.visible, "{} is hidden", node.name);
+                for property in custom(&authored.props) {
+                    properties.push(format!("{}: {property}", node.name));
+                }
+            }
+            let mut expected = vec![
+                "Body: Visibility_custom = 0",
+                "Body: hp = 12.1",
+                r#"Body: part = the "left" <arm> & more"#,
+            ];
+            if hierarchy == HierarchyMode::Rebuild {
+                expected.push("SOCKET_Hand: slot = 3");
+            }
+            properties.sort();
+            assert_eq!(properties, expected, "{hierarchy:?} {format:?}");
+            assert_eq!(
+                custom(&mesh(&written, &extras, "Body").props),
+                ["aim = [0.0, 0.5, -1.0]"]
+            );
+            assert!(custom(&mesh(&written, &extras, "Sign").props).is_empty());
+            assert_eq!(
+                custom(&extras.materials[0].props),
+                ["DiffuseColor_custom = red", "surface = metal"]
+            );
+        }
+    }
+}
+
+/// A mesh is named apart from its node in both formats, and has the tangents it
+/// had: only where the file gave it some.
+#[test]
+fn a_mesh_keeps_its_name_and_its_tangents() {
+    let dir = temp_dir("gltf_to_fbx_meshes");
+    let source = scene(&dir);
+    let (_, written, extras) = as_fbx(
+        &source,
+        &no_op(),
+        HierarchyMode::Rebuild,
+        &dir.join("out.fbx"),
+    );
+    let (body, sign) = (
+        mesh(&written, &extras, "Body"),
+        mesh(&written, &extras, "Sign"),
+    );
+    assert_eq!((body.name.as_str(), sign.name.as_str()), ("torso", "board"));
+    assert!(body.tangents_authored && !sign.tangents_authored);
+    let tangents = |model: &ModelData| -> Vec<Vec4> {
+        let node = model.nodes.iter().position(|node| node.name == "Body");
+        let first = 3
+            * (model.triangles.node.iter())
+                .position(|&at| Some(at as usize) == node)
+                .expect("Body has a triangle");
+        model.indices[first..first + 3]
+            .iter()
+            .map(|&index| model.vertices[index as usize].tangent)
+            .collect()
+    };
+    for (back, was) in tangents(&written).iter().zip(tangents(&source)) {
+        assert!(back.abs_diff_eq(was, 1e-5), "{back}, was {was}");
+    }
+}
+
+#[test]
+fn the_custom_attributes_left_behind_are_named() {
+    let dir = temp_dir("gltf_to_fbx_attributes");
+    let source = scene(&dir);
+    let (report, _, _) = as_fbx(
+        &source,
+        &no_op(),
+        HierarchyMode::Rebuild,
+        &dir.join("out.fbx"),
+    );
+    assert!(
+        report.notes.contains(&ExportNote::CustomAttributesLeftOut {
+            names: vec!["_CAD_FACE".to_owned()]
+        }),
+        "{:?}",
+        report.notes
     );
 }

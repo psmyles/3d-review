@@ -14,11 +14,11 @@
 
 use std::path::{Path, PathBuf};
 
-use glam::{Vec3, Vec4};
+use glam::{Mat4, Vec3, Vec4};
 use review_model::extras::{Synthetic, TextureKind};
 use review_model::{ModelData, NodeKind, SourceExtras};
 use review_optimize::{
-    ExportOptions, FbxFormat, LodLevel, LodPackaging, LodParams, OpKind, OptStack,
+    ExportOptions, FbxFormat, HierarchyMode, LodLevel, LodPackaging, LodParams, OpKind, OptStack,
     SimplifyAlgorithm, SimplifySettings, export_fbx,
 };
 
@@ -1141,4 +1141,38 @@ fn a_light_comes_back_with_its_settings() {
         "the scene gives it a colour and a strength"
     );
     common::extras::assert_props_survive(&before, &light(&loaded, &written), "Key");
+}
+
+/// A flat export puts a mesh in world space, where its node's transform and the
+/// rest of what FBX says of a node no longer apply. What the artist said of it
+/// does.
+#[test]
+fn a_flat_export_keeps_the_artists_properties() {
+    let properties = scaling([2.0, 1.0, 1.0])
+        + "\t\t\tP: \"Visibility\", \"Visibility\", \"\", \"A\",0\n"
+        + "\t\t\tP: \"part\", \"KString\", \"\", \"U\", \"weapon\"\n";
+    let text = scene(
+        100.0,
+        &(quad(1000, "", &[(0, &["LayerElementNormal"])]) + &model(2000, "Panel", &properties)),
+        &links(&[(1000, 2000), (2000, 0)]),
+    );
+    let dir = temp_dir("fidelity_flat_properties");
+    let Some((source, extras)) = import(&dir, "flat", &text) else {
+        return;
+    };
+    let path = dir.join("flat_out.fbx");
+    let options = ExportOptions {
+        hierarchy: HierarchyMode::FlatBaked,
+        ..ExportOptions::default()
+    };
+    export(&source, &extras, &passthrough(), &path, &options);
+    let (loaded, written) = reload_full(&path);
+    let panel = loaded.nodes.iter().position(|node| node.name == "Panel");
+    let panel = panel.expect("the mesh was written");
+    assert_eq!(loaded.nodes[panel].transform, Mat4::IDENTITY);
+    let theirs: Vec<_> = (written.nodes[panel].props.iter())
+        .filter(|prop| prop.user_defined())
+        .map(|prop| (prop.name.as_str(), prop.value_str.as_str()))
+        .collect();
+    assert_eq!(theirs, [("part", "weapon")]);
 }

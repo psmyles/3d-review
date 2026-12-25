@@ -288,6 +288,7 @@ pub(crate) struct MaterialData {
     pub(crate) props: PropRange,
     /// A material from the capture: `props` is everything it declared, even
     /// when that is nothing, and the viewer's figures below are never written.
+    /// Otherwise they are, with `props` beside them.
     pub(crate) authored: bool,
     pub(crate) base_color: [f64; 3],
     pub(crate) emissive: [f64; 3],

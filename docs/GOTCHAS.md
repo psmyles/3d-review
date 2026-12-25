@@ -1655,7 +1655,8 @@ It can land one unit in the last place away from the number it read. The
 next run's results, so a cached run's figures differed from the fresh run's in
 their last digit (`0.9209926312659023` against `...024`) until `review3d-cli`
 switched on serde_json's `float_roundtrip`. Anything that writes a value as JSON
-and compares or republishes what it reads back needs the same feature.
+and compares or republishes what it reads back needs the same feature, as the FBX
+export does for the numbers in a glTF's `extras`.
 
 ### The static CRT lives in `.cargo/config.toml`, and `RUSTFLAGS` replaces it
 

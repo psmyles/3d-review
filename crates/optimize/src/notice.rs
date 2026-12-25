@@ -284,8 +284,10 @@ impl fmt::Display for OptWarning {
 pub enum ExportNote {
     /// The viewer's source-property capture had not landed when the export ran.
     CaptureNotLoaded,
-    /// A glTF source written as FBX: what FBX has no place for stays behind.
+    /// A glTF source written as FBX: its textures stay behind.
     GltfIntoFbx,
+    /// Custom vertex attributes, which an FBX mesh has no place for.
+    CustomAttributesLeftOut { names: Vec<String> },
     /// A non-glTF source written as glb: its user properties and textures stay
     /// behind.
     FbxIntoGlb,
@@ -328,9 +330,14 @@ impl fmt::Display for ExportNote {
                  or user properties.",
             ),
             Self::GltfIntoFbx => f.write_str(
-                "The source is glTF: its nodes and material factors were written, its extras \
-                 and textures were not, since FBX has no place for them. Export as glb to keep \
-                 them.",
+                "The source is glTF: its nodes and material factors were written, its textures \
+                 were not. Export as glb to keep them.",
+            ),
+            Self::CustomAttributesLeftOut { names } => write!(
+                f,
+                "The custom vertex attributes {} were not written: FBX has no place for them. \
+                 Export as glb to keep them.",
+                names.join(", ")
             ),
             Self::FbxIntoGlb => f.write_str(
                 "The source is not glTF: its nodes, geometry and material factors were written, \

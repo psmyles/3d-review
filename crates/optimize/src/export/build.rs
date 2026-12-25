@@ -81,6 +81,8 @@ pub(crate) fn build_scene(
                 .and_then(|(index, extras)| extras.mesh_of_node(index as u32))
             {
                 mesh.props = scene.push_props(&part.props);
+            } else if let Some(gltf) = gltf_node(source, group.source_node) {
+                mesh.props = scene.push_props(&user_props(gltf.mesh_extras.as_deref()));
             }
             if options.hierarchy == HierarchyMode::Rebuild {
                 build_deform(

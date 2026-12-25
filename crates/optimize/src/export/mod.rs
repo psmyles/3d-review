@@ -59,6 +59,7 @@ mod scene;
 mod settings;
 mod tree;
 mod unit;
+mod user_props;
 mod util;
 mod write;
 
@@ -73,6 +74,7 @@ pub(crate) use scene::*;
 pub(crate) use settings::*;
 pub(crate) use tree::*;
 pub(crate) use unit::*;
+pub(crate) use user_props::*;
 pub(crate) use util::*;
 pub(crate) use write::*;
 
@@ -181,6 +183,12 @@ fn fbx(
         report.notes.push(ExportNote::GltfIntoFbx);
     } else if extras.is_none() {
         report.notes.push(ExportNote::CaptureNotLoaded);
+    }
+    if !source.custom_attributes.is_empty() {
+        let names = source.custom_attributes.iter();
+        report.notes.push(ExportNote::CustomAttributesLeftOut {
+            names: names.map(|attribute| attribute.name.clone()).collect(),
+        });
     }
 
     // Every file is written to a temporary sibling first and the whole set is

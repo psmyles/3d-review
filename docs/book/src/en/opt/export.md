@@ -50,7 +50,13 @@ For an FBX, from a glTF model:
 - **Structure** - every node with its name and its own transform: groups,
   sockets and bones as well as meshes. A light or a camera becomes an empty in
   the same place.
+- **Custom properties** - the ones on nodes, meshes and materials, as user
+  properties. One called the same as a property of FBX's own, such as
+  `Visibility`, gets `_custom` after its name.
 - **Materials** - their colours, roughness and metalness, on a Phong material.
+- **Vertex data** - every UV set, the vertex colour, and tangents where the file
+  had them. Custom vertex attributes, such as a CAD face id, stay behind: FBX has
+  no place for them.
 
 For a glb, from a glTF model:
 
