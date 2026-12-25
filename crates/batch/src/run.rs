@@ -17,6 +17,7 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::sync::{Condvar, Mutex, PoisonError, mpsc};
 
+use review_import::gltf::separate_files;
 use serde_json::Value;
 
 use crate::Common;
@@ -90,16 +91,25 @@ impl<T> Job<T> {
     pub fn new(model: &Model, with: T) -> Self {
         Self {
             label: model.label(),
-            size: file_size(&model.path),
+            size: model_size(&model.path),
             with,
         }
     }
 }
 
-/// The size a model counts as in a run. One that cannot be read counts as next to
-/// nothing, which is what finding that out costs.
-pub fn file_size(path: &Path) -> u64 {
-    std::fs::metadata(path).map_or(1, |file| file.len().max(1))
+/// The size a model counts as in a run: its file, and the ones a glTF keeps its
+/// buffers in, which is where nearly all of it is then. One that cannot be read
+/// counts as next to nothing, which is what finding that out costs.
+pub fn model_size(path: &Path) -> u64 {
+    let size = |path: &Path| std::fs::metadata(path).map_or(0, |file| file.len());
+    let buffers = if inputs::is_gltf(path) {
+        separate_files(path)
+    } else {
+        Vec::new()
+    };
+    let folder = path.parent().unwrap_or(Path::new(""));
+    let beside: u64 = buffers.iter().map(|file| size(&folder.join(file))).sum();
+    (size(path) + beside).max(1)
 }
 
 /// One command's run.
@@ -479,6 +489,20 @@ mod tests {
                 with: index,
             })
             .collect()
+    }
+
+    /// A `.gltf` is a small file beside the one its geometry is in.
+    #[test]
+    fn a_gltf_counts_with_its_buffers() {
+        let folder = std::env::temp_dir().join(format!("review-batch-size-{}", std::process::id()));
+        std::fs::create_dir_all(folder.join("data")).expect("folder");
+        let model = folder.join("rock.gltf");
+        let json = br#"{"buffers":[{"uri":"data/rock.bin"}]}"#;
+        std::fs::write(&model, json).expect("file");
+        std::fs::write(folder.join("data/rock.bin"), [0; 5000]).expect("file");
+        assert_eq!(model_size(&model), json.len() as u64 + 5000);
+        assert_eq!(model_size(&folder.join("gone.gltf")), 1);
+        std::fs::remove_dir_all(&folder).expect("removed");
     }
 
     /// The first model takes the longest, and still lands first.

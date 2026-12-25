@@ -3344,6 +3344,7 @@ dependencies = [
  "asset-rules",
  "review-audit",
  "review-batch",
+ "review-import",
  "review-labels",
  "review-localization",
  "review-localization-build",

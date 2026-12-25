@@ -17,7 +17,7 @@ use review_audit::report::figure;
 use review_batch::inputs::{self, Model, is_gltf};
 use review_batch::outputs::{Claims, IfExists};
 use review_batch::report::Status;
-use review_batch::run::{Job, Run, Stopped, Turn, file_size};
+use review_batch::run::{Job, Run, Stopped, Turn, model_size};
 use review_batch::stack::{
     Lods, Target, for_model, level_count, load_preset, process, set_lods, set_reduce,
 };
@@ -256,7 +256,7 @@ impl Optimize {
                 let planned = claims.claim(&model, &files).map(|()| files);
                 Job {
                     label: model.label(),
-                    size: planned.as_ref().map_or(0, |_| file_size(&model.path)),
+                    size: planned.as_ref().map_or(0, |_| model_size(&model.path)),
                     with: Asked {
                         model,
                         stack,

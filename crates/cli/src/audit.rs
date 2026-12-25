@@ -34,14 +34,14 @@ use std::sync::Arc;
 
 use asset_rules::Context;
 use asset_rules::cache::{Cache, CacheKey};
-use asset_rules::git::{Repo, StagedFile};
+use asset_rules::git::Repo;
 use asset_rules::results::{FileResult, Finding, MatchedEntry, Results};
 use asset_rules::rules::{FileMatch, Matcher, Mode, NoProperties, RulesRepo, SkippedBy};
 use review_audit::profile::{Engine, envelope};
 use review_audit::report::{ReportSource, to_value};
 use review_audit::{AuditInput, AuditProfile, RuleId, RunOptions, Severity};
 use review_batch::report::{Status, now_unix};
-use review_batch::run::{Job, Run, Stopped, Turn, file_size};
+use review_batch::run::{Job, Run, Stopped, Turn, model_size};
 use review_batch::{Common, console, load};
 use review_labels::audit::{
     explain_audit_error, finding_line, profile_name, severity, summary_lines,
@@ -56,7 +56,7 @@ use crate::args::values::path;
 use crate::generator;
 use crate::keys::cli as k;
 use crate::results::{self, ResultsOut, audit_severity, profile_entry, tool, unreadable};
-use crate::staged;
+use crate::staged::{self, StagedModel};
 
 /// How much of a model's progress its load is; the audit is the rest.
 const LOADED: f32 = 0.7;
@@ -176,8 +176,8 @@ struct Subject {
 enum Source {
     File(PathBuf),
     /// Staged in the run's repository: read through it, and cached by its
-    /// blob.
-    Staged(StagedFile),
+    /// blobs.
+    Staged(StagedModel),
 }
 
 impl Subject {
@@ -185,9 +185,11 @@ impl Subject {
     /// for what is staged of it, which is the same but for a partly staged one.
     fn size(&self, staged: Option<&(Repo, Cache)>) -> u64 {
         match (&self.source, staged) {
-            (Source::Staged(file), Some((repo, _))) => file_size(&repo.root().join(&file.path)),
-            (Source::Staged(file), None) => file_size(Path::new(&file.path)),
-            (Source::File(path), _) => file_size(path),
+            (Source::Staged(model), Some((repo, _))) => {
+                model_size(&repo.root().join(&model.file.path))
+            }
+            (Source::Staged(model), None) => model_size(Path::new(&model.file.path)),
+            (Source::File(path), _) => model_size(path),
         }
     }
 }
@@ -302,9 +304,9 @@ impl Check {
             let subjects = staged
                 .models
                 .into_iter()
-                .map(|file| Subject {
-                    label: file.path.clone(),
-                    source: Source::Staged(file),
+                .map(|model| Subject {
+                    label: model.file.path.clone(),
+                    source: Source::Staged(model),
                 })
                 .collect();
             // The rules' context is the staged repository's.
@@ -654,11 +656,9 @@ impl Checking<'_> {
         // removed when `_copy` goes, after the load.
         let (path, _copy) = match (&subject.source, self.staged) {
             (Source::File(path), _) => (path.clone(), None),
-            (Source::Staged(file), Some((repo, _))) => {
-                let checked = repo
-                    .content(file)
-                    .map_err(|error| k::staged_unreadable(error.to_string()))?;
-                (checked.path().to_path_buf(), Some(checked))
+            (Source::Staged(model), Some((repo, _))) => {
+                let content = model.content(repo)?;
+                (content.path().to_path_buf(), Some(content))
             }
             (Source::Staged(_), None) => {
                 unreachable!("a staged model comes with its repository")
@@ -751,7 +751,7 @@ fn verdict(sorting: &mut Sorting<'_>, subject: &Subject) -> Verdict {
     // A staged model is matched by its repository path; one on the line by
     // where it is, which the context makes repository-relative.
     let asset = match &subject.source {
-        Source::Staged(file) => sorting.ctx.asset(Path::new(&file.path)),
+        Source::Staged(model) => sorting.ctx.asset(Path::new(&model.file.path)),
         Source::File(file) => sorting
             .ctx
             .asset(&std::path::absolute(file).unwrap_or_else(|_| file.clone())),
@@ -789,12 +789,14 @@ fn verdict(sorting: &mut Sorting<'_>, subject: &Subject) -> Verdict {
         .clone();
 
     let key = match (&subject.source, &sorting.staged) {
-        (Source::Staged(file), Some((_, cache))) => {
-            let key = CacheKey::new(&file.path, &file.blob, rules.digest(), &tool());
-            if let Some(cached) = cache.get(&key) {
+        (Source::Staged(model), Some((_, cache))) => {
+            let key = model
+                .blobs()
+                .map(|blobs| CacheKey::new(&model.file.path, &blobs, rules.digest(), &tool()));
+            if let Some(cached) = key.as_ref().and_then(|key| cache.get(key)) {
                 return Verdict::Cached(cached);
             }
-            Some(key)
+            key
         }
         _ => None,
     };
@@ -823,7 +825,7 @@ fn warn_passed_over(path: &Path, json: &str) {
 /// - outside the repository - by the path it was reached by.
 fn results_path(ctx: &Context, subject: &Subject) -> String {
     match &subject.source {
-        Source::Staged(file) => file.path.clone(),
+        Source::Staged(model) => model.file.path.clone(),
         Source::File(path) => {
             let absolute = std::path::absolute(path).unwrap_or_else(|_| path.clone());
             ctx.repo_path(&absolute)

@@ -24,6 +24,8 @@ mod accessor;
 mod buffers;
 mod document;
 
+pub use buffers::separate_files;
+
 use std::collections::BTreeSet;
 
 use glam::{Mat3, Mat4, Quat, Vec2, Vec3, Vec4};

@@ -175,6 +175,7 @@ cli-rules-unreadable = Couldn't read the rules { $file }: { $reason }
 cli-rules-refused = Can't use the rules { $file }: they have errors, so nothing was checked.
 cli-staged-failed = Couldn't list the staged files: { $reason }
 cli-staged-unreadable = Couldn't read what is staged: { $reason }
+cli-staged-buffer-missing = { $file } holds part of this model and isn't in the commit, so the model won't open for anyone else. Stage it too.
 cli-staged-none = No models are staged.
 
 ## info

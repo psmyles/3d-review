@@ -670,7 +670,7 @@ fn models_json(types: &Value) -> String {
     }
     json!({
         "version": 3, "category": "models", "checker": "review3d-cli",
-        "formats": ["fbx"], "set": "unity",
+        "formats": ["fbx", "gltf"], "set": "unity",
         "defaults": defaults,
         "types": types
     })
@@ -755,6 +755,31 @@ impl Project {
             .args(args)
             .output()
             .expect("the binary runs")
+    }
+
+    /// The hook's run: the staged models, their results, and whether each came
+    /// from the cache.
+    fn check_staged(&self) -> Vec<(FileResult, bool)> {
+        let [results_path, report_path] = ["results.json", "report.json"].map(|f| self.path(f));
+        let output = self.cli(&[
+            "check",
+            "--staged",
+            "--rules",
+            "rules/rules.json",
+            "--results",
+            text(&results_path),
+            "--report",
+            text(&report_path),
+        ]);
+        assert!(status(&output) < 2, "{}", stdout(&output));
+        let entries = report(&report_path);
+        let cached = entries["results"].as_array().expect("a list").iter();
+        let cached = cached.map(|entry| entry["cached"] == true);
+        results(&results_path)
+            .files
+            .into_iter()
+            .zip(cached)
+            .collect()
     }
 
     /// The type `asset-rules` itself gives `path` here - which is what every
@@ -1033,6 +1058,110 @@ fn staged_models_are_checked_as_staged_and_then_from_the_cache() {
         project.path(".git/asset-check/cache").is_dir(),
         "the cache is in the git folder"
     );
+}
+
+/// A square of two triangles, `side` across, as the bytes a `.bin` holds; and the
+/// `.gltf` that finds them in `bin`.
+fn square(side: f32) -> Vec<u8> {
+    let corners = [[0.0, 0.0], [side, 0.0], [side, side], [0.0, side]];
+    let positions = corners.into_iter().flat_map(|[x, z]| [x, 0.0, z]);
+    let indices = [0u16, 2, 1, 0, 3, 2];
+    let mut bytes: Vec<u8> = positions.flat_map(f32::to_le_bytes).collect();
+    bytes.extend(indices.into_iter().flat_map(u16::to_le_bytes));
+    bytes
+}
+
+fn gltf_in(bin: &str) -> String {
+    json!({
+        "asset": { "version": "2.0" },
+        "scene": 0, "scenes": [{ "nodes": [0] }],
+        "nodes": [{ "name": "SM_Tile", "mesh": 0 }],
+        "meshes": [{ "primitives": [{ "attributes": { "POSITION": 0 }, "indices": 1 }] }],
+        "accessors": [
+            { "bufferView": 0, "componentType": 5126, "count": 4, "type": "VEC3",
+              "min": [0, 0, 0], "max": [1, 0, 1] },
+            { "bufferView": 1, "componentType": 5123, "count": 6, "type": "SCALAR" }
+        ],
+        "bufferViews": [
+            { "buffer": 0, "byteOffset": 0, "byteLength": 48 },
+            { "buffer": 0, "byteOffset": 48, "byteLength": 12 }
+        ],
+        "buffers": [{ "uri": bin, "byteLength": 60 }]
+    })
+    .to_string()
+}
+
+/// Whether the check found triangles with no area, which is what a square with no
+/// size is made of.
+fn has_no_size(file: &FileResult) -> bool {
+    assert_eq!(file.status, FileStatus::Checked, "{:?}", file.problem);
+    let mut findings = file.findings.iter();
+    findings.any(|finding| finding.rule == "geometry.degenerate_triangles")
+}
+
+/// A glTF is its `.gltf` and the `.bin` its geometry is in. Staging either checks
+/// the model, both are read as they are staged, and what the cache kept for one
+/// `.bin` is never the answer for another.
+#[test]
+fn a_staged_gltf_is_checked_with_its_buffers() {
+    let project = Project::new("staged-gltf");
+    let [model, bin] = ["Assets/Props/SM_Tile.gltf", "Assets/Props/data/SM_Tile.bin"];
+    project.write(model, gltf_in("data/SM_Tile.bin").as_bytes());
+    project.write(bin, &square(1.0));
+    project.git(&["add", "Assets"]);
+    let one = || {
+        let mut checked = project.check_staged();
+        assert_eq!(checked.len(), 1, "the model, once, and not its .bin");
+        let (file, cached) = checked.remove(0);
+        assert_eq!(file.path, model);
+        (file, cached)
+    };
+
+    let (file, cached) = one();
+    assert!(!has_no_size(&file) && !cached);
+    assert!(one().1, "nothing has changed since");
+
+    // The .gltf is the same, and the geometry is not.
+    project.write(bin, &square(0.0));
+    project.git(&["add", "Assets"]);
+    let (file, cached) = one();
+    assert!(has_no_size(&file) && !cached);
+
+    // The working .bin is no longer the staged one.
+    project.write(bin, &square(1.0));
+    project.git(&["commit", "-q", "--no-verify", "-m", "a tile"]);
+    project.git(&["add", "Assets"]);
+    project.write(bin, b"edited since, and no longer a buffer");
+    std::fs::remove_dir_all(project.path(".git/asset-check/cache")).expect("the cache");
+    let (file, cached) = one();
+    assert!(!has_no_size(&file) && !cached, "only the .bin is staged");
+    let copies = std::fs::read_dir(project.path(".git/asset-check/tmp")).expect("the copies");
+    assert_eq!(copies.count(), 0, "none is left behind");
+}
+
+/// The commit would give everyone else a model that doesn't open.
+#[test]
+fn a_gltf_without_its_buffer_in_the_commit_says_so() {
+    let project = Project::new("staged-gltf-missing");
+    let [model, bin] = ["Assets/Props/SM_Tile.gltf", "Assets/Props/SM_Tile.bin"];
+    project.write(model, gltf_in("SM_Tile.bin").as_bytes());
+    project.write(bin, &square(1.0));
+    let missing = || {
+        let checked = project.check_staged();
+        assert_eq!(checked.len(), 1);
+        assert_eq!(checked[0].0.path, model);
+        assert_eq!(checked[0].0.status, FileStatus::Unreadable);
+        let problem = checked[0].0.problem.clone().unwrap_or_default();
+        assert!(problem.starts_with("SM_Tile.bin holds part"), "{problem}");
+    };
+    project.git(&["add", model]);
+    missing();
+
+    // Taken out by a commit that leaves the .gltf as it is.
+    project.git(&["add", bin]);
+    project.git(&["commit", "-q", "--no-verify", "-m", "a tile"]);
+    project.git(&["rm", "-q", "--cached", bin]);
+    missing();
 }
 
 /// A commit with no models in it is nothing to check, not a failure: the

@@ -360,10 +360,15 @@ its Git LFS object; one that has not is read in place. Every other staged file i
 left out. A commit with no models in it is a run with nothing to do: exit status
 0, with no files in the results.
 
+A `.gltf` that keeps its geometry in a `.bin` is both files. A commit that touches
+only the `.bin`, or takes it away, checks the model, and the two are read as they
+are staged. A `.bin` that isn't in the commit is a problem, since the model would
+open for nobody else: the model is `unreadable` and the run fails.
+
 With `--rules`, each model's results are cached in `.git/asset-check/cache/`
 (the repository's common git folder, shared by its worktrees), keyed on the staged
-content, its path, the rules and this tool's version. A model
-already checked is not checked again: the Fork command's check fills the cache,
+content of every file it is made of, its path, the rules and this tool's version. A
+model already checked is not checked again: the Fork command's check fills the cache,
 and the hook's check of the same commit is then all but instant. A cached model's
 report entry says `"cached": true` and has no `audit` document; its lines say it
 is unchanged. Entries unused for 30 days are removed.

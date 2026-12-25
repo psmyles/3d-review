@@ -286,12 +286,13 @@ pub fn identity(path: &Path) -> PathBuf {
 /// names differing only in case are taken for one file, so a run refuses to
 /// write the second rather than risk writing over the first.
 #[cfg(any(windows, target_os = "macos"))]
-fn fold_case(path: PathBuf) -> PathBuf {
+pub fn fold_case(path: PathBuf) -> PathBuf {
     PathBuf::from(path.to_string_lossy().to_lowercase())
 }
 
+/// `path` as it is: here, two names that differ only in case are two files.
 #[cfg(not(any(windows, target_os = "macos")))]
-fn fold_case(path: PathBuf) -> PathBuf {
+pub fn fold_case(path: PathBuf) -> PathBuf {
     path
 }
 

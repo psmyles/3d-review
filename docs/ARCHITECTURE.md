@@ -1294,7 +1294,10 @@ Aud workspace edits its own profiles.
   catalog's name / what / why / how text (through `review-labels`) and the
   profile's `note`.
 - `staged.rs` — `--staged`: the staged models, through `asset-rules`' git
-  helpers.
+  helpers. A glTF is staged with the files it keeps its buffers in
+  (`review_import::gltf::separate_files`): any of them brings the model in, all of
+  their blobs are its cache key, and when one has changed since it was staged they
+  are all read from copies laid out as they are in the repository.
 - `rules.rs` — `rules check` / `rules explain`, `asset-rules`' own (`check`
   reads the Models category against the catalog), `rules catalog`, and the
   repository context matching reads.
