@@ -1,6 +1,7 @@
 //! GPU-facing scene data that must stay in lockstep with the shader (invariant
 //! 11): the per-vertex [`SceneVertex`] layout + [`SceneUniforms`] (the `mesh`
-//! program), the line programs' [`LineUniforms`] (`line` / `wire`), the composite
+//! program), the line programs' [`LineUniforms`] (`line` / `wire`), the
+//! floor's [`GridUniforms`] (`grid`), the composite
 //! [`PostUniforms`] (`post`), the [`GtaoUniforms`] (`gtao`), and the small
 //! render-option encoders. Every program is generated
 //! from the one source, `crates/render/src/shaders/review.glsl`; the vertex
@@ -266,6 +267,35 @@ const _: () = assert!(
 );
 assert_same_layout!(LineUniforms => crate::shaders::generated::LineParams, {
     params => params,
+});
+
+/// The floor grid's block (`grid_params` in `review.glsl`, slot 4): the rays its pixels
+/// look along, spelled as a basis rather than an inverted matrix so they stay exact far
+/// from the origin.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub(crate) struct GridUniforms {
+    /// `xyz` = what one unit of ndc x adds to a pixel's ray (perspective) or to where it
+    /// starts (orthographic), `w` = the target's width in pixels.
+    pub(crate) right: [f32; 4],
+    /// The same for ndc y, `w` = the target's height in pixels.
+    pub(crate) up: [f32; 4],
+    /// `xyz` = the view direction, `w` = a line's width in pixels.
+    pub(crate) forward: [f32; 4],
+    /// `x` = how far from the eye the floor has faded out, `y` = pixels per point.
+    pub(crate) range: [f32; 4],
+}
+
+const _: () = assert!(std::mem::size_of::<GridUniforms>() == 64);
+const _: () = assert!(
+    std::mem::size_of::<GridUniforms>()
+        == std::mem::size_of::<crate::shaders::generated::GridParams>()
+);
+assert_same_layout!(GridUniforms => crate::shaders::generated::GridParams, {
+    right => right,
+    up => up,
+    forward => forward,
+    range => range,
 });
 
 /// One entry of the influence buffer (the `deform_influences` storage buffer,

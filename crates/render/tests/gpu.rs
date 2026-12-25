@@ -1162,3 +1162,64 @@ fn the_gate_requires_a_device_or_leaves_these_tests_out() {
 fn a_misspelt_answer_about_the_device_is_refused() {
     Drawing::asked_for(Some("required".as_ref()));
 }
+
+/// The floor grid is there however far the camera has gone, in both projections and at
+/// every anti-aliasing level, and seen edge-on it still shows as an axis.
+#[test]
+fn the_floor_grid_has_no_end() {
+    const SIZE: usize = 256;
+    let Some(mut stage) = Stage::new(SIZE as u32, SIZE as u32) else {
+        return;
+    };
+    let model = ModelData::default();
+    let mut draw = |projection, target, pitch: f32, samples, grid| {
+        stage.look.projection = projection;
+        stage.look.anti_aliasing.msaa = samples;
+        stage.look.debug.show_grid = grid;
+        stage.renderer.camera = OrbitCamera {
+            yaw: 0.6,
+            pitch,
+            target,
+            distance: 4.0,
+            aspect_ratio: 1.0,
+            ..OrbitCamera::default()
+        };
+        stage
+            .draw(|renderer, frame, look| {
+                renderer.render_scene(frame, &SceneFrame::new(&model, 1, look))
+            })
+            .expect("the grid draws")
+    };
+    // How many tiles of 32 pixels a side have something of the grid in them.
+    let ruled = |with: &Picture, without: &Picture| {
+        let mut tiles = std::collections::HashSet::new();
+        let pixels = with
+            .0
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(without.0.as_chunks::<4>().0);
+        for (index, (with, without)) in pixels.enumerate() {
+            if with != without {
+                tiles.insert((index % SIZE / 32, index / SIZE / 32));
+            }
+        }
+        tiles.len()
+    };
+    for projection in [
+        CameraProjection::Perspective,
+        CameraProjection::Orthographic,
+    ] {
+        for target in [Vec3::ZERO, Vec3::new(300.0, 0.0, -170.0)] {
+            let empty = draw(projection, target, -0.7, MsaaSamples::X4, false);
+            let smooth = draw(projection, target, -0.7, MsaaSamples::X4, true);
+            // Nearly all 64: one can fall between two lines.
+            assert!(ruled(&smooth, &empty) >= 60, "{projection:?} at {target}");
+            let plain = draw(projection, target, -0.7, MsaaSamples::Off, true);
+            assert!(plain == smooth, "{projection:?} at {target}");
+        }
+        let empty = draw(projection, Vec3::ZERO, 0.0, MsaaSamples::X4, false);
+        let edge_on = draw(projection, Vec3::ZERO, 0.0, MsaaSamples::X4, true);
+        assert!(ruled(&edge_on, &empty) >= 8, "{projection:?} edge-on");
+    }
+}

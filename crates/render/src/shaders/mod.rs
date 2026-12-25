@@ -162,5 +162,6 @@ mod tests {
         assert_eq!(generated::UB_MATERIAL, 2);
         // Its own slot, so no slot means two different structs across programs.
         assert_eq!(generated::UB_LINE_PARAMS, 3);
+        assert_eq!(generated::UB_GRID_PARAMS, 4);
     }
 }

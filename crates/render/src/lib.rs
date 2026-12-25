@@ -95,25 +95,23 @@ const _: () = assert!(
     "SceneVertex changed size: re-derive the engine-equivalent vertex size"
 );
 
-/// Fraction of the framing area the empty "home" grid view fills. Below 1.0 so
-/// the reference grid sits comfortably back in the viewport with margin around
-/// it, rather than filling the window edge-to-edge. Only affects the home/reset
-/// view — loaded models still frame tight to the framing area.
+/// Fraction of the framing area [`HOME_BOUNDS`] fills in the empty "home" view. Below
+/// 1.0 so that patch of floor sits comfortably back in the viewport rather than
+/// reaching its edges. Only affects the home/reset view — loaded models still frame
+/// tight to the framing area.
 pub(crate) const HOME_FILL_FRACTION: f32 = 0.68;
 
-/// Half-extent of the static reference grid: a 2 m square floor (±1 m) ruled in
-/// 10 cm cells. Shared with `geometry::scene_lines` and the home-view framing so
-/// the grid's size is defined in exactly one place. World units are meters.
-pub(crate) const GRID_HALF_EXTENT: f32 = 1.0;
-/// Axis-aligned bounds of that flat grid, used to frame the empty "home" view so
-/// the whole floor is visible on launch and on reset.
-pub(crate) const GRID_BOUNDS: Bounds = Bounds {
-    min: Vec3::new(-GRID_HALF_EXTENT, 0.0, -GRID_HALF_EXTENT),
-    max: Vec3::new(GRID_HALF_EXTENT, 0.0, GRID_HALF_EXTENT),
+/// Half-extent, in metres, of the patch of floor the home view frames.
+const HOME_HALF_EXTENT: f32 = 1.0;
+/// The patch of floor the empty "home" view is framed on, at launch and on reset. The
+/// grid itself has no end, so this is what gives an empty view its scale.
+pub(crate) const HOME_BOUNDS: Bounds = Bounds {
+    min: Vec3::new(-HOME_HALF_EXTENT, 0.0, -HOME_HALF_EXTENT),
+    max: Vec3::new(HOME_HALF_EXTENT, 0.0, HOME_HALF_EXTENT),
 };
-/// Worst-case radius of the grid (its corner, ~1.41 m) with margin. The far
-/// plane must reach it so the grid isn't clipped behind small models.
-const GRID_FAR_RADIUS: f32 = GRID_HALF_EXTENT * 2.0;
+/// The least radius round the framed content the depth range clears, so the planes do
+/// not close in on a tiny model.
+const MIN_CONTENT_REACH: f32 = HOME_HALF_EXTENT * 2.0;
 
 /// The host-facing renderer: the live 3D/UV cameras, the editable per-material
 /// table, and (built lazily on first draw) the scene + Tex GPU resources. `app` owns

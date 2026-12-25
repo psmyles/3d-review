@@ -63,7 +63,10 @@ pub(super) struct ScenePipelineSet {
 /// of the scene pass, which is then single-sample too. Built once: nothing here
 /// depends on the AA level.
 pub(super) struct LinePipelineSet {
-    /// Line overlays (grid / bounding box / normal and seam lines / the UV view's
+    /// The endless floor grid, a fullscreen triangle: tested at the floor's own depth,
+    /// which its shader writes.
+    pub(super) grid: Pipeline,
+    /// Line overlays (bounding box / normal and seam lines / the UV view's
     /// edges): depth-tested against the mesh, so lines behind it are occluded.
     pub(super) line: Pipeline,
     /// Always-on-top line variant: the pivot marker and the skeleton outlines, which
@@ -88,7 +91,7 @@ pub(super) struct LinePipelineSet {
 }
 
 /// The line programs take no vertex input: `vs_line` / `vs_wire` build their quads
-/// from `gl_VertexIndex` and the storage buffers. Unculled — a quad's winding depends
+/// from `gl_VertexIndex` and the storage buffers, the grid its fullscreen triangle. Unculled — a quad's winding depends
 /// on which way its line runs on screen — and alpha-blended, the scene defaults.
 fn line_pipeline(
     desc_fn: crate::rhi::shader::ShaderDescFn,
@@ -213,6 +216,13 @@ pub(super) fn build_scene_pipelines(sample_count: u32) -> GpuResult<ScenePipelin
 /// Build every pipeline of the single-sample line pass.
 pub(super) fn build_line_pipelines() -> GpuResult<LinePipelineSet> {
     const SINGLE_SAMPLE: u32 = 1;
+    let grid = line_pipeline(
+        generated::grid_shader_desc,
+        shader::bytecode!("grid"),
+        Depth::TEST_ONLY,
+        SINGLE_SAMPLE,
+        c"scene grid",
+    )?;
     let line = line_pipeline(
         generated::line_shader_desc,
         shader::bytecode!("line"),
@@ -270,6 +280,7 @@ pub(super) fn build_line_pipelines() -> GpuResult<LinePipelineSet> {
         })
     };
     Ok(LinePipelineSet {
+        grid,
         line,
         line_overlay,
         wireframe,

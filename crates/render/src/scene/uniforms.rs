@@ -4,6 +4,8 @@
 //! shader live in [`super::gpu_types`] (invariant 11); this is only the filling
 //! in.
 
+use glam::Vec2;
+
 use crate::ibl::PREFILTER_MAX_LOD;
 use crate::selection::SelectionView;
 use crate::{
@@ -13,8 +15,8 @@ use crate::{
 
 use super::ao_accum::{AoPlan, temporal_pattern};
 use super::gpu_types::{
-    GtaoMipUniforms, GtaoUniforms, LineUniforms, PostUniforms, SceneUniforms, buffer_view_value,
-    shading_mode_value, skin_weight_value, vertex_color_value,
+    GridUniforms, GtaoMipUniforms, GtaoUniforms, LineUniforms, PostUniforms, SceneUniforms,
+    buffer_view_value, shading_mode_value, skin_weight_value, vertex_color_value,
 };
 
 /// Whether this frame is one of the flat data-inspection views, which emit final
@@ -122,7 +124,7 @@ pub(super) fn scene_uniforms(
     }
 }
 
-/// Width of every line overlay but the wireframe — the grid, the bounding box, the
+/// Width of every line overlay but the wireframe — the grids, the bounding box, the
 /// normal and seam lines, the pivot, the skeleton's outlines and the UV view's lines —
 /// in points. One point is one pixel at 100% and two on a Retina screen, so they keep
 /// the same weight on every display, as the wireframe's own setting does.
@@ -141,6 +143,7 @@ pub(super) const TRAJECTORY_MARKER_WIDTH: f32 = 9.0;
 pub(super) struct LineWidths {
     pub(super) wireframe: LineUniforms,
     pub(super) overlay: LineUniforms,
+    pub(super) grid: GridUniforms,
     /// The Aud workspace's offender edges: heavier than an overlay line, so they
     /// read over the wireframe.
     pub(super) audit_edge: LineUniforms,
@@ -154,13 +157,18 @@ pub(super) struct LineWidths {
 }
 
 impl LineWidths {
-    pub(super) fn new(scene: &SceneFrame<'_>, target_size: (u32, u32)) -> Self {
+    pub(super) fn new(
+        scene: &SceneFrame<'_>,
+        camera: OrbitCamera,
+        target_size: (u32, u32),
+    ) -> Self {
         // Without curves nothing is drawn with these; the defaults keep the
         // uniforms well-formed all the same.
         let style = scene
             .trajectories
             .map(|overlay| overlay.style)
             .unwrap_or_default();
+        let overlay = line_uniforms(target_size, OVERLAY_LINE_WIDTH, scene.pixels_per_point);
         let trajectory = line_uniforms(target_size, style.width, scene.pixels_per_point);
         Self {
             wireframe: line_uniforms(
@@ -168,7 +176,13 @@ impl LineWidths {
                 scene.look.debug.wireframe_width,
                 scene.pixels_per_point,
             ),
-            overlay: line_uniforms(target_size, OVERLAY_LINE_WIDTH, scene.pixels_per_point),
+            overlay,
+            grid: grid_uniforms(
+                camera,
+                scene.look.projection,
+                &overlay,
+                scene.pixels_per_point,
+            ),
             audit_edge: line_uniforms(target_size, AUDIT_EDGE_WIDTH, scene.pixels_per_point),
             audit_dot: line_uniforms(target_size, AUDIT_DOT_WIDTH, scene.pixels_per_point),
             trajectory: LineUniforms {
@@ -212,6 +226,43 @@ pub(super) fn line_uniforms(
             },
             // Opaque: only the animation curves take the user's opacity.
             1.0,
+        ],
+    }
+}
+
+/// How far off the floor grid fades out, in orbit distances (or eye heights, where the
+/// camera has flown higher than that): far enough to reach the horizon to the eye.
+const GRID_FADE_DISTANCES: f32 = 25.0;
+
+/// Build the floor grid's [`GridUniforms`]; `line` is the overlays' own, for the target's
+/// size and the line's width in pixels.
+pub(super) fn grid_uniforms(
+    camera: OrbitCamera,
+    projection: CameraProjection,
+    line: &LineUniforms,
+    pixels_per_point: f32,
+) -> GridUniforms {
+    let [width, height, line_width, _] = line.params;
+    // Where the rays through the middle, the right edge and the top edge differ is what
+    // an ndc step does, so the camera's own rays stay the one definition of them.
+    let (centre, forward) = camera.screen_ray(Vec2::ZERO, projection);
+    let basis = |ndc: Vec2| {
+        let (origin, direction) = camera.screen_ray(ndc, projection);
+        match projection {
+            CameraProjection::Perspective => direction / direction.dot(forward) - forward,
+            CameraProjection::Orthographic => origin - centre,
+        }
+    };
+    let reach = camera.distance.max(camera.eye_for(projection).y.abs());
+    GridUniforms {
+        right: basis(Vec2::X).extend(width).to_array(),
+        up: basis(Vec2::Y).extend(height).to_array(),
+        forward: forward.extend(line_width).to_array(),
+        range: [
+            reach * GRID_FADE_DISTANCES,
+            pixels_per_point.max(0.1),
+            0.0,
+            0.0,
         ],
     }
 }
@@ -502,7 +553,7 @@ mod tests {
             }),
             ..SceneFrame::new(&model, 1, &look)
         };
-        let widths = LineWidths::new(&frame, (640, 360));
+        let widths = LineWidths::new(&frame, posed_camera(), (640, 360));
         for (name, line, points, opacity) in [
             ("wireframe", widths.wireframe, 1.5, 1.0),
             ("overlay", widths.overlay, OVERLAY_LINE_WIDTH, 1.0),
@@ -518,6 +569,32 @@ mod tests {
             ),
         ] {
             assert_eq!(line.params, [640.0, 360.0, points * 2.0, opacity], "{name}");
+        }
+    }
+
+    /// The grid's pixels look along the camera's own rays, corners and all.
+    #[test]
+    fn the_grid_looks_where_the_camera_does() {
+        let camera = posed_camera();
+        let line = line_uniforms((640, 400), 1.0, 1.0);
+        for projection in [
+            CameraProjection::Perspective,
+            CameraProjection::Orthographic,
+        ] {
+            let grid = grid_uniforms(camera, projection, &line, 1.0);
+            let [right, up, forward] =
+                [grid.right, grid.up, grid.forward].map(|v| Vec4::from_array(v).truncate());
+            for ndc in [Vec2::ZERO, Vec2::ONE, Vec2::new(-1.0, 0.4)] {
+                let across = right * ndc.x + up * ndc.y;
+                let eye = camera.eye_for(projection);
+                let drawn = match projection {
+                    CameraProjection::Perspective => (eye, (forward + across).normalize()),
+                    CameraProjection::Orthographic => (eye + across, forward),
+                };
+                let ray = camera.screen_ray(ndc, projection);
+                assert!(drawn.0.abs_diff_eq(ray.0, 1e-4), "{projection:?} {ndc}");
+                assert!(drawn.1.abs_diff_eq(ray.1, 1e-4), "{projection:?} {ndc}");
+            }
         }
     }
 

@@ -54,7 +54,7 @@
 
 use bytemuck::Zeroable;
 
-use crate::geometry::{scene_lines, uv_grid_lines};
+use crate::geometry::uv_grid_lines;
 use crate::ibl::IblMaps;
 use crate::material::{MaterialKey, MaterialState, MaterialTable, effective_materials};
 use crate::rhi::{
@@ -157,8 +157,6 @@ pub(crate) struct SceneGpu {
     pub(super) materials: MaterialTable,
     /// Stand-ins for the deform tables a model doesn't have.
     pub(super) dummies: DeformDummies,
-    /// The static reference grid (built once; model-independent).
-    pub(super) grid: VertexBuffer,
     /// The static 0..1 UV reference grid (built once; model-independent).
     pub(super) uv_grid: VertexBuffer,
     /// The image the UV viewport lays its islands over, uploaded while it is on
@@ -282,7 +280,6 @@ impl SceneGpu {
             materials: MaterialTable::new()?,
             dummies: DeformDummies::new()?,
             // Pullable: `vs_line` reads each line's ends through a storage view.
-            grid: VertexBuffer::pullable(&scene_lines(), c"grid")?,
             uv_grid: VertexBuffer::pullable(&uv_grid_lines(), c"uv grid")?,
             uv_texture: None,
             uv_checker: None,
@@ -368,7 +365,7 @@ impl SceneGpu {
         if self.record_overdraw(frame, scene, targets, &uniforms, dest) {
             return Ok(());
         }
-        let lines = LineWidths::new(scene, targets.color.size());
+        let lines = LineWidths::new(scene, camera, targets.color.size());
         let gtao_active = self.gtao_active(scene);
         self.record_scene_pass(
             frame,
@@ -831,20 +828,17 @@ impl SceneGpu {
             wireframe_ghost,
         } = views;
         let debug = scene.look.debug;
-        // The static grid, then the derived line overlays (wireframe / bounding box /
+        // The floor grid, then the derived line overlays (wireframe / bounding box /
         // face+vertex normals / UV seams) on top of the mesh. All are depth-tested
         // (Reversed-Z `GreaterEqual`, no depth write — the mesh pushed its surface back
         // so coplanar edges win). Each buffer is `None` while its view is off. Seams go
         // last: they sit exactly on wireframe edges, and with equal depth and no depth
         // write the later draw is the one that shows.
         if debug.show_grid {
-            self.draw_lines(
-                frame,
-                &self.lines.line,
-                [&self.grid],
-                uniforms,
-                &lines.overlay,
-            );
+            frame.apply_pipeline(&self.lines.grid);
+            frame.apply_uniforms(generated::UB_SCENE_FS, uniforms);
+            frame.apply_uniforms(generated::UB_GRID_PARAMS, &lines.grid);
+            frame.draw(0, FULLSCREEN_VERTICES);
         }
         // The wireframe sits between the grid and the rest: it is the one line view
         // drawn over the mesh vertex buffer, on its own pipeline, at its own width.

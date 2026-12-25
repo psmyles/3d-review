@@ -165,7 +165,7 @@ their builders take the slot's lanes (`geometry::deform::corner_deform`). A
 builder that pushes `NO_DEFORM` for mesh geometry silently draws the bind pose
 over the skinned mesh.
 
-Static geometry (grid, bounding box, pivot, UV) is `NO_DEFORM`; the skeleton
+Static geometry (UV grid, bounding box, pivot, UV) is `NO_DEFORM`; the skeleton
 overlay uses `node_deform`.
 
 ### A clip's bounds cost the *animated* part of the scene, not the mesh
@@ -377,6 +377,16 @@ of the two something the other does not have and lines show through a surface or
 vanish into it. It draws into `TargetSet::scratch_depth`, which the GTAO G-buffer
 pass clears and uses as well: the line pass closes before that one opens.
 
+### The floor grid takes no derivatives and clamps its own depth
+
+`fs_grid` meets each pixel's ray with the plane y = 0. Its line widths and spacing come
+from the pixel's footprint worked out in closed form, never from `dFdx` / `fwidth`: at
+the horizon neighbouring pixels hit the floor kilometres apart, or not at all, and a
+derivative across them draws a band of noise. It writes the floor's depth clamped to
+0..1, because an orthographic view's depth range is fit to the model and the floor goes
+on past both ends of it. The axes are found as lines in space rather than on the plane,
+or they would vanish when the floor is seen edge-on (`the_floor_grid_has_no_end`).
+
 ### A GTAO depth chain cannot live in one image's mips
 
 sokol refuses to bind an image as a texture in the same pass that attaches it
@@ -481,7 +491,7 @@ resize. It relies on targets being made between passes, never inside one.
 
 ### Derived views: follow the ensure/free pattern
 
-CPU-side vertex generation (grid, wireframe, face and vertex normal lines) lives
+CPU-side vertex generation (wireframe, face and vertex normal lines) lives
 in `crates/render/src/geometry/`, one file per category; `scene/slot.rs`
 (`ModelSlot` / `DerivedViews`) owns the per-model GPU state and its bake keys.
 
@@ -551,7 +561,7 @@ towards the pivot and, on anything deeper than the view is tall, into the model 
 it used to cut a facade open when the user zoomed in on a window. The orthographic
 picture does not depend on where its eye sits along the axis, so it is drawn from
 its own eye (`OrbitCamera::eye_for`), backed off until the framed content's sphere
-(`scene_center`, `scene_radius` widened to the grid) starts past the near plane,
+(`scene_center`, `scene_radius` or at least 2 m) starts past the near plane,
 with the far plane stretched to its back (`near_far_for`): no zoom, pan, orbit or
 flight clips it (`an_orthographic_view_never_clips_the_model`). **Anything that
 works in orthographic view space** — the scene uniforms' eye and view matrix, the

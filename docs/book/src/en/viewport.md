@@ -57,7 +57,8 @@ through, not just the pose you happen to be on. See
 The group of buttons on the right of the toolbar turns extra helpers on and
 off:
 
-- the floor grid with its axis lines,
+- the floor grid with its axis lines, which runs on to the horizon and is ruled
+  finer as you come closer (every 10 m, 1 m, 10 cm, 1 cm and so on),
 - the axis gizmo, a small marker whose arms you can click to look straight down
   an axis,
 - the pivot marker, which shows the model's own center point,

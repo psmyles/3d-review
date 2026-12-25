@@ -558,7 +558,8 @@ between mismatched formats is a silent no-op.
   has no sub-rectangle image update, and egui patches its atlas by sub-rect), and
   a sampler per distinct `TextureOptions`. `prepare` runs outside any pass,
   `paint` inside the swapchain pass, `free_textures` after the frame.
-- `geometry/` — CPU vertex generation, one file per category: `vertex`, `grid`,
+- `geometry/` — CPU vertex generation, one file per category: `vertex`, `grid`
+  (the UV view's),
   `mesh`, `select`, `uv`, the debug views one file per view (`wireframe`,
   `markers` for the pivot and bounding box, `normal_lines`, `uv_seams`), plus
   `deform.rs` (the per-model
@@ -1840,9 +1841,11 @@ and custom attributes.
 
 **Shading is one scene program** (`@program mesh`) covering the shaded, unlit,
 wireframe, uv-checker and vertex-colour paths; tone mapping and sRGB encoding live
-in the `post` program, and every line — the wireframe, the grid and every overlay —
+in the `post` program, and every line — the wireframe and every overlay —
 is a depth-tested screen-space quad, antialiased by its own shader and so drawn
-single-sample after the MSAA resolve rather than in the multisampled pass. The whole set is generated per backend by sokol-shdc and compiled
+single-sample after the MSAA resolve rather than in the multisampled pass. The floor
+grid draws there too, but has no geometry: `@program grid` rules the plane y = 0 per
+pixel over a fullscreen triangle, which is how it has no end. The whole set is generated per backend by sokol-shdc and compiled
 offline to committed bytecode by `build.rs`; the runtime does no shader
 compilation. The Tex image is drawn by its own minimal fullscreen-triangle
 pipeline, outside the scene MRT and tonemap path, so channel isolation is a

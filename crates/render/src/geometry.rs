@@ -1,4 +1,4 @@
-//! CPU-side vertex generation for the scene's static grid and the derived debug
+//! CPU-side vertex generation for the UV view's static grid and the derived debug
 //! views (wireframe, face/vertex normal lines).
 //!
 //! These index *into* the shared [`ModelData`] buffers (invariant 1) and produce
@@ -8,7 +8,7 @@
 //!
 //! Organized by purpose: [`vertex`] holds the shared emit helpers; [`hidden`] the
 //! Outliner hidden-mesh filter every visibility-aware builder resolves through;
-//! [`grid`] the static reference grids; [`mesh`] the shaded mesh + per-material
+//! [`grid`] the UV view's reference grid; [`mesh`] the shaded mesh + per-material
 //! reorder; [`select`] the selection/visibility draw lists; [`wireframe`] the
 //! model wireframe; [`markers`] the pivot and bounding box; [`normal_lines`] the
 //! face and vertex normals; [`uv_seams`] the seam view; [`skeleton`] the bone
@@ -36,7 +36,7 @@ mod vertex;
 mod wireframe;
 
 pub(crate) use audit::audit_lines;
-pub(crate) use grid::{scene_lines, uv_grid_lines};
+pub(crate) use grid::uv_grid_lines;
 pub(crate) use heat::heat_vertices;
 pub(crate) use hidden::visible_triangle_indices;
 pub(crate) use indexed::vertex_color_view_vertices;
