@@ -17,7 +17,6 @@ use std::sync::{Arc, Mutex, mpsc};
 
 use review_render::{ChannelSelect, DecodedImage, TextureSlot, decode_image, suggested_channel};
 use review_ui::{ActivityId, TexturePoolEntry, TextureSlotRef};
-use winit::event_loop::EventLoopProxy;
 
 use crate::dialog::Dialog;
 use crate::events::UserEvent;
@@ -231,7 +230,7 @@ impl App {
                 activity,
             }
         };
-        let Some(proxy) = self.textures.proxy.clone() else {
+        let Some(proxy) = self.proxy.clone() else {
             self.handle_texture_decoded(decode());
             return;
         };
@@ -399,9 +398,6 @@ impl App {
 /// lives in `texture_manager.rs`.
 #[derive(Default)]
 pub(crate) struct TextureSubsystem {
-    /// Proxy the background workers post their results back to the event loop
-    /// through (set in `main` before the loop runs).
-    pub(crate) proxy: Option<EventLoopProxy<UserEvent>>,
     /// Pooled textures whose pixels the model file embeds (`imported_textures.rs`):
     /// their key names no file, so they are never watched. Cleared with the pool.
     pub(crate) embedded: HashSet<PathBuf>,
@@ -492,15 +488,6 @@ impl DecodeWorkers {
 }
 
 impl TextureSubsystem {
-    /// The subsystem as `main` builds it: everything default except the proxy
-    /// its workers post results back through.
-    pub(crate) fn with_proxy(proxy: EventLoopProxy<UserEvent>) -> Self {
-        Self {
-            proxy: Some(proxy),
-            ..Self::default()
-        }
-    }
-
     /// Fold `request` into the decode already reading its file. Whether there was
     /// one: without it, the request needs a decode of its own.
     ///

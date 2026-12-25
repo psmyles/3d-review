@@ -144,7 +144,7 @@ impl App {
     /// Have `path`, a texture or the model's own file, read again when it changes on
     /// disk. The user is told once when that cannot be done.
     pub(crate) fn watch_file(&mut self, path: &Path) {
-        match self.watch.add(path, self.textures.proxy.clone()) {
+        match self.watch.add(path, self.proxy.clone()) {
             Ok(()) => {}
             Err(WatchError::Unavailable(error)) => {
                 log::warn!("failed to create file watcher: {error}");

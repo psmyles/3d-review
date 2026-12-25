@@ -240,7 +240,7 @@ impl App {
     /// a new pair that tries again. Leaving it uncovered would retry, and
     /// report, on every frame.
     fn spawn_audit(&mut self) {
-        let Some(proxy) = self.textures.proxy.clone() else {
+        let Some(proxy) = self.proxy.clone() else {
             log::error!("no event-loop proxy; cannot audit off-thread");
             self.audit.dirty = false;
             self.notifications

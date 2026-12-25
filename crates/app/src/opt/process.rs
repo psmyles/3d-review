@@ -348,7 +348,7 @@ impl App {
             return;
         }
 
-        let Some(proxy) = self.textures.proxy.clone() else {
+        let Some(proxy) = self.proxy.clone() else {
             log::error!("no event-loop proxy; cannot optimize off-thread");
             self.notifications.error(
                 review_localization::tr(keys::app_notifications::OPT_START_FAILED).into_owned(),

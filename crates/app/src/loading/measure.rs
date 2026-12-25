@@ -226,7 +226,7 @@ impl App {
     /// loop to post back to.
     pub(super) fn spawn_measure(&mut self, job: MeasureJob) {
         let cancel = CancelToken::new(Arc::clone(&self.measure_generation), job.generation);
-        let Some(proxy) = self.textures.proxy.clone() else {
+        let Some(proxy) = self.proxy.clone() else {
             let landed = std::cell::RefCell::new(Vec::new());
             run(job, &cancel, None, &|event| landed.borrow_mut().push(event));
             for event in landed.into_inner() {
