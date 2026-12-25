@@ -304,6 +304,9 @@ struct App {
     /// after its last change event, so a save written in several goes is read
     /// once, whole (`loading::reload`).
     reload_due: Option<std::time::Instant>,
+    /// The model's file as the viewer left it, once an export has replaced it:
+    /// the change that raises is the viewer's own, and is not opened.
+    model_written: Option<paths::FileStamp>,
     /// Which nodes are collision meshes, worked out once per model and list of
     /// names (`colliders.rs`).
     colliders: colliders::ColliderCache,
@@ -533,6 +536,7 @@ impl Default for App {
             scene_files: Vec::new(),
             loads: loading::LoadQueue::default(),
             reload_due: None,
+            model_written: None,
             colliders: colliders::ColliderCache::default(),
             scene_revision: 0,
             model_revision_counter: 0,

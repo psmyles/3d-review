@@ -136,7 +136,8 @@ While **Reload Changed Files** is on, you can keep working on the model in your
 modelling program and export it over the same file as often as you like: the
 viewer sees the file change and opens it again. It waits until the file has
 stopped changing for a moment, so an export written in several goes is read
-once, whole.
+once, whole. The viewer's own exports over that file are not opened again
+(see [Exporting](opt/export.md)).
 
 The view stays where it was, and so do the workspace and its settings: an Opt
 stack runs again on the new model, and the audit checks it again. Animation

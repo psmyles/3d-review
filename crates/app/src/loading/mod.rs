@@ -45,6 +45,7 @@ use review_render::Renderer;
 use review_ui::ActivityId;
 
 use crate::dialog::Dialog;
+use crate::paths::{FileStamp, same_file};
 use crate::{APP_NAME, App, keys};
 
 mod classify;
@@ -54,7 +55,7 @@ mod session;
 
 /// How long the model's file has to stay unchanged before it is opened again:
 /// an exporter writes a file in several goes, and each raises its own change.
-const RELOAD_SETTLE: Duration = Duration::from_millis(400);
+pub(crate) const RELOAD_SETTLE: Duration = Duration::from_millis(400);
 
 /// The notice slot of a changed model that could not be read, so a broken file
 /// saved over and over rewrites one card.
@@ -168,29 +169,49 @@ impl App {
         let Some(model) = self.scene_files.first() else {
             return;
         };
-        if crate::paths::same_file(model, changed) {
+        if same_file(model, changed) {
             self.reload_due = Some(Instant::now() + RELOAD_SETTLE);
+        }
+    }
+
+    /// The viewer has written `file`, and left it as `stamp` says. When that is
+    /// the model on screen, the change it raises is not one to open it for.
+    pub(crate) fn wrote_file(&mut self, file: &Path, stamp: FileStamp) {
+        if self
+            .scene_files
+            .first()
+            .is_some_and(|model| same_file(model, file))
+        {
+            self.model_written = Some(stamp);
         }
     }
 
     /// Open the session's files again if a change has settled (from the event
     /// loop's idle step), and say when to look next otherwise. A change that has
-    /// settled while other files are being opened stays due, and is looked at
-    /// again when they land, which turns the loop.
+    /// settled while other files are being opened, or while an export is still
+    /// writing the model, stays due and is looked at again when they land, which
+    /// turns the loop.
+    ///
+    /// The viewer's own export over the model is no such change. It is told apart
+    /// by the file, which is still exactly as the export left it, so one the
+    /// artist makes a moment later is opened as ever.
     pub(crate) fn reload_if_due(&mut self, now: Instant) -> Option<Instant> {
         let due = self.reload_due?;
         if now < due {
             return Some(due);
         }
-        if !self.loads.free_for_reload() {
+        let Some(model) = self.scene_files.first() else {
+            self.reload_due = None;
+            return None;
+        };
+        if !self.loads.free_for_reload() || self.exporting_over(model) {
             return None;
         }
         self.reload_due = None;
-        if self.ui.reload_changed_files && !self.scene_files.is_empty() {
-            log::info!(
-                "{} changed on disk; reloading",
-                self.scene_files[0].display()
-            );
+        if self.model_written.is_some() && self.model_written == FileStamp::of(model) {
+            log::info!("{} is as the viewer exported it", model.display());
+        } else if self.ui.reload_changed_files {
+            log::info!("{} changed on disk; reloading", model.display());
             self.open_files(self.scene_files.clone(), OpenIntent::Reload);
         }
         None
@@ -223,10 +244,7 @@ impl App {
         let mut seen: Vec<PathBuf> = Vec::with_capacity(paths.len());
         paths.retain(|path| {
             let absolute = std::path::absolute(path).unwrap_or_else(|_| path.clone());
-            if seen
-                .iter()
-                .any(|other| crate::paths::same_file(other, &absolute))
-            {
+            if seen.iter().any(|other| same_file(other, &absolute)) {
                 return false;
             }
             seen.push(absolute);
@@ -499,6 +517,7 @@ impl App {
         let generation = self.supersede_measuring();
         self.scene_model = model;
         self.scene_files = files;
+        self.model_written = None;
         // The capture describing this model arrives on its own event a moment
         // later; the previous model's must not stand in for it.
         self.scene_extras = None;

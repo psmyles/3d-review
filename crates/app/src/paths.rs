@@ -1,7 +1,9 @@
-//! Two answers about paths that several modules need: whether two of them name
-//! the same file, and where the files the viewer keeps for itself live.
+//! Answers about files that several modules need: whether two paths name the same
+//! one, whether anybody has written one since, and where the ones the viewer keeps
+//! for itself live.
 
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 /// The directory of the viewer's own files: `<config dir>/<app name>` -
 /// `%APPDATA%\3D Review` on Windows (the per-user *Roaming* profile) and
@@ -55,6 +57,25 @@ pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
     match (a.canonicalize(), b.canonicalize()) {
         (Ok(a), Ok(b)) => a == b,
         _ => false,
+    }
+}
+
+/// A file as it was at one moment: enough to tell whether it has been written
+/// since.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FileStamp {
+    len: u64,
+    modified: SystemTime,
+}
+
+impl FileStamp {
+    /// `path` as it is now, or `None` where the disk will not say.
+    pub(crate) fn of(path: &Path) -> Option<Self> {
+        let metadata = path.metadata().ok()?;
+        Some(Self {
+            len: metadata.len(),
+            modified: metadata.modified().ok()?,
+        })
     }
 }
 

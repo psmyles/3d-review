@@ -35,12 +35,12 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use review_model::{ModelData, SourceExtras};
-use review_optimize::{ExportOptions, ProcessedResult, preset};
+use review_optimize::preset;
 
 use crate::events::UserEvent;
 use crate::keys;
 use crate::loading::OpenIntent;
+use crate::opt::ExportRequest;
 use crate::{App, prof};
 
 /// A dialog to open, carrying whatever its answer will act on.
@@ -62,17 +62,17 @@ pub(crate) enum Dialog {
     /// Choose where to write the Opt workspace's LOD chain.
     ExportOpt {
         /// The chain as it stood when Export was clicked.
-        result: Arc<ProcessedResult>,
-        /// The source model the chain was processed from — the exporter reads its
-        /// materials and node names.
-        source: Arc<ModelData>,
-        /// The source's property capture as it stood when Export was clicked
-        /// (`None` if it had not landed yet, or the chain was processed before
-        /// it did, which the report notes).
-        extras: Option<Arc<SourceExtras>>,
-        options: ExportOptions,
-        /// Default file name stem, which the per-LOD packaging also suffixes.
-        stem: String,
+        export: ExportRequest,
+        /// The file name to suggest, without its extension; the per-LOD packaging
+        /// also suffixes it.
+        name: String,
+    },
+    /// Say what exporting to `path` does before it is done: it replaces a file
+    /// open in the viewer, `file` by name.
+    ReplaceOpenFile {
+        path: PathBuf,
+        export: ExportRequest,
+        file: String,
     },
     /// Choose where to write an operation-stack preset. The JSON is serialized
     /// before the dialog opens, so it describes the stack the user was looking at.
@@ -95,7 +95,7 @@ pub(crate) enum Dialog {
 }
 
 /// A dialog the user answered, with the request's payload carried back alongside
-/// the path(s) they chose. A cancelled dialog produces no answer at all.
+/// the path(s) they chose. A cancelled picker produces no answer at all.
 #[derive(Debug)]
 pub(crate) enum DialogAnswer {
     OpenModel(Vec<PathBuf>),
@@ -103,10 +103,13 @@ pub(crate) enum DialogAnswer {
     ImportTextures(Vec<PathBuf>),
     ExportOpt {
         path: PathBuf,
-        result: Arc<ProcessedResult>,
-        source: Arc<ModelData>,
-        extras: Option<Arc<SourceExtras>>,
-        options: ExportOptions,
+        export: ExportRequest,
+    },
+    ReplaceOpenFile {
+        path: PathBuf,
+        export: ExportRequest,
+        /// The user said to go ahead.
+        go: bool,
     },
     SavePreset {
         path: PathBuf,
@@ -134,6 +137,7 @@ impl Dialog {
             Dialog::AddAnimations => "dialog-add-animations",
             Dialog::ImportTextures => "dialog-import-textures",
             Dialog::ExportOpt { .. } => "dialog-export",
+            Dialog::ReplaceOpenFile { .. } => "dialog-replace-open-file",
             Dialog::SavePreset { .. } => "dialog-save-preset",
             Dialog::LoadPreset => "dialog-load-preset",
             Dialog::SaveAuditProfile { .. } => "dialog-save-audit-profile",
@@ -143,10 +147,10 @@ impl Dialog {
         }
     }
 
-    /// Run the dialog, built on `picker`. **Blocks** for as long as it is on
-    /// screen, which is why this is only ever called from the worker
-    /// [`App::ask`] spawns.
-    fn ask(self, picker: rfd::FileDialog) -> Option<DialogAnswer> {
+    /// Run the dialog, built on `picker`, or on `question` if it is one.
+    /// **Blocks** for as long as it is on screen, which is why this is only ever
+    /// called from the worker [`App::ask`] spawns.
+    fn ask(self, picker: rfd::FileDialog, question: rfd::MessageDialog) -> Option<DialogAnswer> {
         match self {
             Dialog::OpenModel => picker
                 .add_filter(
@@ -181,30 +185,41 @@ impl Dialog {
                 .set_title(review_localization::tr(keys::app_dialogs::IMPORT_TEXTURES))
                 .pick_files()
                 .map(DialogAnswer::ImportTextures),
-            Dialog::ExportOpt {
-                result,
-                source,
-                extras,
-                options,
-                stem,
-            } => {
-                let extension = options.file_type.extension();
-                let filter = match options.file_type {
+            Dialog::ExportOpt { export, name } => {
+                let extension = export.options.file_type.extension();
+                let filter = match export.options.file_type {
                     review_optimize::ExportFileType::Fbx => keys::app_dialogs::FILTER_FBX,
                     review_optimize::ExportFileType::Glb => keys::app_dialogs::FILTER_GLB,
                 };
                 picker
                     .set_title(review_localization::tr(keys::app_dialogs::EXPORT_MESH))
                     .add_filter(review_localization::tr(filter), &[extension])
-                    .set_file_name(format!("{stem}.{extension}")) // localization: exempt a file name and its extension, not prose
+                    .set_file_name(format!("{name}.{extension}")) // localization: exempt a file name and its extension, not prose
                     .save_file()
-                    .map(|path| DialogAnswer::ExportOpt {
-                        path,
-                        result,
-                        source,
-                        extras,
-                        options,
-                    })
+                    .map(|path| DialogAnswer::ExportOpt { path, export })
+            }
+            Dialog::ReplaceOpenFile { path, export, file } => {
+                let replace =
+                    review_localization::tr(keys::app_dialogs::REPLACE_OPEN_FILE_GO).into_owned();
+                let cancel = review_localization::tr(keys::app_dialogs::REPLACE_OPEN_FILE_CANCEL)
+                    .into_owned();
+                let answer = question
+                    .set_level(rfd::MessageLevel::Warning)
+                    .set_title(review_localization::tr(
+                        keys::app_dialogs::REPLACE_OPEN_FILE,
+                    ))
+                    .set_description(format!(
+                        "{}\n\n{}",
+                        keys::app_dialogs::replace_open_file_detail(file),
+                        review_localization::tr(keys::app_dialogs::REPLACE_OPEN_FILE_ADVICE)
+                    ))
+                    .set_buttons(rfd::MessageButtons::OkCancelCustom(replace.clone(), cancel))
+                    .show();
+                // Windows' message box has no labels of its own to give: its
+                // buttons read OK and Cancel, and the first answers as `Ok`.
+                let go = answer == rfd::MessageDialogResult::Ok
+                    || answer == rfd::MessageDialogResult::Custom(replace);
+                Some(DialogAnswer::ReplaceOpenFile { path, export, go })
             }
             Dialog::SavePreset { json } => picker
                 .set_title(review_localization::tr(keys::app_dialogs::SAVE_PRESET))
@@ -310,11 +325,12 @@ impl App {
         self.dialog_open = true;
         let name = dialog.thread_name();
         let picker = self.dialog_picker();
+        let question = self.dialog_question();
         let spawned = std::thread::Builder::new()
             .name(name.to_owned())
             .spawn(move || {
                 prof::thread_name(name);
-                let answer = dialog.ask(picker);
+                let answer = dialog.ask(picker, question);
                 // A send failure only means the event loop has exited.
                 let _ = proxy.send_event(UserEvent::DialogDone(answer.map(Box::new)));
             });
@@ -348,6 +364,17 @@ impl App {
         }
     }
 
+    /// The message box a question is asked in: owned by the viewer's window on
+    /// every system. On macOS too, where that makes it a sheet on the window it is
+    /// about; without an owner, rfd's alert there holds the main thread until it is
+    /// answered, and the viewport would stand still behind it.
+    fn dialog_question(&self) -> rfd::MessageDialog {
+        match self.window.as_deref() {
+            Some(window) => rfd::MessageDialog::new().set_parent(window),
+            None => rfd::MessageDialog::new(),
+        }
+    }
+
     /// Apply a finished dialog on the main thread — the continuation of whichever
     /// request opened it, running exactly where the inline `rfd` call used to
     /// return.
@@ -365,13 +392,10 @@ impl App {
                     self.import_texture_path(path);
                 }
             }
-            DialogAnswer::ExportOpt {
-                path,
-                result,
-                source,
-                extras,
-                options,
-            } => self.spawn_opt_export(path, result, source, extras, options),
+            DialogAnswer::ExportOpt { path, export } => self.export_to(path, export),
+            DialogAnswer::ReplaceOpenFile { path, export, go } => {
+                self.replace_open_file(path, export, go);
+            }
             DialogAnswer::SavePreset { path, json } => self.write_opt_preset(&path, &json),
             DialogAnswer::LoadPreset(path) => self.read_opt_preset(&path),
             DialogAnswer::SaveAuditProfile { path, profile } => {

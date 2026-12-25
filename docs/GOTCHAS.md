@@ -1581,6 +1581,20 @@ animation's bare skeleton where the model had been and moved the watch to it.
 The model is the request's first file, and stays the model whatever the others
 look like (`classify`).
 
+### The viewer's own export is not a change to the model
+
+Exporting over the open model raises the same file event an artist's export
+does. Taken for one, the optimized mesh became the source and the stack ran on
+it a second time: a 50% reduction came out at 25%. So the export's worker notes
+each file as it left it (`paths::FileStamp`: length and time), and a change that
+finds the model's file still exactly so is dropped (`App::reload_if_due`).
+
+- The stamp is taken on the worker, right after the file is in place. Taken when
+  the result reaches the main thread, it would cover an artist's export that
+  landed in between, and that one would never show.
+- The event can come first, so a change waits while an export that writes the
+  model is still running (`App::exporting_over`).
+
 ### Two load generations, not one
 
 `model_load_generation` cancels parses and is bumped the moment a request is

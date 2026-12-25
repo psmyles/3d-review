@@ -39,7 +39,8 @@ mod export;
 mod preset;
 mod process;
 
-pub(crate) use export::OptExported;
+use export::RunningExport;
+pub(crate) use export::{ExportRequest, OptExported};
 pub(crate) use process::{OptPreviewed, OptProcessed, OptProgressed};
 
 use crate::dialog::Dialog;
@@ -95,10 +96,9 @@ pub(crate) struct OptSubsystem {
     started_at: Option<Instant>,
     /// Whether the "still working" toast is currently up.
     activity: Option<ActivityId>,
-    /// Every export still being written, by the card it opened, with the
-    /// counter its worker's token reads: bumping it is what the card's Cancel
-    /// does. An entry goes when its export lands, finished or not.
-    exports: Vec<(ActivityId, Arc<AtomicU64>)>,
+    /// Every export still being written. An entry goes when its export lands,
+    /// finished or not.
+    exports: Vec<RunningExport>,
     /// The newest part-finished mesh.
     ///
     /// Drawn in place of the finished level while a run is going, so a rebuild
