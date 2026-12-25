@@ -760,7 +760,10 @@ stack pane and the Outliner: `select_audit_focus` clears the selection and
 (invariant 12) is `review-labels`' `audit` module, shared with `review3d-cli`, and
 the chrome reaches it as `audit_labels`; `panels/outliner/issues.rs` is the Issues
 tab and `panels/aud_inspector.rs` the finding, object, summary and profile
-views. The Aud view group follows the 3D tools in the left cluster, and the Aud
+views. `panels/opt_fix.rs` says which Opt operation puts a finding right and draws
+the button that goes there with it added; the rule's `how` text in
+`rules-catalog.toml` names the same operation, for the tools that print it without
+a button, and `tests/opt_fix.rs` holds the two together. The Aud view group follows the 3D tools in the left cluster, and the Aud
 segment widens only while it has a count to show, into room the toolbar always
 keeps for it. Opt shows the same group less its Issues tile over the one
 `AudUiState::view`, and `app` hands the renderer the density and overdraw views in
@@ -1129,7 +1132,8 @@ caller (its FD7), which is why the release profile unwinds (D24).
 
 ### `shell-macos` — `review-shell-macos`
 
-The macOS shell pieces: the Launch Services open hook, the menu bar, and linking
+The macOS shell pieces: the Launch Services open hook, the menu bar (the toolbar's
+menu again, greyed the same way: `MenuState` is what `app` hands it), and linking
 the bundled `review3d-cli` onto the PATH (`cli_install.rs` - the .dmg has no
 installer to do what Setup's PATH task does on Windows, so the application menu's
 Install Command Line Tool symlinks `/usr/local/bin/review3d-cli` into the bundle,

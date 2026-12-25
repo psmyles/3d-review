@@ -347,14 +347,30 @@ fn file_menu(ui: &mut egui::Ui, state: &UiState, output: &mut UiOutput) {
             recent_files_menu(ui, state, output);
         });
     });
+    let export = ui.add_enabled(
+        state.bounds.is_some(),
+        egui::Button::new(keys::ui_toolbar::MENU_EXPORT),
+    );
+    if tip(
+        export,
+        Tip::new(keys::ui_toolbar::MENU_EXPORT)
+            .describe(keys::ui_toolbar::MENU_EXPORT_DESCRIPTION)
+            .page(Page::OptExport),
+    )
+    .clicked()
+    {
+        output.menu = Some(MenuIntent::Export);
+    }
     // Nothing to close until a model is loaded; `bounds` is `None` exactly then.
     let close_file = egui::Button::new(keys::ui_toolbar::MENU_CLOSE_FILE)
-        .shortcut_text(keys::ui_toolbar::menu_close_file_shortcut(modifier));
+        .shortcut_text(keys::ui_toolbar::menu_close_file_shortcut(modifier.clone()));
     if ui.add_enabled(state.bounds.is_some(), close_file).clicked() {
         output.menu = Some(MenuIntent::CloseFile);
     }
     ui.separator();
-    if ui.button(keys::ui_toolbar::MENU_EXIT).clicked() {
+    let exit = egui::Button::new(keys::ui_toolbar::MENU_EXIT)
+        .shortcut_text(keys::ui_toolbar::menu_exit_shortcut(modifier));
+    if ui.add(exit).clicked() {
         output.menu = Some(MenuIntent::Exit);
     }
 }
@@ -430,7 +446,7 @@ fn preferences_menu(ui: &mut egui::Ui, state: &mut UiState, output: &mut UiOutpu
     )
     .clicked()
     {
-        state.panels_open.set(OptionPanel::Colliders, true);
+        state.show_collider_options();
     }
 }
 

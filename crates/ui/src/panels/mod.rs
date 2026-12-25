@@ -17,6 +17,7 @@ mod gtao;
 pub(crate) mod inspector;
 mod material_mode;
 mod normals;
+mod opt_fix;
 pub(crate) mod opt_inspector;
 pub(crate) mod opt_stack;
 pub(crate) mod outliner;

@@ -128,6 +128,27 @@ fn replaced_open_file<'a>(files: &[PathBuf], open: &'a [PathBuf]) -> Option<&'a 
 }
 
 impl App {
+    /// File > Export, from any workspace: Opt's export settings, and the question
+    /// where to save as soon as they are on screen beside a result. Without a
+    /// result the settings are where the artist waits for it, or finds out what is
+    /// missing.
+    pub(crate) fn export_from_menu(&mut self) {
+        self.ui.show_export();
+        self.redraw.requested = true;
+        // The list may have changed since the last run, and only Opt runs it.
+        self.sync_opt();
+        if self.ui.opt.processing {
+            return;
+        }
+        if self.ui.opt.has_result() {
+            self.export_opt_result();
+        } else {
+            self.notifications.info(
+                review_localization::tr(keys::app_notifications::NOTHING_TO_EXPORT).into_owned(),
+            );
+        }
+    }
+
     /// Ask where to write the current LOD chain.
     pub(super) fn export_opt_result(&mut self) {
         let Some(result) = self.opt.as_ref().and_then(|opt| opt.processed.clone()) else {
@@ -365,6 +386,8 @@ impl App {
 mod tests {
     use review_optimize::{LodPackaging, LodParams, OpKind, OptStack, ProcessInput, process};
 
+    use review_ui::{StackItem, WorkspaceMode};
+
     use super::*;
     use crate::loading::RELOAD_SETTLE;
     use crate::test_scene::{Paint, Part, TestScene, part, viewer};
@@ -402,6 +425,28 @@ mod tests {
     fn the_suggested_name_is_not_the_models_own() {
         assert_eq!(suggested_name("Crate"), "Crate_opt");
         assert_eq!(suggested_name(""), "optimized");
+    }
+
+    /// Whatever workspace it is asked from, and whether or not there is something
+    /// to write yet.
+    #[test]
+    fn the_menu_leads_to_the_export_settings() {
+        let scene = TestScene::new("export_menu");
+        scene.export(&[named("Body")], &PAINT);
+        let mut app = viewer();
+        scene.open_in(&mut app);
+
+        app.export_from_menu();
+        assert_eq!(app.ui.mode, WorkspaceMode::Opt);
+        assert_eq!(app.ui.opt.selected, None, "nothing in the list to export");
+
+        app.ui.mode = WorkspaceMode::Uv;
+        app.ui.opt.edit_stack(|stack| {
+            stack.push_op(OpKind::VertexFetch);
+        });
+        app.export_from_menu();
+        assert_eq!(app.ui.mode, WorkspaceMode::Opt);
+        assert_eq!(app.ui.opt.selected, Some(StackItem::ExportSettings));
     }
 
     /// The picker has only said that a file of that name exists. Written over the
