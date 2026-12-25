@@ -59,11 +59,13 @@ pub(crate) fn build_scene(
 
     for lod in lods {
         let groups = group_by_node(&lod.model);
+        let points = surface_points(&lod.model, &lod.carry, source);
         for group in groups {
             let node = tree.mesh_node(group.source_node, lod.level);
             let mut mesh = build_mesh(
                 &lod.model,
                 &lod.carry,
+                &points,
                 &group,
                 node as i32,
                 suffix_levels.then_some(lod.level),

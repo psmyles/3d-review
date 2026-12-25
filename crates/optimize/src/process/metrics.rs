@@ -152,7 +152,7 @@ pub(crate) fn level_name(source_name: &str, level: usize) -> String {
 /// length, but a level in the corner-run layout (one that carries rebuilt
 /// polygons) holds one vertex per face *corner*, and the corner count is an
 /// internal layout the panel must never surface (invariant 5) — so the caller
-/// passes the indexed count the export will write and the weld produced.
+/// passes the indexed count the weld produced.
 pub(crate) fn measured_stats(
     model: &ModelData,
     source: &ModelData,

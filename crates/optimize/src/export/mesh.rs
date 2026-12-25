@@ -2,13 +2,14 @@
 //!
 //! [`build_mesh`] runs seven phases over each group, each its own function
 //! below: rebake into the node's local space, validate the indices, emit the
-//! vertices and their layers, map the source faces, assign a material per face,
-//! carry the polygon edges, and name the geometry.
+//! points, map the source faces, assign a material per face, carry the polygon
+//! edges, lay the normals, UVs and colours over the faces' corners, and name the
+//! geometry.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::CString;
 
-use glam::{Mat3, Mat4};
+use glam::{Mat3, Mat4, Vec4};
 use review_model::extras::MeshExtras;
 use review_model::{ModelData, SourceExtras};
 
@@ -58,13 +59,15 @@ pub(crate) fn group_by_node(model: &ModelData) -> Vec<NodeGroup> {
     groups
 }
 
-/// Build one mesh's arrays from `group`'s triangles: the vertices they reach,
-/// and the polygon-vertex stream cut into the source faces the level's carry
-/// preserved — a triangle no face survived for goes out as a triangle.
+/// Build one mesh's arrays from `group`'s triangles: the points they reach (the
+/// vertices of the level that `points` says are one), and the polygon-vertex
+/// stream cut into the source faces the level's carry preserved — a triangle no
+/// face survived for goes out as a triangle.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build_mesh(
     model: &ModelData,
     carry: &LevelCarry,
+    points: &[u32],
     group: &NodeGroup,
     node: i32,
     suffix_level: Option<usize>,
@@ -119,30 +122,14 @@ pub(crate) fn build_mesh(
     };
     let has_crease = !carry.vertex_crease.is_empty();
 
-    // Keyed by *control point*, not by level vertex. Outside the corner-run
-    // layout the two are the same thing and `control_point` is empty; inside it
-    // one control point owns several corners, and keying on the corner would
-    // write a quad soup — 24 points for a cube instead of 8, with no shared
-    // vertex anywhere and every FBX consumer left to re-weld it.
-    let control_point = |level_vertex: usize| -> usize {
-        carry
-            .control_point
-            .get(level_vertex)
-            .map_or(level_vertex, |&point| point as usize)
-    };
     // A map rather than a slot per level vertex: a scene exports one mesh per
     // node, and a buffer the size of the whole level for each of them made the
     // export cost nodes x vertices.
-    let mut local_of_control: HashMap<usize, i32> = HashMap::new();
-    // Per emitted control point, a level vertex standing for it — what the
-    // per-vertex carries (source corners, skin rows) are looked up through.
-    let mut level_of_local: Vec<u32> = Vec::new();
+    let mut written_point: HashMap<u32, i32> = HashMap::new();
+    // Per written point, a level vertex standing for it — what the per-vertex
+    // carries (source corners, skin rows) are looked up through.
+    let mut level_vertices: Vec<u32> = Vec::new();
     let mut positions: Vec<f64> = Vec::new();
-    let mut normals: Vec<f64> = Vec::new();
-    let mut colors: Vec<f64> = Vec::new();
-    let mut tangents: Vec<f64> = Vec::new();
-    let mut uv_sets: Vec<Vec<f64>> = vec![Vec::new(); authored.uv_sets(model, &vertices)];
-    let mut color_values: Vec<Vec<f64>> = vec![Vec::new(); color_set_count];
     let mut vertex_crease: Vec<f64> = Vec::new();
 
     // An out-of-range index means a malformed mesh, and the whole triangle has
@@ -155,86 +142,29 @@ pub(crate) fn build_mesh(
             .all(|&index| (index as usize) < model.vertices.len())
     };
 
-    // The local vertex for a level vertex, emitted on first use — once per
-    // control point, from whichever of its corners is reached first.
-    let mut local_vertex = |global: usize| -> i32 {
-        let key = control_point(global);
-        if let Some(&slot) = local_of_control.get(&key) {
+    // The written point of a level vertex, emitted on first use.
+    let mut point_of = |vertex: u32| -> i32 {
+        let next = level_vertices.len() as i32;
+        let slot = *written_point.entry(points[vertex as usize]).or_insert(next);
+        if slot < next {
             return slot;
         }
-        let vertex = model.vertices[global];
-        let slot = (positions.len() / 3) as i32;
-        local_of_control.insert(key, slot);
-        level_of_local.push(global as u32);
+        level_vertices.push(vertex);
 
         // Under `Rebuild` the node's own inverse hands back the source file's
         // unit already — import parks the unit normalization in the node
         // transforms, and the chain reproduces it at the top of the exported
         // hierarchy. Flat geometry keeps world meters and is the one place the
         // factor is applied directly (see `UnitScale::per_meter`).
+        let position = model.vertices[vertex as usize].position;
         let position = match to_local {
-            Some(inverse) => inverse.transform_point3(vertex.position),
-            None => unit.per_meter * vertex.position,
+            Some(inverse) => inverse.transform_point3(position),
+            None => unit.per_meter * position,
         };
-        positions.extend_from_slice(&[
-            f64::from(position.x),
-            f64::from(position.y),
-            f64::from(position.z),
-        ]);
-
-        // Directions, so the unit factor never touches them; they do need
-        // renormalizing after a non-uniform scale.
-        let normal = match normal_to_local {
-            Some(matrix) => (matrix * vertex.normal).normalize_or(vertex.normal),
-            None => vertex.normal,
-        };
-        normals.extend_from_slice(&[
-            f64::from(normal.x),
-            f64::from(normal.y),
-            f64::from(normal.z),
-        ]);
-
-        colors.extend_from_slice(&[
-            f64::from(vertex.vertex_color.x),
-            f64::from(vertex.vertex_color.y),
-            f64::from(vertex.vertex_color.z),
-            f64::from(vertex.vertex_color.w),
-        ]);
-        for (channel, values) in color_values.iter_mut().enumerate() {
-            let color = carry.color_channels[channel]
-                .get(global)
-                .copied()
-                .unwrap_or(glam::Vec4::ONE);
-            values.extend_from_slice(&[
-                f64::from(color.x),
-                f64::from(color.y),
-                f64::from(color.z),
-                f64::from(color.w),
-            ]);
-        }
+        positions.extend(position.to_array().map(f64::from));
         if has_crease {
-            vertex_crease.push(f64::from(
-                carry.vertex_crease.get(global).copied().unwrap_or(0.0),
-            ));
-        }
-
-        if write_tangents {
-            let tangent = vertex.tangent.truncate();
-            let tangent = match direction_to_local {
-                Some(matrix) => (matrix * tangent).normalize_or(tangent),
-                None => tangent,
-            };
-            tangents.extend_from_slice(&[
-                f64::from(tangent.x),
-                f64::from(tangent.y),
-                f64::from(tangent.z),
-                f64::from(vertex.tangent.w * handedness_to_local),
-            ]);
-        }
-
-        for (set, values) in uv_sets.iter_mut().enumerate() {
-            let uv = model.uv_for_channel(global, set);
-            values.extend_from_slice(&[f64::from(uv.x), f64::from(uv.y)]);
+            let crease = carry.vertex_crease.get(vertex as usize).copied();
+            vertex_crease.push(f64::from(crease.unwrap_or(0.0)));
         }
         slot
     };
@@ -274,6 +204,9 @@ pub(crate) fn build_mesh(
     };
 
     let mut indices: Vec<i32> = Vec::with_capacity(group.triangles.len() * 3);
+    // Parallel to `indices`: the level vertex each corner came from, which has
+    // the corner's own normal, UVs and colours.
+    let mut corner_vertices: Vec<u32> = Vec::with_capacity(group.triangles.len() * 3);
     let mut face_offsets: Vec<i32> = vec![0];
     let mut face_sources: Vec<u32> = Vec::new();
     let mut face_materials: Vec<i32> = Vec::new();
@@ -282,23 +215,23 @@ pub(crate) fn build_mesh(
     let mut face_group: Vec<i32> = Vec::new();
     // (local a, local b) of every polygon edge -> the corner it starts at.
     let mut corner_of_edge: HashMap<(i32, i32), i32> = HashMap::new();
-    let mut emitted_faces: std::collections::HashSet<(usize, usize)> =
-        std::collections::HashSet::new();
+    let mut emitted_faces: HashSet<(usize, usize)> = HashSet::new();
     let mut written_triangles = 0usize;
 
-    let mut push_face = |corners: &[i32],
-                         material: i32,
-                         layers: (bool, bool, i32),
-                         indices: &mut Vec<i32>,
-                         face_offsets: &mut Vec<i32>| {
+    let mut push_face = |corners: &[u32], material: i32, layers: (bool, bool, i32)| {
         let first = indices.len();
         // The model winds every face outwards in the world; back in a mirroring
         // node's own space the same face runs the other way. From the same first
         // corner, so a face that only passed through goes out as it came in.
-        indices.extend_from_slice(corners);
+        corner_vertices.extend_from_slice(corners);
         if mirrored {
-            indices[first + 1..].reverse();
+            corner_vertices[first + 1..].reverse();
         }
+        indices.extend(
+            corner_vertices[first..]
+                .iter()
+                .map(|&vertex| point_of(vertex)),
+        );
         face_offsets.push(indices.len() as i32);
         face_materials.push(material);
         if any_face_smoothing {
@@ -345,32 +278,17 @@ pub(crate) fn build_mesh(
                     continue;
                 }
                 let piece = pieces[piece_index];
-                // Every corner of a carried face is a vertex some triangle of
-                // this group reaches, so all resolve.
-                let corners: Vec<i32> = piece
-                    .face(face)
-                    .iter()
-                    .map(|&global| local_vertex(global as usize))
-                    .collect();
                 let layers = (
                     piece.face_smoothing.get(face).copied().unwrap_or(false),
                     piece.face_hole.get(face).copied().unwrap_or(false),
                     piece.face_group.get(face).copied().unwrap_or(0) as i32,
                 );
-                push_face(&corners, material, layers, &mut indices, &mut face_offsets);
+                push_face(piece.face(face), material, layers);
                 face_sources.push(piece.source_face.get(face).copied().unwrap_or(u32::MAX));
             }
             None => {
-                let corners: Vec<i32> = (0..3)
-                    .map(|corner| local_vertex(model.indices[triangle * 3 + corner] as usize))
-                    .collect();
-                push_face(
-                    &corners,
-                    material,
-                    (false, false, 0),
-                    &mut indices,
-                    &mut face_offsets,
-                );
+                let corners = &model.indices[triangle * 3..triangle * 3 + 3];
+                push_face(corners, material, (false, false, 0));
                 face_sources.push(u32::MAX);
             }
         }
@@ -388,13 +306,10 @@ pub(crate) fn build_mesh(
         edge_visibility,
     } = edge_streams(
         &pieces,
-        // An authored edge names two *level* vertices, so it is resolved through
-        // the same control-point mapping the vertices were emitted under.
-        &|level_vertex| {
-            local_of_control
-                .get(&control_point(level_vertex))
-                .copied()
-                .unwrap_or(-1)
+        // An authored edge names two *level* vertices.
+        &|vertex| {
+            let point = points.get(vertex as usize)?;
+            written_point.get(point).copied()
         },
         &corner_of_edge,
         (any_edge_smoothing, any_edge_crease, any_edge_visibility),
@@ -413,45 +328,81 @@ pub(crate) fn build_mesh(
         None => name,
     };
 
-    let uv_set_names = uv_set_names(model, part, uv_sets.len());
+    // FBX keeps a normal per point or per corner. The points of a smooth surface
+    // have one each, and it is a sixth of the numbers there.
+    let shaded_alike = |(&vertex, &point): (&u32, &i32)| {
+        let a = &model.vertices[vertex as usize];
+        let b = &model.vertices[level_vertices[point as usize] as usize];
+        a.normal == b.normal && (!write_tangents || a.tangent == b.tangent)
+    };
+    let basis_per_corner = !corner_vertices.iter().zip(&indices).all(shaded_alike);
+    let basis_vertices = if basis_per_corner {
+        &corner_vertices
+    } else {
+        &level_vertices
+    };
+    let mut normals: Vec<f64> = Vec::with_capacity(basis_vertices.len() * 3);
+    let mut tangents: Vec<f64> = Vec::new();
+    for &vertex in basis_vertices {
+        let vertex = &model.vertices[vertex as usize];
+        // Directions, so the unit factor never touches them; they do need
+        // renormalizing after a non-uniform scale.
+        let normal = match normal_to_local {
+            Some(matrix) => (matrix * vertex.normal).normalize_or(vertex.normal),
+            None => vertex.normal,
+        };
+        normals.extend(normal.to_array().map(f64::from));
+        if write_tangents {
+            let tangent = vertex.tangent.truncate();
+            let tangent = match direction_to_local {
+                Some(matrix) => (matrix * tangent).normalize_or(tangent),
+                None => tangent,
+            };
+            let handedness = vertex.tangent.w * handedness_to_local;
+            tangents.extend(tangent.extend(handedness).to_array().map(f64::from));
+        }
+    }
+
+    let vertex_count = level_vertices.len();
+    let uv_names = uv_set_names(model, part, authored.uv_sets(model, &vertices));
+    let uv_set = |(set, name): (usize, CString)| {
+        corner_set(name, &corner_vertices, &indices, vertex_count, |vertex| {
+            model.uv_for_channel(vertex, set).to_array()
+        })
+    };
+    let uv_sets: Vec<CornerSet> = uv_names.into_iter().enumerate().map(uv_set).collect();
+    let color_set = |name: &str, color: &dyn Fn(usize) -> Vec4| {
+        let name = c_string_or_empty(name);
+        corner_set(name, &corner_vertices, &indices, vertex_count, |vertex| {
+            color(vertex).to_array()
+        })
+    };
     // Colour set 0 is the vertex colours themselves. It goes out when the part
     // had a colour set, or when the level's colours are anything but the white
     // import fills a mesh without one with — a baked AO, say. Otherwise a mesh
     // with no colours would come back with an all-white layer it never had.
-    let colors_carried = authored.colors() || colors.iter().any(|&component| component != 1.0);
-    if !colors_carried {
-        colors.clear();
+    let first_color = |vertex: usize| model.vertices[vertex].vertex_color;
+    let colored = |&vertex: &u32| first_color(vertex as usize) != Vec4::ONE;
+    let mut color_sets: Vec<CornerSet> = Vec::new();
+    if authored.colors() || corner_vertices.iter().any(colored) {
+        let name = part.and_then(|part| part.color_sets.first());
+        color_sets.push(color_set(name.map_or("", |set| &set.name), &first_color));
     }
-    let color_set_name = part
-        .and_then(|part| part.color_sets.first())
-        .filter(|set| colors_carried && !set.name.is_empty())
-        .map(|set| c_string(&set.name, "Col"));
-    let mut extra_set_names = part
-        .map(|part| {
-            part.color_sets
-                .iter()
-                .filter(|set| !set.values.is_empty())
-                .map(|set| set.name.clone())
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default()
-        .into_iter();
-    let color_sets: Vec<(CString, Vec<f64>)> = color_values
-        .into_iter()
-        .enumerate()
-        .map(|(channel, values)| {
-            // Channel `c` of the carry is the `c`-th set of the part that has
-            // values of its own, which is the order `submesh` laid them out in.
-            let label = extra_set_names
-                .next()
-                .filter(|name| !name.is_empty())
-                .unwrap_or_else(|| format!("Col{}", channel + 1));
-            (c_string(&label, "Col"), values)
-        })
-        .collect();
+    let further_names: Vec<&str> = part.map_or_else(Vec::new, |part| {
+        let sets = part.color_sets.iter().filter(|set| !set.values.is_empty());
+        sets.map(|set| set.name.as_str()).collect()
+    });
+    for (channel, colors) in carry.color_channels[..color_set_count].iter().enumerate() {
+        // Channel `c` of the carry is the `c`-th set of the part that has values
+        // of its own, which is the order `submesh` laid them out in.
+        let fallback = format!("Col{}", channel + 1);
+        let name = further_names.get(channel).copied();
+        let name = name.filter(|name| !name.is_empty()).unwrap_or(&fallback);
+        color_sets.push(color_set(name, &|vertex| {
+            colors.get(vertex).copied().unwrap_or(Vec4::ONE)
+        }));
+    }
 
-    let vertex_count = positions.len() / 3;
-    let level_vertices = level_of_local;
     let source_corners: Vec<u32> = level_vertices
         .iter()
         .map(|&level_vertex| {
@@ -470,15 +421,13 @@ pub(crate) fn build_mesh(
         face_offsets,
         triangle_count: written_triangles,
         vertex_count,
+        basis_per_corner,
         normals,
-        colors,
         tangents,
         uv_sets,
-        uv_set_names,
+        color_sets,
         material_slots,
         face_materials,
-        color_set_name,
-        color_sets,
         face_smoothing,
         face_hole,
         face_group,
@@ -496,6 +445,46 @@ pub(crate) fn build_mesh(
         skins: Vec::new(),
         blend_channels: Vec::new(),
     }
+}
+
+/// Lay one UV or colour set over the polygon-vertex stream `points`, whose
+/// corners read their values through the level vertices `corners`.
+///
+/// Every value a point has goes in once, and two points never share one, whatever
+/// it is: Maya and 3ds Max join UVs by the entry they name, so the entries are
+/// what says where a set is cut and where it goes on.
+fn corner_set<const N: usize>(
+    name: CString,
+    corners: &[u32],
+    points: &[i32],
+    point_count: usize,
+    value: impl Fn(usize) -> [f32; N],
+) -> CornerSet {
+    const NONE: i32 = -1;
+    let mut set = CornerSet {
+        name,
+        values: Vec::with_capacity(point_count * N),
+        indices: Vec::with_capacity(corners.len()),
+    };
+    // The entries of one point, as a chain from its newest one back.
+    let mut newest = vec![NONE; point_count];
+    let mut entries: Vec<([u32; N], i32)> = Vec::with_capacity(point_count);
+    for (&corner, &point) in corners.iter().zip(points) {
+        let value = value(corner as usize);
+        let bits = value.map(f32::to_bits);
+        let mut entry = newest[point as usize];
+        while entry != NONE && entries[entry as usize].0 != bits {
+            entry = entries[entry as usize].1;
+        }
+        if entry == NONE {
+            entry = entries.len() as i32;
+            entries.push((bits, newest[point as usize]));
+            newest[point as usize] = entry;
+            set.values.extend(value.map(f64::from));
+        }
+        set.indices.push(entry);
+    }
+    set
 }
 
 /// The names of the first `count` UV sets of a part: its own, or for one it did
@@ -626,10 +615,12 @@ struct EdgeStreams {
 
 /// Name each carried edge by the corner it starts at in the stream just built.
 ///
-/// An edge whose face the level no longer has cannot be named, and is dropped.
+/// An edge whose face the level no longer has cannot be named, and is dropped. An
+/// operation that gave the two sides of an edge their own vertices carries it
+/// once per side, and between points it is one edge again.
 fn edge_streams(
     pieces: &[&NodePolygons],
-    local_of_global: &dyn Fn(usize) -> i32,
+    point_of: &dyn Fn(u32) -> Option<i32>,
     corner_of_edge: &HashMap<(i32, i32), i32>,
     layers: (bool, bool, bool),
 ) -> EdgeStreams {
@@ -641,19 +632,21 @@ fn edge_streams(
         edge_crease: Vec::new(),
         edge_visibility: Vec::new(),
     };
+    let mut named: HashSet<i32> = HashSet::new();
     for piece in pieces {
         for (index, edge) in piece.edges.iter().enumerate() {
-            let a = local_of_global(edge[0] as usize);
-            let b = local_of_global(edge[1] as usize);
-            if a < 0 || b < 0 {
+            let (Some(a), Some(b)) = (point_of(edge[0]), point_of(edge[1])) else {
                 continue;
-            }
+            };
             let Some(&corner) = corner_of_edge
                 .get(&(a, b))
                 .or_else(|| corner_of_edge.get(&(b, a)))
             else {
                 continue;
             };
+            if !named.insert(corner) {
+                continue;
+            }
             out.edges.push(corner);
             out.edge_sources
                 .push(piece.source_edge.get(index).copied().unwrap_or(u32::MAX));

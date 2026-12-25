@@ -241,9 +241,11 @@ pub struct RvoExportSelectionSet {
 }
 
 #[repr(C)]
-pub struct RvoExportColorSet {
+pub struct RvoExportCornerSet {
     pub name: *const c_char,
     pub values: *const f64,
+    pub value_count: usize,
+    pub indices: *const i32,
 }
 
 #[repr(C)]
@@ -256,18 +258,16 @@ pub struct RvoExportMesh {
     pub index_count: usize,
     pub face_offsets: *const i32,
     pub face_count: usize,
+    pub basis_per_corner: i32,
     pub normals: *const f64,
-    pub colors: *const f64,
     pub tangents: *const f64,
-    pub uv_sets: *const *const f64,
-    pub uv_set_names: *const *const c_char,
+    pub uv_sets: *const RvoExportCornerSet,
     pub uv_set_count: usize,
+    pub color_sets: *const RvoExportCornerSet,
+    pub color_set_count: usize,
     pub material_slots: *const i32,
     pub material_slot_count: usize,
     pub face_materials: *const i32,
-    pub color_set_name: *const c_char,
-    pub color_sets: *const RvoExportColorSet,
-    pub color_set_count: usize,
     pub face_smoothing: *const u8,
     pub face_hole: *const u8,
     pub face_group: *const i32,

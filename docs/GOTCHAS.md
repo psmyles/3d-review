@@ -782,9 +782,27 @@ array* — so vertex-mapped values become `ByVertice` + `IndexToDirect` with a
 per-control-point index. That is legal FBX that no reader assuming an indexed
 UV or colour layer is per polygon vertex can load: Unity rejects the mesh with
 "has invalid UV coordinates" / "invalid vertex Colors" and blames the exporting
-tool. `export_bridge.c` therefore uses the `*_indexed` setters with the mesh's own
-index buffer. Normals are unaffected — their layer forbids indices, so they stay
-vertex-mapped and `Direct`.
+tool. `export_bridge.c` therefore uses the `*_indexed` setters with an index per
+corner. The normal, tangent and binormal layers forbid indices, so those are
+`Direct`: one per control point where no point has several, else one per corner.
+
+### An FBX has one control point per point of the surface
+
+A processed level has a vertex per combination of position, normal, UV and colour,
+24 for a cube, and written one control point each, every hard edge and UV seam
+opens in Maya or Blender as a tear: the edge is two borders, a smooth or a bevel
+stops there, a skin has the point's weights twice. `export/points.rs` says which
+vertices are one point, and three things about it are not obvious:
+
+- **The file's own points win over places.** `LevelCarry::source_corner` leads back
+  to the FBX control point, and two points at one place stay two: artists leave
+  seams open on purpose. A glTF's vertices, and those of a rebuilt surface, have
+  nothing but their places, and are joined over the edges two faces share.
+- **Never weld by place alone.** It puts a two-sided card's back on the points of
+  its front, and Blender's importer throws one of two faces on the same points away.
+- **A UV entry belongs to one point.** Maya and 3ds Max join UVs by the *entry* the
+  corners name, not by its value: an entry per vertex cuts the UVs at every hard
+  edge, and an entry per distinct value sews overlapping islands together.
 
 ### Recovering from a malformed index drops the whole triangle, never one corner
 
