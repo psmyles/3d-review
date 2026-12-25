@@ -376,8 +376,10 @@ mod tests {
     /// whole of the selected clip's motion, as it is with nothing selected.
     #[test]
     fn framing_steps_between_the_part_and_the_whole_clip() {
-        let mut app = App::default();
-        app.scene_model = review_model::demo_cube_model().into();
+        let mut app = App {
+            scene_model: review_model::demo_cube_model().into(),
+            ..App::default()
+        };
         let cube = app.scene_model.bounds.expect("the cube has a size");
         let motion = Bounds {
             min: cube.min * 4.0,
