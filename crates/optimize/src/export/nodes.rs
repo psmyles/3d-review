@@ -72,9 +72,7 @@ pub(crate) fn build_nodes(
                 None => NodeData {
                     name: c_string(&node.name, "Node"),
                     parent,
-                    local: Some(computed_local(
-                        scene.unit, tree, node, index, source, report,
-                    )),
+                    local: Some(computed_local(scene.unit, tree, node, index, source)),
                     props: scene.push_props(&user_props(gltf_extras(source, node.source))),
                     attribute_kind: plain_attribute_code(source.nodes[index].kind),
                     ..NodeData::default()
@@ -108,7 +106,7 @@ fn gltf_extras(source: &ModelData, index: Option<usize>) -> Option<&str> {
 }
 
 /// Source node -> the scale helper ufbx put below it, when it needed one.
-fn scale_helpers<'a>(
+pub(crate) fn scale_helpers<'a>(
     source: &ModelData,
     extras: &'a SourceExtras,
 ) -> HashMap<usize, &'a NodeExtras> {
@@ -171,7 +169,6 @@ fn computed_local(
     node: &TreeNode,
     index: usize,
     source: &ModelData,
-    report: &mut ExportReport,
 ) -> LocalTransform {
     let own = &source.nodes[index];
     let mut local = if source.gltf.is_some() {
@@ -194,9 +191,6 @@ fn computed_local(
         let local = if inverse.is_finite() {
             inverse * own.transform
         } else {
-            report.notes.push(ExportNote::NonInvertibleTransform {
-                node: own.name.clone(),
-            });
             own.transform
         };
         let (scale, rotation, translation) = local.to_scale_rotation_translation();

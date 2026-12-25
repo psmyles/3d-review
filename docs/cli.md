@@ -235,8 +235,12 @@ an AO bake, exclude it in the preset.
   so a glb run through a stack that changes nothing comes out byte for byte the
   same as it went in, once it has been through once.
 - A model from FBX is turned from its own axes into glTF's (+Y up), with its
-  material factors; its textures and user properties are not written, and the
-  notes say so. Skins, blend shapes and animation are not written yet.
+  material factors. Its textures, custom properties, pivots, smoothing and
+  creases are not written, and faces of more than three sides are split.
+- Skins, blend shapes and animation are not written yet.
+
+Whatever a file leaves behind, glb or FBX, is printed once for the model and is
+in the report's `notices`; nothing is mentioned that the model did not have.
 
 The custom attributes are also what the simplifier keeps: a vertex whose
 `_CAD_FACE` differs from its neighbour's is never merged with it, so no triangle

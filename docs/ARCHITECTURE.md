@@ -874,9 +874,11 @@ layer, authored tangents (synthesized ones are not written), skins with their
 authored cluster matrices, extra layers, DQ weights and bind poses, blend shapes,
 the authored animation curves of every animated property, display layers,
 selection sets, and the scene settings and metadata. The FBX version is always
-7700. `ExportReport.notes` lists only genuine losses: a level written as
-triangles because a simplify rebuilt it, an unmapped animation target, an export
-issued before the capture landed. Output is written in the source file's own
+7700. `ExportReport.notes` says what a file could not hold, once for the whole
+export and only when the source had it: `losses.rs` compares the source with what
+the file type and the layout have a place for, and a builder adds what only it
+can see (an animation curve with nothing to drive). What an operation did away
+with is not a loss of the export. Output is written in the source file's own
 unit (`UnitScale`), since import normalizes every file to meters. A glTF source
 has no capture: every node is written all the same, named and placed as the glTF
 stored it, a light or a camera as an empty, and the `extras` of its nodes, meshes

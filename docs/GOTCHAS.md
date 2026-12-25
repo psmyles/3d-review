@@ -610,9 +610,9 @@ silently re-skins vertices to a neighbour's bones.
 its corners; an operation that keeps triangles whole (filter, prune, the
 cache/overdraw reorders) reconciles it by canonical triangle content, dropping
 faces that lost a triangle; a simplify clears it, and the export writes that
-level as triangles — with a note naming the operation only when the source part
-actually had quads or n-gons, since most game assets are triangles already and
-lose nothing. The processed `ModelData`
+level as triangles, without a note: that is what a simplify does. A glb holds
+only triangles, so there a level that still has quads does get one. The processed
+`ModelData`
 still carries no `faces` / `to_face` — the renderer assumes the corner-split
 layout — so the polygons live in `ProcessedLod::carry`, which only the exporter
 reads. `face_group` there is the group *id* (`face_groups[i].id`), not ufbx's

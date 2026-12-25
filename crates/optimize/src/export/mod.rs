@@ -36,7 +36,8 @@
 //! payload: [`scene`] defines the payload structs, [`tree`] plans the nodes,
 //! [`build`] sequences the builders, [`nodes`] / [`mesh`] / [`materials`] /
 //! [`deform`] / [`anim`] / [`settings`] each fill one part of it, and [`write`]
-//! hands the whole to C.
+//! hands the whole to C. [`losses`] works out what neither file type, nor the
+//! layout asked for, has a place for.
 
 use std::path::{Path, PathBuf};
 
@@ -45,13 +46,14 @@ use review_model::{ModelData, SourceExtras};
 use crate::notice::ExportNote;
 use crate::process::ProcessedLod;
 use crate::replace_file::Staged;
-use crate::stack::{ExportOptions, LodPackaging};
+use crate::stack::{ExportFileType, ExportOptions, LodPackaging};
 use crate::{CancelToken, OptError};
 
 mod anim;
 mod build;
 mod deform;
 mod glb;
+mod losses;
 mod materials;
 mod mesh;
 mod nodes;
@@ -66,7 +68,8 @@ mod write;
 pub(crate) use anim::*;
 pub(crate) use build::*;
 pub(crate) use deform::*;
-pub use glb::export_glb;
+pub(crate) use glb::collect_extensions;
+pub(crate) use losses::*;
 pub(crate) use materials::*;
 pub(crate) use mesh::*;
 pub(crate) use nodes::*;
@@ -85,8 +88,7 @@ pub struct ExportReport {
     pub files: Vec<PathBuf>,
     pub mesh_count: usize,
     pub triangle_count: usize,
-    /// Things worth saying about the result — a dropped skin, a node whose
-    /// transform could not be inverted, properties that had not loaded.
+    /// What the source had that the files do not, each thing once.
     pub notes: Vec<ExportNote>,
 }
 
@@ -95,8 +97,9 @@ pub const fn available() -> bool {
     cfg!(has_ufbxw)
 }
 
-/// Write `lods` to `path` in the file type `options` names: [`export_fbx`] or
-/// [`export_glb`]. `extras` is only an FBX's to give, and only FBX reads it.
+/// Write `lods` to `path` in the file type `options` names. `extras` is only an
+/// FBX's to give: an FBX is written from it, and a glb says what of it there is
+/// no place for.
 pub fn export(
     lods: &[ProcessedLod],
     source: &ModelData,
@@ -123,8 +126,8 @@ pub fn export_cancellable(
     cancel: Option<&CancelToken>,
 ) -> Result<ExportReport, OptError> {
     match options.file_type {
-        crate::stack::ExportFileType::Fbx => fbx(lods, source, extras, path, options, cancel),
-        crate::stack::ExportFileType::Glb => glb::glb(lods, source, path, options, cancel),
+        ExportFileType::Fbx => fbx(lods, source, extras, path, options, cancel),
+        ExportFileType::Glb => glb::glb(lods, source, extras, path, options, cancel),
     }
 }
 
@@ -177,19 +180,8 @@ fn fbx(
         files: Vec::new(),
         mesh_count: 0,
         triangle_count: 0,
-        notes: Vec::new(),
+        notes: losses(lods, source, extras, ExportFileType::Fbx, options.hierarchy),
     };
-    if source.gltf.is_some() {
-        report.notes.push(ExportNote::GltfIntoFbx);
-    } else if extras.is_none() {
-        report.notes.push(ExportNote::CaptureNotLoaded);
-    }
-    if !source.custom_attributes.is_empty() {
-        let names = source.custom_attributes.iter();
-        report.notes.push(ExportNote::CustomAttributesLeftOut {
-            names: names.map(|attribute| attribute.name.clone()).collect(),
-        });
-    }
 
     // Every file is written to a temporary sibling first and the whole set is
     // committed only once all of it is on disk. Two things would otherwise go

@@ -14,7 +14,8 @@ own), or a separate file for each level.
 
 **Hierarchy** - rebuild the original tree of parts, so the exported file
 behaves just like the original, or write every part flat at the top level,
-placed where it sits in the world.
+placed where it sits in the world. A flat file holds only the meshes: sockets,
+bones, lights and cameras stay behind, and so do rigs and animation.
 
 **Format** - for FBX, binary or text (ASCII).
 
@@ -68,9 +69,22 @@ For a glb, from a glTF model:
   A vertex the operations left alone is written exactly as the file stored it,
   so a model put through a stack that changes nothing comes out the same.
 
+For a glb, from an FBX model:
+
+- **Structure** - every node with its name and its transform. A light or a camera
+  becomes an empty in the same place.
+- **Materials** - their colour, metalness, roughness and glow. Their textures
+  stay behind.
+- **Vertex data** - the normals, every UV set and the first vertex colour. Faces
+  with four or more sides are split into triangles.
+
+Custom properties, pivots, smoothing, creases, polygon groups, display layers and
+selection sets have no place in that glb.
+
 A glb does not carry skins, blend shapes or animation yet.
 
-The export report lists only things that were genuinely lost.
+When the file is written, the export tells you what it had to leave behind. It
+only mentions things your model really had.
 
 ## Presets
 

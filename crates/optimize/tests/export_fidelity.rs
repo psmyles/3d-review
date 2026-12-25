@@ -24,40 +24,10 @@ use review_optimize::{
 
 mod common;
 
+use common::ascii_fbx::{import, layer, links, model, quad, scaling, scene, uv_layer};
 use common::{load_full, reload_full, run_with_extras, temp_dir};
 
 const S: f64 = std::f64::consts::FRAC_1_SQRT_2;
-
-/// A whole ASCII FBX file. `unit_scale_factor` is FBX's centimetres per unit.
-fn scene(unit_scale_factor: f64, objects: &str, connections: &str) -> String {
-    format!(
-        r#"; FBX 7.4.0 project file
-FBXHeaderExtension:  {{
-	FBXHeaderVersion: 1003
-	FBXVersion: 7400
-}}
-GlobalSettings:  {{
-	Version: 1000
-	Properties70:  {{
-		P: "UpAxis", "int", "Integer", "",1
-		P: "UpAxisSign", "int", "Integer", "",1
-		P: "FrontAxis", "int", "Integer", "",2
-		P: "FrontAxisSign", "int", "Integer", "",1
-		P: "CoordAxis", "int", "Integer", "",0
-		P: "CoordAxisSign", "int", "Integer", "",1
-		P: "UnitScaleFactor", "double", "Number", "",{unit_scale_factor}
-		P: "OriginalUnitScaleFactor", "double", "Number", "",{unit_scale_factor}
-	}}
-}}
-Objects:  {{
-{objects}
-}}
-Connections:  {{
-{connections}
-}}
-"#
-    )
-}
 
 /// Four values per polygon vertex of a quad, flattened.
 fn repeat4(values: &[f64]) -> String {
@@ -71,105 +41,6 @@ fn repeat4(values: &[f64]) -> String {
     )
     .collect::<Vec<_>>()
     .join(",")
-}
-
-/// One extra layer element of a quad: `kind` its FBX name (`LayerElementUV`),
-/// `values_name` its array (`UV`), `index` its layer index.
-fn layer(
-    kind: &str,
-    index: u32,
-    name: &str,
-    values_name: &str,
-    values: &str,
-    count: usize,
-) -> String {
-    format!(
-        r#"		{kind}: {index} {{
-			Version: 101
-			Name: "{name}"
-			MappingInformationType: "ByPolygonVertex"
-			ReferenceInformationType: "Direct"
-			{values_name}: *{count} {{
-				a: {values}
-			}}
-		}}
-"#
-    )
-}
-
-/// A unit quad in the XY plane with normals and its `layers`, plus a `Layer`
-/// block per entry of `bindings` (`(layer index, element kinds)`).
-fn quad(id: u64, layers: &str, bindings: &[(u32, &[&str])]) -> String {
-    let mut blocks = String::new();
-    for (index, kinds) in bindings {
-        blocks.push_str(&format!("\t\tLayer: {index} {{\n\t\t\tVersion: 100\n"));
-        for kind in *kinds {
-            blocks.push_str(&format!(
-                "\t\t\tLayerElement:  {{\n\t\t\t\tType: \"{kind}\"\n\t\t\t\tTypedIndex: {index}\n\t\t\t}}\n"
-            ));
-        }
-        blocks.push_str("\t\t}\n");
-    }
-    format!(
-        r#"	Geometry: {id}, "Geometry::Quad{id}", "Mesh" {{
-		Vertices: *12 {{
-			a: 0,0,0,1,0,0,1,1,0,0,1,0
-		}}
-		PolygonVertexIndex: *4 {{
-			a: 0,1,2,-4
-		}}
-		LayerElementNormal: 0 {{
-			Version: 101
-			Name: ""
-			MappingInformationType: "ByPolygonVertex"
-			ReferenceInformationType: "Direct"
-			Normals: *12 {{
-				a: 0,0,1,0,0,1,0,0,1,0,0,1
-			}}
-		}}
-{layers}{blocks}	}}
-"#
-    )
-}
-
-/// The first UV set of a quad, named `name`.
-fn uv_layer(index: u32, name: &str) -> String {
-    layer("LayerElementUV", index, name, "UV", "0,0,1,0,1,1,0,1", 8)
-}
-
-/// A mesh node with `properties` lines in its `Properties70`.
-fn model(id: u64, name: &str, properties: &str) -> String {
-    format!(
-        r#"	Model: {id}, "Model::{name}", "Mesh" {{
-		Version: 232
-		Properties70:  {{
-{properties}		}}
-	}}
-"#
-    )
-}
-
-fn scaling(scale: [f64; 3]) -> String {
-    format!(
-        "\t\t\tP: \"Lcl Scaling\", \"Lcl Scaling\", \"\", \"A\",{},{},{}\n",
-        scale[0], scale[1], scale[2]
-    )
-}
-
-/// `C: "OO"` lines for `(child, parent)` pairs.
-fn links(pairs: &[(u64, u64)]) -> String {
-    pairs
-        .iter()
-        .map(|(child, parent)| format!("\tC: \"OO\",{child},{parent}\n"))
-        .collect()
-}
-
-/// Write `text` to `dir` and import it with its capture, or `None` when this
-/// build cannot import (the common skip rule).
-fn import(dir: &Path, name: &str, text: &str) -> Option<(ModelData, SourceExtras)> {
-    let path = dir.join(format!("{name}.fbx"));
-    std::fs::write(&path, text).expect("write the scene");
-    load_full(&path)
 }
 
 fn passthrough() -> OptStack {

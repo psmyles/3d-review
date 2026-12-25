@@ -8,7 +8,6 @@ use review_model::hierarchy::is_synthetic;
 use review_model::{ModelData, SourceExtras};
 
 use crate::OptError;
-use crate::notice::ExportNote;
 use crate::process::ProcessedLod;
 use crate::stack::{ExportOptions, HierarchyMode};
 
@@ -55,10 +54,6 @@ pub(crate) fn build_scene(
     {
         build_poses(&mut scene, &tree, extras, report);
     }
-    let deforms = source.skin.is_some() || source.morph.is_some();
-    if deforms && options.hierarchy == HierarchyMode::FlatBaked {
-        report.notes.push(ExportNote::DeformNotWrittenFlat);
-    }
 
     for lod in lods {
         let groups = group_by_node(&lod.model);
@@ -100,8 +95,6 @@ pub(crate) fn build_scene(
         build_display_layers(&mut scene, &tree, extras);
         build_selection_sets(&mut scene, &tree, source, extras, report);
         build_animation(&mut scene, &tree, extras, report);
-    } else if extras.is_some_and(|extras| !extras.animations.is_empty()) {
-        report.notes.push(ExportNote::AnimationNotWrittenFlat);
     }
     build_nodes(&mut scene, &tree, source, extras, report);
 

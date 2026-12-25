@@ -23,8 +23,8 @@
 //!
 //! The nodes, and where each level of a chain goes, are planned as the FBX
 //! export's are ([`super::tree`]). The nodes an FBX import adds (its unit, a
-//! scale helper) are written with the rest: the others' transforms are relative
-//! to them, and glTF has no inherit type to say the same with.
+//! scale helper) are written with the rest of a hierarchy: the others' transforms
+//! are relative to them, and glTF has no inherit type to say the same with.
 //!
 //! The output depends only on its input: no clock, no hash order, and JSON
 //! written from structs (field order fixed by their declaration) and
@@ -34,18 +34,21 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
 use glam::{Mat3, Mat4, Quat, Vec2, Vec3, Vec4};
-use review_model::{AttributeFormat, ComponentType, GltfSource, LocalTransform, ModelData};
+use review_model::hierarchy::is_synthetic;
+use review_model::{
+    AttributeFormat, ComponentType, GltfSource, LocalTransform, ModelData, SourceExtras,
+};
 use serde::Serialize;
 use serde_json::value::RawValue;
 
 use super::{
-    ExportReport, NodeGroup, NodeTree, TreeNode, check_cancel, dedup_notes, group_by_node,
+    ExportReport, NodeGroup, NodeTree, TreeNode, check_cancel, dedup_notes, group_by_node, losses,
     planned_files, written_version,
 };
 use crate::notice::ExportNote;
 use crate::process::ProcessedLod;
 use crate::replace_file::Staged;
-use crate::stack::{ExportOptions, GlbTangents, HierarchyMode, LodPackaging};
+use crate::stack::{ExportFileType, ExportOptions, GlbTangents, HierarchyMode, LodPackaging};
 use crate::{CancelToken, OptError};
 
 /// glTF's own axes: +X right, +Y up, +Z toward the viewer.
@@ -58,22 +61,13 @@ const GLTF_AXES: review_model::CoordinateAxes = review_model::CoordinateAxes {
 const ARRAY_BUFFER: u32 = 34962;
 const ELEMENT_ARRAY_BUFFER: u32 = 34963;
 
-/// Write `lods` to `path` as glb, laid out as `options` says. The same
-/// staging and commit as [`super::export_fbx`]: every file is complete on disk
-/// before any is put in place.
-pub fn export_glb(
-    lods: &[ProcessedLod],
-    source: &ModelData,
-    path: &Path,
-    options: &ExportOptions,
-) -> Result<ExportReport, OptError> {
-    glb(lods, source, path, options, None)
-}
-
-/// [`export_glb`], checking `cancel` as [`super::export_cancellable`] describes.
+/// Write `lods` to `path` as glb, laid out as `options` says, checking `cancel`
+/// as [`super::export_cancellable`] describes. The same staging and commit as an
+/// FBX's: every file is complete on disk before any is put in place.
 pub(super) fn glb(
     lods: &[ProcessedLod],
     source: &ModelData,
+    extras: Option<&SourceExtras>,
     path: &Path,
     options: &ExportOptions,
     cancel: Option<&CancelToken>,
@@ -86,17 +80,8 @@ pub(super) fn glb(
         files: Vec::new(),
         mesh_count: 0,
         triangle_count: 0,
-        notes: Vec::new(),
+        notes: losses(lods, source, extras, ExportFileType::Glb, options.hierarchy),
     };
-    if source.gltf.is_none() {
-        report.notes.push(ExportNote::FbxIntoGlb);
-    }
-    if source.needs_deform() {
-        report.notes.push(ExportNote::GlbNoDeform);
-    }
-    if lods.iter().any(|lod| !lod.carry.color_channels.is_empty()) {
-        report.notes.push(ExportNote::GlbExtraColorSets);
-    }
 
     let generated = lods.len() > 1;
     let paths = planned_files(lods.iter().map(|lod| lod.level), path, options);
@@ -107,7 +92,7 @@ pub(super) fn glb(
     };
     for (levels, file) in files.iter().zip(&paths) {
         check_cancel(cancel)?;
-        let bytes = build_file(levels, generated, source, options, &mut report)?;
+        let bytes = build_file(levels, generated, source, extras, options, &mut report)?;
         staged.push(Staged::write(file, |staging| {
             std::fs::write(staging, &bytes).map_err(OptError::from)
         })?);
@@ -137,10 +122,11 @@ pub(crate) fn build_file(
     levels: &[&ProcessedLod],
     generated: bool,
     source: &ModelData,
+    extras: Option<&SourceExtras>,
     options: &ExportOptions,
     report: &mut ExportReport,
 ) -> Result<Vec<u8>, OptError> {
-    let mut writer = Writer::new(source, options, generated, levels.len() > 1);
+    let mut writer = Writer::new(source, extras, options, generated, levels.len() > 1);
     for lod in levels {
         writer.write_level(lod);
     }
@@ -421,6 +407,7 @@ impl<'a> Writer<'a> {
     /// `generated` and `chain` as [`NodeTree::new`] has them.
     fn new(
         source: &'a ModelData,
+        extras: Option<&SourceExtras>,
         options: &'a ExportOptions,
         generated: bool,
         chain: bool,
@@ -436,7 +423,12 @@ impl<'a> Writer<'a> {
             },
             _ => None,
         };
-        let tree = NodeTree::new(source, options.hierarchy, chain, generated, |_| false);
+        // In a flat file nothing is relative to the nodes the importer added, and
+        // a mesh on one is better called what its own node is.
+        let flat = options.hierarchy == HierarchyMode::FlatBaked;
+        let tree = NodeTree::new(source, options.hierarchy, chain, generated, |index| {
+            flat && is_synthetic(source, extras, index)
+        });
         if tree.looped() {
             notes.push(ExportNote::ParentChainLooped);
         }
@@ -536,9 +528,6 @@ impl<'a> Writer<'a> {
                     mirrored: review_model::mirrors(world),
                 }
             } else {
-                self.notes.push(ExportNote::NonInvertibleTransform {
-                    node: node.map(|node| node.name.clone()).unwrap_or_default(),
-                });
                 Space::World(Quat::IDENTITY)
             }
         } else {
@@ -1230,7 +1219,7 @@ fn pbr_material(
 }
 
 /// The names of every extension `text` (a JSON object) uses, at any depth.
-fn collect_extensions(text: &str, used: &mut BTreeSet<String>) {
+pub(crate) fn collect_extensions(text: &str, used: &mut BTreeSet<String>) {
     fn walk(value: &serde_json::Value, used: &mut BTreeSet<String>) {
         match value {
             serde_json::Value::Object(object) => {

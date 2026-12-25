@@ -18,6 +18,7 @@
 
 #![allow(dead_code)]
 
+pub mod ascii_fbx;
 pub mod extras;
 
 use std::path::{Path, PathBuf};
