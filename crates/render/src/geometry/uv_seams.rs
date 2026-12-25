@@ -1,10 +1,11 @@
 //! The UV seam view: every edge across which the chosen UV set is cut.
 //!
 //! A seam is a mesh edge whose faces disagree about the UVs, so the whole
-//! question is which render corners are the same point. An imported mesh answers
-//! from `corner_to_logical`; an Opt-processed level has no such map, so it welds
-//! by (owning node, exact position bits) instead — exact is correct, not a
-//! shortcut, because `optimize` never synthesizes a position.
+//! question is which render corners are the same point, and
+//! [`review_model::topology::logical_ids`] answers it: from `corner_to_logical` for
+//! an FBX, whose points are kept apart from what is on them, and by welding exact
+//! positions within one object for a glTF, which stores a point again on each side
+//! of a seam, and for an Opt-processed level, which has no such map.
 
 use glam::Vec2;
 use review_model::ModelData;
@@ -24,15 +25,14 @@ const UV_SEAM_EPSILON: f32 = 1e-12;
 
 /// One line per **UV seam**: a mesh edge across which the chosen UV set is
 /// discontinuous, which is exactly where the texture is cut. Maya draws the same set
-/// as "texture border edges". The line pipeline's width is fixed at 1px, so `color`
-/// is the whole of what separates these from the wireframe beneath them.
+/// as "texture border edges". `color` is what tells these from the wireframe beneath
+/// them.
 ///
 /// An edge is a seam when the faces meeting on it disagree about the UV of either
 /// shared vertex, or when only one face uses it at all — an open border, where a UV
 /// shell ends just the same.
 ///
-/// Works on an optimizer-rebuilt mesh as well as an imported one; the two differ only
-/// in how a shared vertex is recognized, see [`review_model::topology::welded_logical_ids`].
+/// Works on an optimizer-rebuilt mesh as well as an imported one.
 pub(crate) fn uv_seam_lines(
     model: &ModelData,
     lanes: &[[u32; 4]],
@@ -40,9 +40,9 @@ pub(crate) fn uv_seam_lines(
     uv_channel: u32,
     hidden_nodes: &[u32],
 ) -> Vec<SceneVertex> {
-    // Which render corners are the same point of the same surface. Import hands that
-    // over for free; anything else has to be welded for it (invariant 1: both are
-    // views *onto* the shared buffers, neither copies geometry).
+    // Which render corners are the same point of the same surface: the file's own
+    // numbering where that says so, a weld where it does not. Both only number the
+    // shared buffers, neither copies geometry (invariant 1).
     let logical = logical_ids(model);
     // `None` for a single-set model, which keeps its UVs in `Vertex::uv` (see
     // `ModelData::uv_channels`) — and for a channel whose array doesn't run parallel
@@ -148,8 +148,7 @@ mod tests {
     /// The seam view draws an edge only where the two faces on it disagree about the
     /// UVs — plus every open border, where a UV shell ends anyway. Both sides of the
     /// shared edge are corner-split, so agreement can only be seen through
-    /// `corner_to_logical`; a model without that map draws nothing at all rather
-    /// than lighting up every edge.
+    /// `corner_to_logical`.
     #[test]
     fn uv_seam_lines_follow_uv_discontinuities() {
         let color = [1.0, 1.0, 1.0, 1.0];
@@ -249,6 +248,18 @@ mod tests {
         // them apart, so each keeps the border it really has -> six edges, not five.
         let model = processed_pair_model(Some([uv_a, uv_b]), [0, 1]);
         assert_eq!(uv_seam_lines(&model, &[], color, 0, &[]).len(), 12);
+    }
+
+    /// A glTF does carry the map, but it names the file's vertices, and a point is
+    /// there again for each normal. A hard edge the UVs run straight across is no
+    /// seam, so only the borders show.
+    #[test]
+    fn uv_seam_lines_see_past_a_gltf_vertex_stored_twice() {
+        let agreeing = [Vec2::new(1.0, 0.0), Vec2::new(0.0, 1.0)];
+        let mut model = processed_pair_model(Some(agreeing), [0, 0]);
+        model.corner_to_logical = (0..model.vertices.len() as u32).collect();
+        model.gltf = Some(Box::default());
+        assert_eq!(uv_seam_lines(&model, &[], [1.0; 4], 0, &[]).len(), 8);
     }
 
     /// The seam test reads the UV set it is pointed at: a model whose second set is
