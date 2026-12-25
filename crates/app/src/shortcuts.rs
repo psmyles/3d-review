@@ -7,7 +7,7 @@
 //! the renderer's internals beyond its public camera API (invariant 2).
 
 use review_render::{ShadingMode, selection_bounds};
-use review_ui::{Selection, TexViewRequest, ViewControl, WorkspaceMode};
+use review_ui::{KeyboardUse, Selection, TexViewRequest, ViewControl, WorkspaceMode};
 use winit::event::{ElementState, KeyEvent};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 
@@ -59,6 +59,19 @@ fn workspace_for(key: &str) -> Option<WorkspaceMode> {
     WorkspaceMode::numbered(key.parse().ok()?)
 }
 
+/// Whether a press of `key` is the interface's rather than a shortcut, given
+/// what the interface is using the keyboard for.
+fn is_the_interfaces(key: &Key, keyboard: KeyboardUse) -> bool {
+    match keyboard {
+        KeyboardUse::Free => false,
+        KeyboardUse::Control => matches!(
+            key,
+            Key::Named(NamedKey::Space | NamedKey::Enter | NamedKey::Escape)
+        ),
+        KeyboardUse::Taken => true,
+    }
+}
+
 impl App {
     /// Dispatch a viewport keyboard shortcut. Keys modified by the primary
     /// modifier ([`primary_held`]) are file commands; the bare keys are view /
@@ -66,8 +79,17 @@ impl App {
     /// combination stays free). Everything here acts on key-down except the six
     /// flycam movement keys, which are *held* rather than pressed, and only the
     /// bindings [`repeats`] names act on the OS's key repeat as well.
-    /// Keyboard events egui has already consumed are filtered out by the caller.
     pub(crate) fn handle_keyboard_shortcut(&mut self, event: &KeyEvent) {
+        // Presses only. A release is always the viewer's too: it is what stops a
+        // held flight key, wherever the keyboard has gone since the press.
+        let keyboard = self
+            .egui_ctx
+            .as_ref()
+            .map_or(KeyboardUse::Free, review_ui::keyboard_use);
+        if event.state == ElementState::Pressed && is_the_interfaces(&event.logical_key, keyboard) {
+            return;
+        }
+
         // Escape clears the whole selection — the primary, both multi-selection
         // sets and the range anchor — whether it was made in the Outliner or by
         // clicking the viewport — and, in UV, the texture behind the layout.
@@ -338,8 +360,9 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::{repeats, workspace_for};
-    use review_ui::WorkspaceMode;
+    use super::{is_the_interfaces, repeats, workspace_for};
+    use review_ui::{KeyboardUse, WorkspaceMode};
+    use winit::keyboard::{Key, NamedKey};
 
     /// Holding a step command walks through its steps, as in every editor.
     #[test]
@@ -362,6 +385,22 @@ mod tests {
         }
         // The frame steps are bare keys; chorded, they are not bound at all.
         assert!(!repeats(".", true));
+    }
+
+    /// A control with the focus takes the keys that work it. The rest stay
+    /// shortcuts until something is being typed.
+    #[test]
+    fn a_shortcut_is_held_back_only_from_whoever_uses_the_key() {
+        let named = |key: NamedKey| Key::Named(key);
+        for key in [NamedKey::Space, NamedKey::Enter, NamedKey::Escape] {
+            assert!(!is_the_interfaces(&named(key), KeyboardUse::Free));
+            assert!(is_the_interfaces(&named(key), KeyboardUse::Control));
+        }
+        for key in [named(NamedKey::F1), Key::Character("f".into())] {
+            assert!(!is_the_interfaces(&key, KeyboardUse::Free));
+            assert!(!is_the_interfaces(&key, KeyboardUse::Control), "{key:?}");
+            assert!(is_the_interfaces(&key, KeyboardUse::Taken), "{key:?}");
+        }
     }
 
     #[test]

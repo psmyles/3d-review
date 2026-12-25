@@ -71,11 +71,12 @@ fn draw_canvas(
 
     // The whole canvas is the interaction surface: drag pans, wheel zooms,
     // double-click re-fits. `click_and_drag` lets egui mark the pointer consumed
-    // so `app` doesn't also orbit the (hidden) 3D camera.
+    // so `app` doesn't also orbit the (hidden) 3D camera. It is no stop for the
+    // Tab key: a press of Space does nothing to it.
     let response = ui.interact(
         rect,
         ui.id().with("tex_canvas"),
-        egui::Sense::click_and_drag(),
+        egui::Sense::CLICK | egui::Sense::DRAG,
     );
 
     // Fit the image to the viewport instantly on first show or a texture switch /

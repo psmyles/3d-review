@@ -12,6 +12,7 @@
 //! - [`widgets`] — reusable theme-driven primitives.
 //! - [`overlay`] — per-frame orchestration (the public entry points).
 //! - `help` — the in-app manual, over the generated [`docs`] page table.
+//! - `keyboard` — whether a key is the interface's or a shortcut.
 //! - `log_window` — Debug > View Log, over the lines `app` hands it.
 //! - `notifications` — the notice column (`app`-owned, drawn + themed here).
 //! - `toolbar` / `status_bar` / `stats` / `gizmo` / `panels` — the chrome.
@@ -70,6 +71,7 @@ mod binding;
 mod dimensions;
 mod gizmo;
 mod help;
+mod keyboard;
 mod labels;
 mod log_window;
 mod notifications;
@@ -92,6 +94,7 @@ pub use about::{AboutInfo, AboutState};
 pub use aud_state::{AudGrouping, AudUiState, AuditFocus, AuditIntent};
 pub use binding::binding_warnings;
 pub use help::{HelpState, option_panel_at, workspace_help_page};
+pub use keyboard::{KeyboardUse, keyboard_use};
 pub use labels::{buffer_view_name, material_mode_name, viewport_tool_name, workspace_name};
 pub use log_window::LogWindowState;
 pub use notifications::{ActivityId, NoticeKind, Notifications};

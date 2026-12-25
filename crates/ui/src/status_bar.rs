@@ -20,9 +20,9 @@ use crate::state::{
 use crate::theme::{color, font, size};
 use crate::transport;
 use crate::widgets::{
-    Tip, bar_group_rect, bar_group_rect_centered, bar_group_scope, compact_combo, group_width,
-    icon_group_width, icon_toggle_button, option_toggle, segment_button, tip, tip_when_disabled,
-    toolbar_group_shell, view_toggle,
+    Tip, bar_group_rect, bar_group_rect_centered, bar_group_scope, compact_combo, focus_ring,
+    group_width, icon_group_width, icon_toggle_button, option_toggle, segment_button, tip,
+    tip_when_disabled, toolbar_group_shell, view_toggle,
 };
 use review_model::ModelData;
 use review_render::ViewportBackground;
@@ -551,6 +551,7 @@ fn zoom_reset_label(ui: &mut egui::Ui, zoom: f32) -> egui::Response {
         egui::FontId::monospace(font::STATUS_ZOOM),
         text_color,
     );
+    focus_ring(ui, &response, rect, size::TILE_CORNER_RADIUS);
     tip(
         response,
         Tip::new(keys::ui_status_bar::ZOOM)

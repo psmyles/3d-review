@@ -47,7 +47,7 @@ use crate::labels;
 use crate::state::{OutlinerTab, OutlinerViewMode, UiState};
 use crate::theme::{color, size};
 use crate::widgets;
-use crate::widgets::{Tip, tip};
+use crate::widgets::{Tip, focus_ring, tip};
 use nav::isolate_mesh;
 use rows::kind_icon;
 
@@ -248,6 +248,7 @@ fn icon_toggle(
             .tint(tint)
             .paint_at(ui, image_rect);
     }
+    focus_ring(ui, &response, rect, size::OUTLINER_ICON_ROUNDING);
     tip(response, tooltip)
 }
 

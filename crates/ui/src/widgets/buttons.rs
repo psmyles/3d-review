@@ -2,7 +2,7 @@
 
 use crate::assets::{self, AppIcon};
 use crate::theme::{self, color, font, size};
-use crate::widgets::{Tip, tip};
+use crate::widgets::{Tip, focus_ring, tip};
 
 /// A button that fills the width it is given, with its label centred.
 ///
@@ -205,6 +205,7 @@ pub(crate) fn icon_tile_button(
         ui.painter().add(egui::Shape::mesh(mesh));
     }
 
+    focus_ring(ui, &response, rect, size::TILE_CORNER_RADIUS);
     tip(response, tooltip)
 }
 
@@ -248,6 +249,7 @@ pub(crate) fn segment_button(
         egui::FontId::proportional(font::MODE_SEGMENT),
         text_color,
     );
+    focus_ring(ui, &response, rect, size::TILE_CORNER_RADIUS);
     response
 }
 
@@ -450,6 +452,7 @@ pub(crate) fn tab_bar(
                 egui::Stroke::new(underline, color::ACCENT),
             );
         }
+        focus_ring(ui, &response, cell, size::TILE_CORNER_RADIUS);
     }
 
     if !layout.overflow.is_empty() {
@@ -472,6 +475,7 @@ pub(crate) fn tab_bar(
             font.clone(),
             color::TEXT_SEGMENT_IDLE,
         );
+        focus_ring(ui, &response, cell, size::TILE_CORNER_RADIUS);
         egui::Popup::menu(&response)
             .id(strip_id.with("overflow_menu"))
             .show(|ui| {

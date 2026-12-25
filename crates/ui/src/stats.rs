@@ -10,7 +10,7 @@ use crate::docs::Page;
 use crate::keys;
 use crate::state::{ScopedStats, TexturePoolEntry, UiState};
 use crate::theme::{color, font, motion, size};
-use crate::widgets::{Tip, mono_label, tip};
+use crate::widgets::{Tip, focus_ring, mono_label, tip};
 
 /// A row of the model-stats card, or of the Opt workspace's second card.
 ///
@@ -809,6 +809,9 @@ fn row_interaction(
     // copied-feedback state to a different row.
     let id = ui.id().with(("stat_row", row_id));
     let response = ui.interact(rect, id, egui::Sense::click());
+    // Clear of the words at its two ends.
+    let ring = rect.expand2(egui::vec2(2.0 * size::FOCUS_RING_GAP, size::FOCUS_RING_GAP));
+    focus_ring(ui, &response, ring, size::OUTLINER_ROW_ROUNDING);
     let now = ui.input(|input| input.time);
     if response.clicked() {
         ui.ctx().copy_text(copy_text);

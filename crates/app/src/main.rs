@@ -1007,8 +1007,8 @@ impl ApplicationHandler<UserEvent> for App {
             self.redraw.requested = true;
         }
 
-        // egui claims keyboard events while a widget has focus (e.g. typing in a
-        // panel's numeric field); don't let those double as viewer shortcuts.
+        // Whether the interface took this pointer event. A key goes to the
+        // shortcuts either way: they ask what the interface needs it for.
         let egui_consumed = egui_response.is_some_and(|response| response.consumed);
 
         match event {
@@ -1060,9 +1060,7 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::ModifiersChanged(modifiers) => {
                 self.modifiers = modifiers.state();
             }
-            WindowEvent::KeyboardInput { event, .. } if !egui_consumed => {
-                self.handle_keyboard_shortcut(&event);
-            }
+            WindowEvent::KeyboardInput { event, .. } => self.handle_keyboard_shortcut(&event),
             WindowEvent::DroppedFile(path) => self.handle_dropped_file(path),
             _ => {}
         }

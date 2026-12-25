@@ -326,6 +326,9 @@ pub const SWATCH_CORNER_RADIUS: f32 = 5.0;
 pub const HAIRLINE: f32 = 1.0;
 /// Selected-swatch outline width.
 pub const SELECTION_STROKE_WIDTH: f32 = 2.0;
+/// The gap between a control too small, or too close to the ring's own color, to
+/// hold its focus ring and the ring drawn round it.
+pub const FOCUS_RING_GAP: f32 = 2.0;
 /// Height of the options-hint gradient line atop a hovered icon tile. Two
 /// pixels so it stays visible over the accent fill of an active button.
 pub const OPTIONS_HINT_THICKNESS: f32 = 2.0;

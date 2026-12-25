@@ -7,7 +7,13 @@
 
 #![allow(dead_code)]
 
+use std::sync::Arc;
+
+use egui::epaint::ClippedShape;
 use egui::{Event, PointerButton, Pos2, RawInput};
+use review_audit::{
+    AuditReport, ElementSet, Offender, RuleId, RuleResult, Severity, Status, Threshold,
+};
 use review_model::ModelData;
 use review_render::OrbitCamera;
 use review_ui::UiState;
@@ -26,6 +32,29 @@ pub struct Harness {
     pub texts: Vec<(String, egui::Rect)>,
     /// Every plainly filled rect the last pass painted, with its colour.
     pub fills: Vec<(egui::Color32, egui::Rect)>,
+    /// Everything the last pass painted, in paint order.
+    pub shapes: Vec<ClippedShape>,
+}
+
+/// A report in which the first object fails each of `rules`.
+pub fn failing(rules: &[RuleId]) -> Arc<AuditReport> {
+    Arc::new(AuditReport {
+        results: rules
+            .iter()
+            .map(|&rule| RuleResult {
+                rule,
+                status: Status::Fail,
+                severity: Severity::Warning,
+                measured: None,
+                threshold: Threshold::None,
+                offenders: vec![Offender::elements(Some(0), ElementSet::None)],
+                total: 1,
+                truncated: false,
+                measure_key: 0,
+            })
+            .collect(),
+        ..Default::default()
+    })
 }
 
 impl Harness {
@@ -41,6 +70,7 @@ impl Harness {
             icons: Vec::new(),
             texts: Vec::new(),
             fills: Vec::new(),
+            shapes: Vec::new(),
         }
     }
 
@@ -79,6 +109,7 @@ impl Harness {
         for clipped in &output.shapes {
             self.collect(&clipped.shape, &names);
         }
+        self.shapes = output.shapes;
     }
 
     fn collect(&mut self, shape: &egui::Shape, names: &[(egui::TextureId, String)]) {
