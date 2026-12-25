@@ -1132,7 +1132,8 @@ caller (its FD7), which is why the release profile unwinds (D24).
 
 ### `shell-macos` — `review-shell-macos`
 
-The macOS shell pieces: the Launch Services open hook, the menu bar, and linking
+The macOS shell pieces: the Launch Services open hook, the menu bar (the toolbar's
+menu again, greyed the same way: `MenuState` is what `app` hands it), and linking
 the bundled `review3d-cli` onto the PATH (`cli_install.rs` - the .dmg has no
 installer to do what Setup's PATH task does on Windows, so the application menu's
 Install Command Line Tool symlinks `/usr/local/bin/review3d-cli` into the bundle,

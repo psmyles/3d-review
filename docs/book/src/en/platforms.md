@@ -9,8 +9,8 @@ differ:
   your card can actually do.
 - **The Mac menu bar.** On macOS the entries of the toolbar's menu are also in
   the menu bar at the top of the screen, where a Mac keeps them: About,
-  Remember Settings and Reload Changed Files in the app menu, File with New,
-  Open and Open Recent, Debug, Window, and Help. A Workspace menu there switches
+  Remember Settings, Reload Changed Files and Colliders in the app menu, then File,
+  Debug, Window and Help. A Workspace menu there switches
   between the [workspaces](workspaces.md). The app also works with Finder, so
   double-clicking a file, using `open`, or dropping a file on the Dock icon all
   open it.
