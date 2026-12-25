@@ -700,20 +700,16 @@ mod tests {
         assert_eq!(result.expect("a live run finishes").lods.len(), 1);
     }
 
-    /// A rebuild publishes the scene as it improves it, and every one of those
-    /// is a mesh the viewport can draw.
+    /// A rebuild publishes the scene as it improves it, each time as a mesh the
+    /// viewport can draw, and comes to the same result with nobody watching.
     #[test]
     fn a_rebuild_previews_the_scene_before_it_finishes() {
-        let model = demo_cube_model();
+        let model = corner_split_grids(2, 12);
         let mut stack = OptStack::default();
-        stack.push_op(OpKind::Remesh(crate::stack::RemeshParams {
-            density: crate::stack::RemeshDensity::Absolute,
-            faces: 40,
-            ..crate::stack::RemeshParams::default()
-        }));
+        stack.push_op(OpKind::Remesh(crate::stack::RemeshParams::default()));
 
         let previews = std::cell::RefCell::new(Vec::new());
-        let result = process_progressive(
+        let watched = process_progressive(
             ProcessInput {
                 model: &model,
                 stack: &stack,
@@ -727,15 +723,14 @@ mod tests {
                 level: 0,
             }),
             None,
-        );
+        )
+        .expect("the run finishes");
 
-        // The cube is small enough that it may settle in one pass and preview
-        // nothing; what must hold is that anything it *did* publish is a mesh.
         let previews = previews.into_inner();
+        assert!(previews.len() >= 2, "each object shows itself part way");
         for (at, preview) in previews.iter().enumerate() {
-            assert_eq!(
-                preview.indices.len() % 3,
-                0,
+            assert!(
+                !preview.indices.is_empty() && preview.indices.len().is_multiple_of(3),
                 "preview {at} is not whole triangles"
             );
             for &index in &preview.indices {
@@ -745,30 +740,14 @@ mod tests {
                 );
             }
         }
-        // And the run still produces its real answer.
-        assert!(result.is_ok());
-    }
 
-    /// Nobody watching costs nothing: the sink is what decides whether a
-    /// preview is even built.
-    #[test]
-    fn a_run_nobody_is_watching_publishes_nothing() {
-        let model = demo_cube_model();
-        let mut stack = OptStack::default();
-        stack.push_op(OpKind::Weld(WeldParams::default()));
-
-        // `process` is the no-sink entry point; that it runs at all is the
-        // assertion, since a preview path that ignored the `None` would panic
-        // on the missing sink.
-        let result = process(ProcessInput {
-            model: &model,
-            stack: &stack,
-            render_vertex_size: VERTEX_SIZE,
-            hidden_nodes: &[],
-            extras: None,
-        });
-
-        assert!(result.is_ok());
+        let alone = run_model(&model, &stack);
+        let positions = |result: &ProcessedResult| -> Vec<glam::Vec3> {
+            let vertices = &result.lods[0].model.vertices;
+            vertices.iter().map(|vertex| vertex.position).collect()
+        };
+        assert_ne!(positions(&alone).len(), model.vertices.len(), "rebuilt");
+        assert_eq!(positions(&watched), positions(&alone));
     }
 
     /// Nothing enabled produces no mesh — but the source is still measured, so
@@ -1513,17 +1492,15 @@ mod tests {
         }));
 
         let result = run(&stack);
-        let last = result.lods.last().expect("the chain has levels");
-        if last.model.indices.is_empty() {
-            assert!(
-                result
-                    .warnings
-                    .iter()
-                    .any(|warning| matches!(warning, OptWarning::LodEmpty { .. })),
-                "an empty level is explained: {:?}",
-                result.warnings
-            );
-        }
+        assert!(result.lods[1].model.indices.is_empty(), "nothing is left");
+        assert!(
+            result
+                .warnings
+                .iter()
+                .any(|warning| matches!(warning, OptWarning::LodEmpty { level: 1 })),
+            "an empty level is explained: {:?}",
+            result.warnings
+        );
         assert_eq!(
             result.lods[0].model.indices.len(),
             36,

@@ -77,8 +77,8 @@ can change without a change here. Asked for without the variable, they fail
 rather than skip. Everything else uses the committed fixtures.
 
 **The output's bytes are pinned across OSes** (D27). `review-cli`'s
-`tests/determinism.rs` runs `optimize` through four stacks over the committed
-fixtures, and compares every file's SHA-256 with `tests/determinism.sha256`.
+`tests/determinism.rs` runs `optimize` over the committed fixtures, through stacks
+that between them hold every operation, and compares every file's SHA-256 with `tests/determinism.sha256`.
 The hashes were recorded on one OS and are checked on the others, so a failure
 on one machine only is two toolchains rounding differently: find the operation
 the named files share and make it agree, rather than re-recording. Both
