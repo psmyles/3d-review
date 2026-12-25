@@ -146,12 +146,18 @@ struct SurfaceExtensions {
     xcb: bool,
 }
 
-/// A failed Vulkan call as the renderer's error.
+/// A failed Vulkan call as the renderer's error. Any of them can be the first to find
+/// the device gone, and that is then what it says.
 fn vk_error(kind: ResourceKind, label: &str) -> impl Fn(vk::Result) -> GpuError + '_ {
-    move |result| GpuError::Resource {
-        kind,
-        label: label.to_owned(),
-        detail: format!("{result:?}"),
+    move |result| match result {
+        vk::Result::ERROR_DEVICE_LOST => GpuError::DeviceLost {
+            reason: result.as_raw(),
+        },
+        _ => GpuError::Resource {
+            kind,
+            label: label.to_owned(),
+            detail: format!("{result:?}"),
+        },
     }
 }
 
@@ -785,37 +791,24 @@ impl Swapchain {
 
     /// Acquire this frame's image and point `sc` at it, reporting whether there is a
     /// frame to draw. `false` (out of date, timed out, minimized) means skip the frame
-    /// rather than draw into nothing. `sc`'s size is set to the image's, which is what
-    /// the surface decided when the chain was built.
-    pub(crate) fn acquire(&mut self, sc: &mut sg::Swapchain) -> bool {
+    /// rather than draw into nothing; a device that is gone is an error, since there
+    /// will be no more frames. `sc`'s size is set to the image's, which is what the
+    /// surface decided when the chain was built.
+    pub(crate) fn acquire(&mut self, sc: &mut sg::Swapchain) -> GpuResult<bool> {
         let ctx = Arc::clone(&self.ctx);
         let (width, height) = (self.width, self.height);
         let (image, view, extent, present_complete, render_finished) = match &mut self.surface {
-            Surface::Window(window) => match window.acquire(&ctx, width, height) {
+            Surface::Window(window) => match window.acquire(&ctx, width, height)? {
                 Some(frame) => frame,
-                None => return false,
+                None => return Ok(false),
             },
             #[cfg(feature = "headless")]
             Surface::Offscreen(target) => {
-                if target.is_none() {
-                    match Offscreen::new(&ctx, width, height) {
-                        Ok(made) => *target = Some(made),
-                        Err(err) => {
-                            log::error!("offscreen backbuffer: {err}");
-                            return false;
-                        }
-                    }
-                }
-                let Some(target) = target.as_mut() else {
-                    return false;
+                let target = match target {
+                    Some(target) => target,
+                    None => target.insert(Offscreen::new(&ctx, width, height)?),
                 };
-                match target.acquire(&ctx) {
-                    Ok(frame) => frame,
-                    Err(err) => {
-                        log::error!("offscreen backbuffer: {err}");
-                        return false;
-                    }
-                }
+                target.acquire(&ctx)?
             }
         };
         sc.width = extent.width as i32;
@@ -824,7 +817,7 @@ impl Swapchain {
         sc.vulkan.render_view = raw(view);
         sc.vulkan.present_complete_semaphore = raw(present_complete);
         sc.vulkan.render_finished_semaphore = raw(render_finished);
-        true
+        Ok(true)
     }
 
     /// Finish the frame: present the window's image once sokol's submit has rendered
@@ -947,10 +940,15 @@ type FrameHandles = (
 
 impl WindowSurface {
     /// Acquire the next image, rebuilding the chain first when it is stale. `None`
-    /// skips the frame.
-    fn acquire(&mut self, ctx: &Context, width: u32, height: u32) -> Option<FrameHandles> {
+    /// skips the frame; the one error is a lost device.
+    fn acquire(
+        &mut self,
+        ctx: &Context,
+        width: u32,
+        height: u32,
+    ) -> GpuResult<Option<FrameHandles>> {
         if width == 0 || height == 0 {
-            return None;
+            return Ok(None);
         }
         // A frame that acquired and was dropped before it presented — a render error
         // propagated out past `finish` — left an image acquired and a semaphore
@@ -962,8 +960,11 @@ impl WindowSurface {
         if (self.stale || self.swapchain == vk::SwapchainKHR::null())
             && let Err(err) = self.rebuild(ctx, width, height)
         {
+            if matches!(err, GpuError::DeviceLost { .. }) {
+                return Err(err);
+            }
             log::warn!("swapchain rebuild: {err}");
-            return None;
+            return Ok(None);
         }
         let semaphore = self.acquired[self.next_acquire];
         // SAFETY: a live swapchain and an unsignaled semaphore of this device (the
@@ -984,25 +985,30 @@ impl WindowSurface {
             }
             Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => {
                 self.stale = true;
-                return None;
+                return Ok(None);
             }
-            Err(vk::Result::TIMEOUT | vk::Result::NOT_READY) => return None,
+            Err(vk::Result::TIMEOUT | vk::Result::NOT_READY) => return Ok(None),
+            Err(lost @ vk::Result::ERROR_DEVICE_LOST) => {
+                return Err(GpuError::DeviceLost {
+                    reason: lost.as_raw(),
+                });
+            }
             Err(err) => {
                 log::warn!("vkAcquireNextImageKHR: {err:?}");
                 self.stale = true;
-                return None;
+                return Ok(None);
             }
         };
         self.next_acquire = (self.next_acquire + 1) % ACQUIRE_RING;
         self.in_flight = Some(index);
         let index = index as usize;
-        Some((
+        Ok(Some((
             self.images[index],
             self.views[index],
             self.extent,
             semaphore,
             self.render_finished[index],
-        ))
+        )))
     }
 
     fn present(&mut self, ctx: &Context, vsync: bool) -> PresentStatus {

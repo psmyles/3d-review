@@ -108,16 +108,18 @@ tessellation *outside* any pass → the one swapchain pass (composite, then chro
 **Dialogs.** Nothing in this crate may call `rfd` inline from a winit callback: on
 macOS a modal run loop entered from one aborts the process. Every dialog opens on
 a worker thread and answers through `UserEvent::DialogDone`, one at a time. The
-single exception is the startup error box, which `main` raises *after* `run_app`
-has returned. A request carries its own subject with it (the LOD chain to export,
-the serialized preset), so the answer acts on what the user was looking at when
-they asked rather than on whatever the state has since become. On Windows the
-picker is owned by the main window (`set_parent` reads the handle on the main
-thread; the dialog still opens on the worker), so it cannot fall behind it — the
-window takes no input while it is up. A message box is owned by it on every OS:
-on macOS that makes it a sheet, where rfd's unowned alert holds the main thread
-until it is answered. A request made while a dialog is already open is dropped
-with a notice rather than silently.
+exceptions are the two boxes `main` raises *after* `run_app` has returned: the
+viewer could not start, or the graphics device was lost. Nothing can be drawn on a
+lost device, so there is no notice for it and no recovery: the viewer closes the
+way Exit does, saving what it keeps, and the box says why. A request carries its
+own subject with it (the LOD chain to export, the serialized preset), so the
+answer acts on what the user was looking at when they asked rather than on
+whatever the state has since become. On Windows the picker is owned by the main
+window (`set_parent` reads the handle on the main thread; the dialog still opens
+on the worker), so it cannot fall behind it — the window takes no input while it
+is up. A message box is owned by it on every OS: on macOS that makes it a sheet,
+where rfd's unowned alert holds the main thread until it is answered. A request
+made while a dialog is already open is dropped with a notice rather than silently.
 
 **Model loading is staged.** The worker publishes the model as soon as it is
 *drawable* and keeps measuring against the `Arc` it just sent, posting each result
