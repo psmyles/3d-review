@@ -186,11 +186,11 @@ pub struct GlobSet {
 }
 
 impl GlobSet {
-    pub fn new(patterns: &[String]) -> Result<Self, GlobError> {
+    pub fn new<P: AsRef<str>>(patterns: impl IntoIterator<Item = P>) -> Result<Self, GlobError> {
         Ok(Self {
             globs: patterns
-                .iter()
-                .map(|pattern| Glob::new(pattern))
+                .into_iter()
+                .map(|pattern| Glob::new(pattern.as_ref()))
                 .collect::<Result<_, _>>()?,
         })
     }

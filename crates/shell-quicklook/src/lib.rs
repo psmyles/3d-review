@@ -16,12 +16,12 @@
 //! Both draw through the process's one host ([`review_preview::shared`]), which
 //! is dropped again once the extension has been idle a while.
 //!
-//! The ABI is `include/review_quicklook.h`, hand-kept against the `extern "C"`
-//! functions in the modules below. **Nothing here may panic out to the
-//! caller**: every entry point runs inside [`guard::guarded`], since unwinding
-//! into Swift is undefined and an abort would take the extension down with it —
-//! which is also why this crate is built with the `release-shell` profile
-//! (`panic = "unwind"`).
+//! The ABI is `include/review_quicklook.h`, which declares the `extern "C"`
+//! functions in the modules below, no more and no fewer
+//! (`xtask/tests/c_bindings`). **Nothing here may panic out to the caller**: every
+//! entry point runs inside [`guard::guarded`], since unwinding into Swift is
+//! undefined and an abort would take the extension down with it — which is also
+//! why this crate is built with the `release-shell` profile (`panic = "unwind"`).
 //!
 //! All of the crate's `unsafe` is reading and writing the pointers the
 //! extensions pass across that ABI, in the modules that opt back in below; the

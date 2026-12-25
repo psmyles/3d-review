@@ -299,13 +299,23 @@ impl fmt::Display for OptWarning {
 /// when the file reaches an engine.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum ExportNote {
-    /// The viewer's source-property capture had not landed when the export ran.
+    /// The source's own properties were not there to write: the viewer had not
+    /// loaded them yet, or they could not be read.
     CaptureNotLoaded,
-    /// A glTF source written as FBX: what FBX has no place for stays behind.
-    GltfIntoFbx,
-    /// A non-glTF source written as glb: its user properties and textures stay
-    /// behind.
-    FbxIntoGlb,
+    /// What a glTF source has that an FBX has no place for.
+    GltfIntoFbx { lost: Vec<Lost> },
+    /// Custom vertex attributes, which an FBX mesh has no place for.
+    CustomAttributesLeftOut { names: Vec<String> },
+    /// What a source that is not glTF has that a glb has no place for.
+    FbxIntoGlb { lost: Vec<Lost> },
+    /// What no export has a place for, or none laid out as this one is.
+    NotWritten { lost: Vec<Lost> },
+    /// glTF extensions used outside the materials, which import does not read.
+    ExtensionsLeftOut { names: Vec<String> },
+    /// Nodes that kept their place but not what they were.
+    PlainNodes { lost: Vec<Lost> },
+    /// A glb holds triangles, so faces of more sides were split.
+    GlbTriangles,
     /// The glb writer does not write skins, blend shapes or animation yet.
     GlbNoDeform,
     /// glb takes one vertex-colour set; the source had more.
@@ -316,6 +326,10 @@ pub enum ExportNote {
     DeformNotWrittenFlat,
     /// A flat hierarchy has no nodes for animation curves to drive.
     AnimationNotWrittenFlat,
+    /// Nodes with no mesh on them or below, which a flat file has no trace of.
+    FlatNodesLeftOut { count: usize },
+    /// Meshes the source hides, in a file that has no word for it.
+    HiddenPartsShown { count: usize },
     /// Animation layers that belonged to no stack.
     OrphanedAnimationLayers { count: usize },
     /// Animated properties whose target has no counterpart in this export.
@@ -332,27 +346,70 @@ pub enum ExportNote {
     NestedLayeredTextures { count: usize },
     /// A node's parent chain looped; that branch was exported flat.
     ParentChainLooped,
-    /// A node's transform could not be inverted.
-    NonInvertibleTransform { node: String },
+    /// Meshes under a scale of zero, `node` the first of them: their shape was
+    /// already flat when it was read.
+    Squashed { node: String, count: usize },
+}
+
+/// A kind of thing a file can hold, in a note that lists the ones left behind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Lost {
+    Textures,
+    /// What a material says beyond colour, metalness, roughness and emission.
+    MaterialSettings,
+    CustomProperties,
+    /// A glTF's copyright line, and the custom properties of its scene.
+    FileInfo,
+    Pivots,
+    Smoothing,
+    Creases,
+    Holes,
+    PolygonGroups,
+    HiddenEdges,
+    UvSetNames,
+    DisplayLayers,
+    SelectionSets,
+    SmoothPreview,
+    /// Points no face uses.
+    LoosePoints,
+    Lights,
+    Cameras,
+    LodGroups,
+    /// Curves, markers and the other nodes that are neither mesh, bone, light
+    /// nor camera.
+    SpecialObjects,
 }
 
 impl fmt::Display for ExportNote {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::CaptureNotLoaded => f.write_str(
-                "The source's properties had not finished loading: node transforms, materials \
-                 and scene settings were written from what the viewer shows, without textures \
-                 or user properties.",
+                "The source's own properties were not loaded: the file holds what the viewer \
+                 shows, and quads, smoothing, textures, animation and custom properties may be \
+                 missing.",
             ),
-            Self::GltfIntoFbx => f.write_str(
-                "The source is glTF: its nodes and material factors were written, its extras \
-                 and textures were not, since FBX has no place for them. Export as glb to keep \
-                 them.",
+            Self::GltfIntoFbx { lost } => {
+                write!(f, "The FBX has no place for these of the glTF: {lost:?}.")
+            }
+            Self::CustomAttributesLeftOut { names } => write!(
+                f,
+                "The custom vertex attributes {} were not written: FBX has no place for them. \
+                 Export as glb to keep them.",
+                names.join(", ")
             ),
-            Self::FbxIntoGlb => f.write_str(
-                "The source is not glTF: its nodes, geometry and material factors were written, \
-                 its user properties and textures were not.",
+            Self::FbxIntoGlb { lost } => {
+                write!(f, "The glb has no place for these of the model: {lost:?}.")
+            }
+            Self::NotWritten { lost } => write!(f, "Not written: {lost:?}."),
+            Self::ExtensionsLeftOut { names } => write!(
+                f,
+                "What these glTF extensions added was not written: {}.",
+                names.join(", ")
             ),
+            Self::PlainNodes { lost } => write!(f, "Written as plain empty nodes: {lost:?}."),
+            Self::GlbTriangles => {
+                f.write_str("glb holds only triangles: faces of more sides were split.")
+            }
             Self::GlbNoDeform => f.write_str(
                 "Skinning, blend shapes and animation were not written: the glb export does not \
                  write them yet.",
@@ -371,6 +428,14 @@ impl fmt::Display for ExportNote {
             Self::AnimationNotWrittenFlat => f.write_str(
                 "Animation was not written: a flat hierarchy has no nodes for the curves to \
                  drive.",
+            ),
+            Self::FlatNodesLeftOut { count } => write!(
+                f,
+                "{count} node(s) without a mesh were not written: a flat file holds only meshes."
+            ),
+            Self::HiddenPartsShown { count } => write!(
+                f,
+                "{count} part(s) the source hides are written as visible."
             ),
             Self::OrphanedAnimationLayers { count } => write!(
                 f,
@@ -404,10 +469,9 @@ impl fmt::Display for ExportNote {
             Self::ParentChainLooped => {
                 f.write_str("A node's parent chain looped; that branch was exported flat.")
             }
-            Self::NonInvertibleTransform { node } => write!(
+            Self::Squashed { node, count } => write!(
                 f,
-                "'{node}' has a non-invertible transform; its children were exported relative \
-                 to it without it."
+                "{count} mesh(es) are scaled to zero and went out flat, '{node}' first."
             ),
         }
     }

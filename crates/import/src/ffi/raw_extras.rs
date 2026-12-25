@@ -1,8 +1,9 @@
 //! `#[repr(C)]` mirrors of the source-property capture `ufbx_extras.h` declares.
 //!
-//! Field for field, in declaration order. The capture mirrors ufbx's whole
-//! element vocabulary, which is why this is the longest of the two mirror files;
-//! [`super::marshal_extras`] turns it into `review_model::SourceExtras`.
+//! Field for field, in declaration order, which `xtask/tests/c_bindings` checks.
+//! The capture mirrors ufbx's whole element vocabulary, which is why this is the
+//! longer of the two mirror files; [`super::marshal_extras`] turns it into
+//! `review_model::SourceExtras`.
 
 use std::os::raw::c_char;
 

@@ -72,8 +72,8 @@ pub mod stack;
 pub mod submesh;
 
 pub use cancel::CancelToken;
-pub use export::{ExportReport, export, export_cancellable, export_fbx, export_glb};
-pub use notice::{ExportNote, OptWarning};
+pub use export::{ExportReport, export, export_cancellable, export_fbx};
+pub use notice::{ExportNote, Lost, OptWarning};
 pub use process::{
     Aim, AnalysisMetrics, MeshCounts, OptPreview, OptPreviewRequest, OptPreviewSink, OptProgress,
     OptProgressSink, OptStage, ProcessInput, ProcessedLod, ProcessedResult, Shortfall, process,
@@ -144,6 +144,9 @@ pub enum OptError {
 
     #[error("FBX export failed: {0}")]
     Export(String),
+
+    #[error("a glb of {bytes} bytes would be past the 4 GiB one can hold")]
+    GlbTooLarge { bytes: u64 },
 
     /// A multi-file export that wrote everything but could not put all of it in
     /// place. Carries what *was* replaced, because the user needs to know which

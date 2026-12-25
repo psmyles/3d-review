@@ -2,14 +2,11 @@
 //!
 //! These only ever call `load_model` / `load_model_staged` / `measure_clip_bounds`
 //! and assert on `review_model` types, so they are an integration test rather
-//! than 700 lines inside the crate root. `has_ufbx` gates them exactly as before:
-//! a checkout without the vendored sources cannot import anything.
-
-#![cfg(has_ufbx)]
+//! than 700 lines inside the crate root.
 
 use std::path::PathBuf;
 
-use review_import::{ImportError, load_model};
+use review_import::{ImportError, StagedImport, load_model};
 
 fn fixture(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -617,20 +614,50 @@ fn an_import_from_memory_is_the_import_from_the_file() {
     }
     let bytes = std::fs::read(&path).expect("read the fixture");
     let (from_file, file_extras) = review_import::load_model_full(&path).expect("imports");
-    let (from_bytes, byte_extras) =
-        review_import::load_model_full_from_bytes(&bytes, &path).expect("imports from memory");
-    assert_eq!(from_bytes, from_file);
-    assert_eq!(byte_extras, file_extras);
+    let from_bytes = |bytes: &[u8], name: &std::path::Path| {
+        review_import::load_model_staged_from_bytes(bytes, name).map(StagedImport::finish)
+    };
+    let whole = from_bytes(&bytes, &path).expect("imports from memory");
+    assert_eq!(whole.model, from_file);
+    assert_eq!(whole.extras, file_extras);
+    assert_eq!(whole.warnings, []);
 
     // Named by the name it is given: no path, no directory, the same model.
-    let (named, _) =
-        review_import::load_model_full_from_bytes(&bytes, std::path::Path::new("wall.fbx"))
-            .expect("imports from memory");
-    assert_eq!(named.name, "wall");
-    assert_eq!(named.vertices, from_file.vertices);
+    let named = from_bytes(&bytes, std::path::Path::new("wall.fbx")).expect("imports from memory");
+    assert_eq!(named.model.name, "wall");
+    assert_eq!(named.model.vertices, from_file.vertices);
 
-    let garbage = review_import::load_model_full_from_bytes(b"not an fbx", &path);
+    let garbage = from_bytes(b"not an fbx", &path);
     assert!(matches!(garbage, Err(ImportError::LoadFailed(_))));
+}
+
+/// What a checkout holds in place of a file Git LFS has not fetched is named as
+/// what it is, however it arrives: neither format's parser would say anything a
+/// person could act on.
+#[test]
+fn a_git_lfs_pointer_is_known_for_one() {
+    const POINTER: &[u8] =
+        b"version https://git-lfs.github.com/spec/v1\noid sha256:0\nsize 123456\n";
+    for name in ["pointer.fbx", "pointer.gltf", "pointer.glb"] {
+        let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+        std::fs::write(&path, POINTER).expect("write the pointer");
+        let loaded = load_model(&path);
+        let _ = std::fs::remove_file(&path);
+        assert!(matches!(loaded, Err(ImportError::LfsPointer)), "{name}");
+        let bytes = review_import::load_model_staged_from_bytes(POINTER, &path);
+        assert!(matches!(bytes, Err(ImportError::LfsPointer)), "{name}");
+    }
+}
+
+/// A file of another type is refused by its extension, and one with none says so.
+#[test]
+fn another_kind_of_file_is_refused_by_its_extension() {
+    for (name, extension) in [("chair.obj", "obj"), ("chair", "")] {
+        assert!(matches!(
+            load_model(name),
+            Err(ImportError::UnsupportedExtension(found)) if found == extension
+        ));
+    }
 }
 
 /// Every fixture's source-property capture must describe the model it came
@@ -881,7 +908,6 @@ Connections:  {{
     let (model, extras) = match review_import::load_model_full(&path) {
         Ok((model, Some(extras))) => (model, extras),
         Ok((_, None)) => return skipping("no capture in this build"),
-        Err(ImportError::UfbxUnavailable) => return skipping("FBX import is unavailable"),
         Err(error) => panic!("the hand-written scene failed to load: {error}"),
     };
 
@@ -910,19 +936,14 @@ Connections:  {{
     );
 }
 
-/// A panicking progress sink must not strand the bridge's C-side scene.
+/// A progress sink that panics ends its load as an error and strands nothing.
 ///
-/// The scene used to be freed by a statement after the marshal, which every
-/// `Result` path reaches but an unwind does not — and the sink is caller code
-/// called from inside the marshal. `SceneHandle`'s `Drop` is what covers it now.
-/// Only a test build can reach this: the release profile is `panic = "abort"`.
-///
-/// The leak is not directly observable from here, so what this pins is the pair
-/// of properties that make the fix work: the panic propagates as an ordinary
-/// unwind (rather than being swallowed or aborting), and the importer is still
-/// usable afterwards.
+/// The sink is the caller's code, called from inside the marshal with the C scene
+/// live and every borrowed slice still in flight. The panic unwinds through the
+/// handles that own the C side and stops at the crate's edge, as any fault inside a
+/// reader does, so the thread the load runs on goes on to the next file.
 #[test]
-fn a_panicking_progress_sink_unwinds_without_taking_the_importer_with_it() {
+fn a_panicking_progress_sink_costs_its_load_and_nothing_else() {
     // Any fixture will do: the sink panics on the Building stage, which every
     // load reports from the marshal.
     let path = fixture("meter_cube.fbx");
@@ -930,18 +951,13 @@ fn a_panicking_progress_sink_unwinds_without_taking_the_importer_with_it() {
         skipping("the fixture is not present");
         return;
     }
-
-    let panicked = std::panic::catch_unwind(|| {
-        // The stages after Reading are reported from the marshal, with the C
-        // scene live and every borrowed slice still in flight.
-        let sink = |_progress: review_import::ImportProgress| {
-            panic!("a progress sink of the caller's that goes wrong");
-        };
-        review_import::load_model_staged(&path, &sink)
-    });
+    let sink = |_progress: review_import::ImportProgress| {
+        panic!("a progress sink of the caller's that goes wrong");
+    };
+    let loaded = review_import::load_model_staged(&path, &sink);
     assert!(
-        panicked.is_err(),
-        "the sink's panic must unwind, not be swallowed"
+        matches!(&loaded, Err(ImportError::LoadFailed(reason)) if reason.contains("goes wrong")),
+        "{loaded:?}"
     );
 
     // The scene the unwind passed through was freed on the way out, so a normal
@@ -1256,7 +1272,6 @@ Connections:  {
     let (model, extras) = match review_import::load_model_full(&path) {
         Ok((model, Some(extras))) => (model, extras),
         Ok((_, None)) => return skipping("no capture in this build"),
-        Err(ImportError::UfbxUnavailable) => return skipping("FBX import is unavailable"),
         Err(error) => panic!("the hand-written fixture failed to load: {error}"),
     };
     assert_eq!(model.stats.triangle_count, 1);

@@ -4,7 +4,9 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
+use review_import::Import;
+use review_labels::import::{explain_import_error, explain_import_warning};
 use review_model::{Bounds, ModelData, naming::node_lod};
 use review_optimize::{LodLevel, LodParams, OpKind, OptStack, ProcessInput};
 use review_render::{LoadedTextures, imported_textures};
@@ -56,23 +58,27 @@ pub fn load(spec: &InputSpec) -> Result<Vec<Subject>> {
     // capture too: extra colour sets and vertex creases are part of the weld
     // key, and the polygons ride the run as its carry. Without it the counts
     // printed here could differ from the ones those two report for the same
-    // file and stack. A capture that cannot be marshaled costs the model
-    // nothing, as it costs them nothing.
+    // file and stack.
     //
-    // This and the `@lods` stack below repeat `review3d-cli`'s `load.rs` and
-    // `set_lods` in miniature: that crate is a binary, so there is no shared
-    // home for them without a new library crate.
-    let staged = review_import::load_model_staged(&spec.path, &|_| {})
-        .with_context(|| format!("loading {}", spec.path.display()))?;
-    let mut model = staged.model;
-    model.stats.gpu_vertex_count = model.count_gpu_vertices();
-    let extras = match staged.extras.marshal(&model) {
-        Ok(extras) => extras,
-        Err(error) => {
-            println!("  warning: {file}: source properties dropped: {error}");
-            None
-        }
-    };
+    // The `@lods` stack below repeats `review3d-cli`'s `set_lods` in miniature:
+    // that crate is a binary, so there is no shared home for it without a new
+    // library crate.
+    let Import {
+        model,
+        extras,
+        warnings,
+    } = review_import::load_model_staged(&spec.path, &|_| {})
+        .map_err(|error| {
+            anyhow!(
+                "loading {}: {}",
+                spec.path.display(),
+                explain_import_error(&error)
+            )
+        })?
+        .finish();
+    for warning in &warnings {
+        println!("  warning: {file}: {}", explain_import_warning(warning));
+    }
     let textures = Arc::new(load_textures(&file, &model, extras.as_ref(), spec));
 
     let Some(stack_spec) = &spec.stack else {

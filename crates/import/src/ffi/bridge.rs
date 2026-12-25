@@ -9,10 +9,10 @@
 //! ## Panics from a progress sink
 //!
 //! The sink is the caller's code, and it is called from two places. The C
-//! trampoline catches its panics, because unwinding through C is undefined; the
-//! Rust-side call in the marshal does not, because there the panic unwinds
-//! through ordinary Rust and the handles above free everything on the way out.
-//! One policy, two mechanisms, because the two sites genuinely differ.
+//! trampoline catches its panics and carries on, because unwinding through C is
+//! undefined; one from the Rust-side call in the marshal unwinds through ordinary
+//! Rust, with the handles above freeing everything on the way out, and ends the
+//! load like any other panic of the reader's (`crate::guard`).
 
 #![allow(
     unsafe_code,
@@ -22,10 +22,9 @@
 use std::ffi::{CString, c_void};
 use std::mem::MaybeUninit;
 use std::os::raw::{c_char, c_int};
-use std::path::Path;
 use std::ptr::NonNull;
 
-use crate::{CancelToken, ImportError, PendingExtras, StagedImport};
+use crate::{CancelToken, ImportError, ImportWarning, PendingExtras, Source, StagedImport};
 
 /// `REVIEW_IMPORT_CANCELLED` from `ufbx_bridge.h`.
 const CANCELLED: c_int = -1;
@@ -153,29 +152,14 @@ unsafe extern "C" fn report_read_progress(user: *mut c_void, done: u64, total: u
     CONTINUE
 }
 
-/// What a load parses: a file on disk, or a file's bytes already in memory.
-#[derive(Clone, Copy)]
-pub(crate) enum FbxInput<'a> {
-    Path(&'a Path),
-    /// `name` is the file's own path when it is known, or just its name: what
-    /// the model is named after and what ufbx resolves relative texture paths
-    /// against.
-    Bytes {
-        bytes: &'a [u8],
-        name: &'a Path,
-    },
-}
-
 pub(crate) fn load_fbx(
-    input: FbxInput<'_>,
+    source: Source<'_>,
     progress: crate::ProgressSink<'_>,
     capture_extras: bool,
     cancel: Option<&CancelToken>,
 ) -> Result<StagedImport, ImportError> {
     let _z = crate::prof::zone!("Load FBX");
-    let path = match input {
-        FbxInput::Path(path) | FbxInput::Bytes { name: path, .. } => path,
-    };
+    let path = source.name();
     let path_string = path.to_string_lossy();
     let c_path = CString::new(path_string.as_bytes())
         .map_err(|_| ImportError::LoadFailed("path contains embedded NUL byte".to_owned()))?;
@@ -218,8 +202,8 @@ pub(crate) fn load_fbx(
         // point, `bytes` is a live slice borrowed for the whole call, and the
         // bridge reads exactly `bytes.len()` bytes from its start.
         unsafe {
-            match input {
-                FbxInput::Path(_) => review_import_load_fbx(
+            match source {
+                Source::Path(_) => review_import_load_fbx(
                     c_path.as_ptr(),
                     scene.as_mut_ptr(),
                     extras_ptr,
@@ -227,7 +211,7 @@ pub(crate) fn load_fbx(
                     Some(report_read_progress),
                     (&raw mut callback).cast::<c_void>(),
                 ),
-                FbxInput::Bytes { bytes, .. } => review_import_load_fbx_memory(
+                Source::Bytes { bytes, .. } => review_import_load_fbx_memory(
                     bytes.as_ptr().cast::<c_void>(),
                     bytes.len(),
                     c_path.as_ptr(),
@@ -284,10 +268,9 @@ pub(crate) fn load_fbx(
     // function — after the marshal has finished reading them, on every path.
     let (model, mut warnings) = built?;
     if skipped_layers > 0 {
-        warnings.push(format!(
-            "{skipped_layers} optional mesh layer(s) (an extra color set or a vertex crease \
-             layer) could not be read and will not be exported"
-        ));
+        warnings.push(ImportWarning::MeshLayers {
+            layers: skipped_layers as usize,
+        });
     }
     Ok(StagedImport {
         model,

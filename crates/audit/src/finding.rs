@@ -29,8 +29,13 @@ pub enum Skip {
     SourcePropertiesUnavailable,
     /// A skin check on a model with no skin.
     NoSkin,
+    /// A skin check on a file whose skin import does not read (glTF).
+    SkinNotRead,
     /// A UV check on a model without the UV set it reads.
     NoUvSet,
+    /// The file's format decides what the check would ask (glTF is always in
+    /// meters, with +Y up).
+    FixedByFormat,
     /// A naming pattern in the profile could not be parsed.
     InvalidPattern,
     /// Nothing to check: the model has no geometry or no nodes.

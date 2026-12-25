@@ -5,15 +5,14 @@ use glam::{Vec2, Vec3};
 use image::RgbaImage;
 use review_model::Bounds;
 use review_render::{
-    ActiveMaterial, AntiAliasing, BufferView, CameraProjection, EnvironmentSettings, FramingArea,
-    Gpu, GtaoSettings, MaterialMode, OrbitCamera, Renderer, RendererConfig, SceneDebugOptions,
-    SceneFrame, SelectionView, ShadingMode, TonemapSettings, TrajectoryOverlay, TrajectoryStyle,
-    ViewportBackground,
+    CameraProjection, FramingArea, Gpu, OrbitCamera, Renderer, RendererConfig, SceneFrame,
+    TrajectoryOverlay, TrajectoryStyle,
 };
 
 use crate::animation::Posed;
-use crate::cli::{Look, View};
+use crate::cli::View;
 use crate::inputs::Subject;
+use crate::look::{Look, LookOptions};
 
 /// More than ambient occlusion ever takes to converge (24 frames); a frame cap,
 /// not a target.
@@ -26,33 +25,20 @@ pub struct Capture {
     /// Pixels covered on the left, top, right and bottom, as the viewer's chrome
     /// covers its scene: framed around, then dimmed.
     chrome: [u32; 4],
-    background: ViewportBackground,
-    /// Leave the background out, so the alpha is the scene's coverage.
-    transparent: bool,
-    grid: bool,
-    skeleton: bool,
+    options: LookOptions,
     curve_style: TrajectoryStyle,
     /// The renderer caches a mesh's GPU buffers by revision, so every subject
     /// needs its own — the same rule `app` follows for every mesh it hands over.
     next_revision: u64,
     /// The model last drawn (by its `Arc` address) and the revision it was given.
     current: Option<(usize, u64)>,
-    /// The checker look's repeats per UV unit.
-    pub checker_tiling: f32,
-    /// UV units per metre: the texel-density look's target.
-    pub uv_density: f32,
-    /// The channel the palette look reads as an index, and how.
-    pub index: review_render::IndexedColor,
 }
 
 impl Capture {
     pub fn new(
         size: (u32, u32),
         chrome: [u32; 4],
-        background: ViewportBackground,
-        transparent: bool,
-        grid: bool,
-        skeleton: bool,
+        options: LookOptions,
         curve_style: TrajectoryStyle,
     ) -> Result<Self> {
         let gpu = Gpu::headless(size.0, size.1).context("bringing the GPU up without a window")?;
@@ -63,16 +49,10 @@ impl Capture {
             renderer,
             size,
             chrome,
-            background,
-            transparent,
-            grid,
-            skeleton,
+            options,
             curve_style,
             next_revision: 1,
             current: None,
-            checker_tiling: 16.0,
-            uv_density: 1.0,
-            index: review_render::IndexedColor::default(),
         })
     }
 
@@ -99,12 +79,12 @@ impl Capture {
         camera
     }
 
-    /// Render `subject` from `camera` - posed, with its overlays, when `posed` is
-    /// given - and read the frame back.
+    /// Render `subject` from `camera`, in its pose and with its overlays, and read the
+    /// frame back.
     pub fn render(
         &mut self,
         subject: &Subject,
-        posed: Option<&Posed>,
+        posed: &Posed,
         camera: OrbitCamera,
         look: Look,
     ) -> Result<RgbaImage> {
@@ -122,105 +102,30 @@ impl Capture {
         };
         self.renderer.camera = camera;
 
-        let mut debug = SceneDebugOptions {
-            show_grid: self.grid,
-            show_skeleton: self.skeleton,
-            ..SceneDebugOptions::default()
-        };
-        match look {
-            Look::Shaded => {}
-            Look::Matte => debug.material_mode = MaterialMode::Standard,
-            Look::Normals => {
-                debug.active_material = ActiveMaterial::Buffers;
-                debug.buffer_view = BufferView::GeometricNormal;
-            }
-            Look::Wire => debug.shading_mode = ShadingMode::Wireframe,
-            Look::ShadedWire => {
-                debug.material_mode = MaterialMode::Standard;
-                debug.wireframe_overlay = true;
-            }
-            Look::Checker => {
-                debug.active_material = ActiveMaterial::UvChecker;
-                debug.uv_checker_tiling = self.checker_tiling;
-            }
-            // The heat maps the viewer's diagnostic views draw: a 1024-pixel
-            // texture at the layout's density is on target.
-            Look::TexelDensity => {
-                debug.heat_map = review_render::HeatMap::TexelDensity {
-                    texture_size: 1024.0,
-                    target: 1024.0 * self.uv_density,
-                    tolerance: 2.0,
-                };
-            }
-            Look::Red | Look::Green | Look::Blue => {
-                debug.active_material = review_render::ActiveMaterial::VertexColors;
-                debug.vertex_color_mode = match look {
-                    Look::Red => review_render::VertexColorMode::Red,
-                    Look::Green => review_render::VertexColorMode::Green,
-                    _ => review_render::VertexColorMode::Blue,
-                };
-            }
-            Look::Palette => {
-                debug.active_material = review_render::ActiveMaterial::VertexColors;
-                debug.vertex_color_mode = review_render::VertexColorMode::Indexed;
-                debug.indexed_color = self.index;
-            }
-            Look::UvStretch => {
-                debug.heat_map = review_render::HeatMap::UvStretch {
-                    limit: review_render::UV_STRETCH_LIMIT,
-                };
-            }
-        }
         // A wire-drawn part's surface is left out, as a hidden one's is.
         let mut surface_hidden = subject.hidden.clone();
         surface_hidden.extend_from_slice(&subject.wire);
         surface_hidden.sort_unstable();
         surface_hidden.dedup();
+        let scene_look = look.scene(&self.options);
         let scene = SceneFrame {
-            model: &subject.model,
-            model_revision: revision,
-            debug,
-            projection: CameraProjection::Perspective,
-            environment: EnvironmentSettings::default(),
-            gtao: GtaoSettings::default(),
-            tonemap: TonemapSettings::default(),
-            anti_aliasing: AntiAliasing::default(),
-            selection: SelectionView::default(),
             hidden_meshes: &surface_hidden,
             wire_meshes: &subject.wire,
-            palette: &[],
-            selected_bones: posed.map_or(&[], |posed| &posed.selected_bones),
-            selected_nodes: posed.map_or(&[], |posed| &posed.selected_nodes),
-            hover: None,
-            hover_bone: None,
-            // The normals look is read back by `compare`, which tells surface from
-            // background by the decoded vector's length: black decodes to
-            // `(-1, -1, -1)` and can never pass for a normal, a grey can.
-            background: if look == Look::Normals {
-                ViewportBackground::Black
-            } else {
-                self.background
-            },
-            // Never for the normals look: `compare` needs its black background.
-            transparent_background: self.transparent && look != Look::Normals,
+            selected_bones: &posed.selected_bones,
+            selected_nodes: &posed.selected_nodes,
             // One pose per subject, and the palette lives with the subject's own
             // mesh, so a fixed revision is enough to upload it once.
-            pose: posed.map(|posed| &posed.deform),
+            pose: posed.deform.as_ref(),
             pose_revision: 1,
-            scene_bounds: posed
-                .and_then(|posed| posed.envelope)
-                .or_else(|| subject.bounds()),
-            pixels_per_point: 1.0,
-            audit: None,
+            scene_bounds: posed.envelope.or_else(|| subject.bounds()),
             // Keyed on the subject's revision: each has its own paths.
-            trajectories: posed.filter(|posed| !posed.paths.is_empty()).map(|posed| {
-                TrajectoryOverlay {
-                    revision,
-                    paths: &posed.paths,
-                    shown: &posed.shown,
-                    style: self.curve_style,
-                }
+            trajectories: (!posed.paths.is_empty()).then(|| TrajectoryOverlay {
+                revision,
+                paths: &posed.paths,
+                shown: &posed.shown,
+                style: self.curve_style,
             }),
+            ..SceneFrame::new(&subject.model, revision, &scene_look)
         };
 
         // Ambient occlusion converges over a run of still frames, exactly as it

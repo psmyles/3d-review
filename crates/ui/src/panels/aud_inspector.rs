@@ -14,7 +14,7 @@ use review_audit::{
 };
 use review_model::ModelData;
 
-use crate::aud_state::{AuditFocus, AuditIntent};
+use crate::aud_state::{AudUiState, AuditFocus, AuditIntent};
 use crate::audit_labels;
 use crate::docs::Page;
 use crate::keys;
@@ -404,6 +404,7 @@ fn profile_editor(ui: &mut egui::Ui, state: &mut UiState) -> Option<AuditIntent>
     });
     ui.add_space(size::PANEL_ROW_GAP);
 
+    let mut engine = original.base;
     panel_grid(ui, "aud_profile", |ui| {
         grid_label_tip(
             ui,
@@ -413,35 +414,33 @@ fn profile_editor(ui: &mut egui::Ui, state: &mut UiState) -> Option<AuditIntent>
         );
         grid_control(ui, |ui| {
             egui::ComboBox::from_id_salt("aud_profile_engine")
-                .selected_text(audit_labels::engine(edited.base))
+                .selected_text(audit_labels::engine(engine))
                 .width(ui.available_width())
                 .show_ui(ui, |ui| {
                     crate::widgets::style_combo_popup(ui);
-                    for engine in Engine::ALL {
-                        ui.selectable_value(&mut edited.base, engine, audit_labels::engine(engine));
+                    for candidate in Engine::ALL {
+                        ui.selectable_value(
+                            &mut engine,
+                            candidate,
+                            audit_labels::engine(candidate),
+                        );
                     }
                 });
         });
         ui.end_row();
     });
     ui.add_space(size::PANEL_ROW_GAP);
-    let engine_name = review_localization::tr(audit_labels::engine(edited.base)).into_owned();
     let reset = ui.add(wide_button(
-        k::profile_reset(engine_name),
+        k::profile_reset(engine_name(original.base)),
         ui.available_width(),
     ));
-    if tip(
+    let reset = tip(
         reset,
         Tip::new(k::PROFILE_HEADING)
             .describe(k::PROFILE_RESET_DESCRIPTION)
             .page(Page::AudProfiles),
     )
-    .clicked()
-    {
-        let name = edited.name.clone();
-        edited = AuditProfile::builtin(edited.base);
-        edited.name = name;
-    }
+    .clicked();
     ui.add_space(size::PANEL_ROW_GAP);
 
     for category in Category::ALL {
@@ -451,7 +450,45 @@ fn profile_editor(ui: &mut egui::Ui, state: &mut UiState) -> Option<AuditIntent>
     if edited != *original {
         state.aud.edit_profile(|profile| *profile = edited);
     }
+    if reset && !original.is_builtin() {
+        state.aud.load_builtin(original.base);
+    }
+    state.aud.pick_engine(engine);
     intent
+}
+
+fn engine_name(engine: Engine) -> String {
+    review_localization::tr(audit_labels::engine(engine)).into_owned()
+}
+
+/// Ask what an engine picked over a changed profile should do to the changes.
+/// `Esc` and a click outside the box answer it as Cancel does: nothing changes.
+pub(crate) fn draw_engine_question(ctx: &egui::Context, aud: &mut AudUiState) {
+    let Some(engine) = aud.engine_question else {
+        return;
+    };
+    let response = egui::Modal::new(egui::Id::new("aud_engine_question")).show(ctx, |ui| {
+        ui.set_width(size::QUESTION_WIDTH);
+        ui.heading(k::engine_question(engine_name(engine)));
+        ui.add_space(size::PANEL_ROW_GAP);
+        ui.label(k::engine_question_body(engine_name(engine)));
+        ui.add_space(size::PANEL_ROW_GAP);
+        ui.horizontal(|ui| {
+            let keep = ui.button(k::ENGINE_KEEP_CHANGES).clicked();
+            let replace = ui.button(k::ENGINE_REPLACE_CHANGES).clicked();
+            let cancel = ui.button(keys::common::CANCEL).clicked();
+            if keep {
+                aud.load_builtin_around_changes(engine);
+            } else if replace {
+                aud.load_builtin(engine);
+            }
+            keep || replace || cancel
+        })
+        .inner
+    });
+    if response.inner || response.should_close() {
+        aud.engine_question = None;
+    }
 }
 
 /// One category's collapsible group of rules. Its header carries a tick box at
@@ -612,7 +649,7 @@ fn param_widget(ui: &mut egui::Ui, salt: (RuleId, &str), kind: ParamKind, value:
             let (response, finished) = committed_text_edit(ui, id, &patterns.join(", "), |text| {
                 // Judged by what the field holds now rather than by the list
                 // last committed, so a bad pattern shows as it is typed.
-                valid = review_audit::glob::GlobSet::new(&parse_patterns(text)).is_ok();
+                valid = review_model::glob::GlobSet::new(parse_patterns(text)).is_ok();
                 egui::TextEdit::singleline(text)
                     .hint_text(k::PATTERN_HINT)
                     .desired_width(width)

@@ -5,7 +5,7 @@
 //! it, and the field under the last one adds another. Every edit goes through
 //! [`apply`], so the list only ever holds names that parse, each once.
 
-use review_audit::glob::GlobSet;
+use review_model::glob::GlobSet;
 
 use super::aud_inspector::{committed_text_edit, parse_patterns};
 use crate::docs::Page;
@@ -173,7 +173,7 @@ fn pattern_field(
 
 /// Whether every name in `text` (comma-separated) is a pattern that parses.
 fn parses(text: &str) -> bool {
-    GlobSet::new(&parse_patterns(text)).is_ok()
+    GlobSet::new(parse_patterns(text)).is_ok()
 }
 
 /// Make `edit` to `names`, then drop any name that is there twice, keeping the

@@ -30,4 +30,5 @@ costs nothing.
 5. [Export](export.md) saves the result as an FBX file when you say so.
 
 The whole list saves and loads as a preset file, so a team can share one setup
-per kind of model.
+per kind of model. The list you used last is also there again the next time you
+start the viewer, saved or not.

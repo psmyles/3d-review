@@ -5,11 +5,10 @@
 //! modules each fill one part of a `SceneData`, and [`super::write`] hands the
 //! whole of it to C as flat arrays.
 
-use std::collections::HashMap;
 use std::ffi::CString;
 
+use review_model::LocalTransform;
 use review_model::extras::Prop;
-use review_model::naming::LodRole;
 
 use super::*;
 
@@ -189,15 +188,6 @@ pub(crate) struct SceneData {
     pub(crate) active_stack: i32,
     pub(crate) display_layers: Vec<DisplayLayerData>,
     pub(crate) selection_sets: Vec<SelectionSetData>,
-    /// Source node → the suffixed per-level copies made of it.
-    pub(crate) level_copies: HashMap<usize, Vec<i32>>,
-    /// (source node, level) → that level's copy of it, so the nodes a level
-    /// copies are copied once and shared by every mesh of the level.
-    pub(crate) level_nodes: HashMap<(usize, usize), i32>,
-    /// Each source node's place in the file's own LOD chain, when this export
-    /// writes a generated chain (`naming::lod_roles`); empty otherwise, which
-    /// reads as every node [`LodRole::Plain`].
-    pub(crate) lod_roles: Vec<LodRole>,
 }
 
 impl SceneData {
@@ -228,33 +218,15 @@ impl SceneData {
             active_stack: -1,
             display_layers: Vec::new(),
             selection_sets: Vec::new(),
-            level_copies: HashMap::new(),
-            level_nodes: HashMap::new(),
-            lod_roles: Vec::new(),
-        }
-    }
-
-    /// Whether `node` belongs to an authored LOD level the generated chain
-    /// replaces. Such a node is not written: the generated level of the same
-    /// name stands in its place.
-    pub(crate) fn replaced(&self, node: usize) -> bool {
-        matches!(self.lod_roles.get(node), Some(LodRole::Replaced))
-    }
-
-    /// The node that names the level `leaf`'s mesh belongs to, and whether that
-    /// name already carries a `_LOD<n>` suffix to renumber: the suffixed node of
-    /// an authored chain's source level (`leaf` itself or a group above it), or
-    /// `leaf` with nothing to renumber.
-    pub(crate) fn level_root(&self, leaf: usize) -> (usize, bool) {
-        match self.lod_roles.get(leaf) {
-            Some(LodRole::Source { root }) => (*root, true),
-            _ => (leaf, false),
         }
     }
 
     /// Append `props` to the table and return their range. A property whose
     /// name cannot be a C string is dropped rather than misnamed.
-    pub(crate) fn push_props(&mut self, props: &[Prop]) -> PropRange {
+    pub(crate) fn push_props<'a>(
+        &mut self,
+        props: impl IntoIterator<Item = &'a Prop>,
+    ) -> PropRange {
         let first = self.props.len() as u32;
         for prop in props {
             let Ok(name) = CString::new(prop.name.replace('\0', "")) else {
@@ -297,13 +269,12 @@ pub(crate) struct SettingsData {
     pub(crate) application_version: CString,
 }
 
+#[derive(Default)]
 pub(crate) struct NodeData {
     pub(crate) name: CString,
     pub(crate) parent: i32,
-    pub(crate) translation: [f64; 3],
-    pub(crate) rotation: [f64; 4],
-    pub(crate) scaling: [f64; 3],
-    pub(crate) authored_transform: bool,
+    /// `None` when `props` define the transform, as the source file wrote it.
+    pub(crate) local: Option<LocalTransform>,
     pub(crate) props: PropRange,
     pub(crate) attribute_kind: u32,
     pub(crate) attribute_name: CString,
@@ -317,6 +288,7 @@ pub(crate) struct MaterialData {
     pub(crate) props: PropRange,
     /// A material from the capture: `props` is everything it declared, even
     /// when that is nothing, and the viewer's figures below are never written.
+    /// Otherwise they are, with `props` beside them.
     pub(crate) authored: bool,
     pub(crate) base_color: [f64; 3],
     pub(crate) emissive: [f64; 3],

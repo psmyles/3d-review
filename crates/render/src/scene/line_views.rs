@@ -117,11 +117,13 @@ impl SceneGpu {
     /// *borrowed* frame inputs, so a steady-state frame allocates nothing.
     /// `scene_bounds` is what the All Meshes bounding box draws when given (a
     /// clip's envelope), else the model's own bounds.
+    #[allow(clippy::too_many_arguments)] // One frame's plain inputs, each its own type.
     pub(super) fn sync_line_views(
         &mut self,
         model: &ModelData,
         model_revision: u64,
         debug: SceneDebugOptions,
+        selection: Selection,
         hidden_meshes: &[u32],
         selected_nodes: &[u32],
         scene_bounds: Option<Bounds>,
@@ -162,7 +164,7 @@ impl SceneGpu {
             _ => &[],
         };
         let scope_selection = match scope {
-            BoundingBoxScope::OnlySelection => debug.bounding_box_selection,
+            BoundingBoxScope::OnlySelection => selection,
             _ => Selection::None,
         };
         let scope_nodes: &[u32] = match scope {
@@ -372,11 +374,11 @@ impl SceneGpu {
             }
             return Ok(());
         }
-        let key = (model_revision, debug.heat_map, debug.heat_ramp);
+        let key = (model_revision, debug.heat_map);
         if views.heat_baked == Some(key) {
             return Ok(());
         }
-        let vertices = heat_vertices(model, self.active.lanes(), debug.heat_map, debug.heat_ramp);
+        let vertices = heat_vertices(model, self.active.lanes(), debug.heat_map);
         let views = &mut self.active.views;
         views.weights_buf = optional_vertex_buffer(&vertices)?;
         views.weights_baked = None;

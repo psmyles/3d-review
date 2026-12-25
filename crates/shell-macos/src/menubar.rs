@@ -19,10 +19,10 @@
 //! brought back in line by [`Installed::sync`].
 //!
 //! **Accelerators here intercept keys before winit ever sees them.** That is why only
-//! Open, New and Close Window carry one, and why each carries exactly the chord
-//! `shortcuts.rs` binds: a menu accelerator that disagreed with the keyboard handler
-//! would silently shadow it, and the shortcut would look broken with no way to tell
-//! why. (Close Window's ⌘W raises the window's close request rather than reaching
+//! Open, New, Close Window and the workspaces carry one, and why each carries exactly
+//! the chord `shortcuts.rs` binds: a menu accelerator that disagreed with the keyboard
+//! handler would silently shadow it, and the shortcut would look broken with no way to
+//! tell why. (Close Window's ⌘W raises the window's close request rather than reaching
 //! `shortcuts.rs`, which ends in the same exit.) The other
 //! file-command chords (⌘Z / ⌘⇧Z / ⌘Y) get no menu item precisely so they keep
 //! reaching winit — there is no Edit menu to put them in that would not also have to
@@ -60,6 +60,17 @@ const ID_REPORT_ISSUE: &str = "review.report-issue";
 const ID_CREDITS: &str = "review.credits";
 /// An Open Recent entry's id is this plus its index in the list.
 const ID_RECENT_PREFIX: &str = "review.recent.";
+/// A Workspace item's id is this plus the number of its key.
+const ID_WORKSPACE_PREFIX: &str = "review.workspace.";
+
+/// The keys of the workspaces, in the order of their buttons on the toolbar.
+const WORKSPACE_KEYS: [Code; 5] = [
+    Code::Digit1,
+    Code::Digit2,
+    Code::Digit3,
+    Code::Digit4,
+    Code::Digit5,
+];
 
 /// The installed menu bar, and the items whose state follows the app's.
 pub(crate) struct Installed {
@@ -67,6 +78,8 @@ pub(crate) struct Installed {
     remember_settings: CheckMenuItem,
     reload_changed_files: CheckMenuItem,
     tracy_profiler: CheckMenuItem,
+    /// By the number of their keys, from 1.
+    workspaces: Vec<(usize, CheckMenuItem)>,
     open_recent: Submenu,
     /// The list Open Recent was last built from; `None` until the first sync, so
     /// that one always builds it.
@@ -82,6 +95,9 @@ impl Installed {
         sync_check(&self.remember_settings, state.remember_settings);
         sync_check(&self.reload_changed_files, state.reload_changed_files);
         sync_check(&self.tracy_profiler, state.tracy_profiler);
+        for (number, workspace) in &self.workspaces {
+            sync_check(workspace, *number == state.workspace);
+        }
         if self.recent_shown.as_deref() != Some(state.recent_files) {
             self.rebuild_open_recent(state.recent_files);
             self.recent_shown = Some(state.recent_files.to_vec());
@@ -119,6 +135,7 @@ impl Installed {
 /// See [`crate::install_menu_bar`].
 pub(crate) fn install(
     product: &str,
+    workspaces: [String; 5],
     on_command: impl Fn(MenuCommand) + Send + Sync + 'static,
 ) -> Option<Installed> {
     // All start unticked; the first `sync` sets them from the app's state.
@@ -143,6 +160,17 @@ pub(crate) fn install(
         false,
         None,
     );
+    let workspaces: Vec<(usize, CheckMenuItem)> = workspaces
+        .into_iter()
+        .zip(WORKSPACE_KEYS)
+        .enumerate()
+        .map(|(index, (name, key))| {
+            let number = index + 1;
+            let id = format!("{ID_WORKSPACE_PREFIX}{number}");
+            let item = CheckMenuItem::with_id(id, name, true, false, accelerator(key));
+            (number, item)
+        })
+        .collect();
     // Filled by the first `sync`.
     let open_recent = Submenu::new(review_localization::tr(keys::menu::OPEN_RECENT), false);
 
@@ -209,6 +237,12 @@ pub(crate) fn install(
     )
     .ok()?;
 
+    // The toolbar's five buttons, one of them ticked: the one on screen.
+    let workspace_menu = Submenu::new(review_localization::tr(keys::menu::WORKSPACE), true);
+    for (_, workspace) in &workspaces {
+        workspace_menu.append(workspace).ok()?;
+    }
+
     let debug_menu = Submenu::with_items(
         review_localization::tr(keys::menu::DEBUG).as_ref(),
         true,
@@ -256,8 +290,15 @@ pub(crate) fn install(
     )
     .ok()?;
 
-    let menu =
-        Menu::with_items(&[&app_menu, &file_menu, &debug_menu, &window_menu, &help_menu]).ok()?;
+    let menu = Menu::with_items(&[
+        &app_menu,
+        &file_menu,
+        &workspace_menu,
+        &debug_menu,
+        &window_menu,
+        &help_menu,
+    ])
+    .ok()?;
     menu.init_for_nsapp();
     // Registered with AppKit, which is what makes the Window menu list the open
     // window and gives the Help menu its search field.
@@ -278,6 +319,7 @@ pub(crate) fn install(
         remember_settings,
         reload_changed_files,
         tracy_profiler,
+        workspaces,
         open_recent,
         recent_shown: None,
     })
@@ -288,6 +330,9 @@ fn command_for(id: &MenuId) -> Option<MenuCommand> {
     let id = id.as_ref();
     if let Some(index) = id.strip_prefix(ID_RECENT_PREFIX) {
         return index.parse().ok().map(MenuCommand::OpenRecent);
+    }
+    if let Some(number) = id.strip_prefix(ID_WORKSPACE_PREFIX) {
+        return number.parse().ok().map(MenuCommand::Workspace);
     }
     Some(match id {
         ID_ABOUT => MenuCommand::About,
@@ -365,9 +410,11 @@ mod tests {
     }
 
     #[test]
-    fn recent_ids_carry_their_index() {
+    fn recent_and_workspace_ids_carry_their_number() {
         let id = MenuId::new(format!("{ID_RECENT_PREFIX}3"));
         assert_eq!(command_for(&id), Some(MenuCommand::OpenRecent(3)));
+        let id = MenuId::new(format!("{ID_WORKSPACE_PREFIX}4"));
+        assert_eq!(command_for(&id), Some(MenuCommand::Workspace(4)));
         assert_eq!(
             command_for(&MenuId::new(format!("{ID_RECENT_PREFIX}x"))),
             None

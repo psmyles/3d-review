@@ -99,7 +99,7 @@ pub struct AttributeWeights {
 
 impl Default for AttributeWeights {
     fn default() -> Self {
-        // Measured with `review-snapshot --compare` over ten real assets, three
+        // Measured with `review3d-cli render --compare` over ten real assets, three
         // levels each, at equal triangle counts (mean shading-normal error /
         // silhouette mismatch against the source): normal 1.0 gave 4.51 deg /
         // 2.83 %, 0.5 gave 4.76 / 2.72, 0.25 gave 4.73 / 2.68 and 0.1 gave

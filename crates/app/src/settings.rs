@@ -10,21 +10,23 @@
 //! read, because a settings file that has picked up a key from a newer build must
 //! not stop this one starting.
 //!
-//! The viewer writes only the keys it owns — [`REMEMBER_KEY`], [`TRACY_KEY`],
-//! [`RELOAD_KEY`], [`RECENT_KEY`] and everything under [`OPTIONS_PREFIX`] — and carries every other
-//! line through a save untouched, so
-//! a hand-set `locale`, a comment, or a key only a newer build knows survives this
-//! one rewriting the file. What the remembered values *are* is `review_ui`'s
-//! business ([`UiState::remembered_options`]); this module only owns the file.
+//! A save writes only the keys it owns — [`REMEMBER_KEY`], [`TRACY_KEY`],
+//! [`RELOAD_KEY`], [`RECENT_KEY`] and everything under [`OPTIONS_PREFIX`] — and
+//! carries every other line through untouched, so a hand-set `locale`, a comment,
+//! or a key only a newer build knows survives this one rewriting the file. That is
+//! also what keeps [`CLI_NOTICE_KEY`]: it is written once and never again. What the
+//! remembered values *are* is `review_ui`'s business
+//! ([`UiState::remembered_options`]); this module only owns the file.
 
 use std::path::{Path, PathBuf};
 
 use review_ui::UiState;
 
 use crate::App;
+use crate::paths::{config_file, write_config_file};
 use crate::recent::MAX_RECENT_FILES;
 
-/// The file's name inside `<config dir>/<app name>/`.
+/// The file's name in the config directory.
 const SETTINGS_FILE: &str = "settings.cfg";
 
 /// Whether the option-window values are carried into the next session.
@@ -40,6 +42,10 @@ const RELOAD_KEY: &str = "reload_changed_files";
 /// One recently opened model. The key repeats, one line per file, most recent
 /// first — the order the menu lists them in.
 const RECENT_KEY: &str = "recent_file";
+
+/// Set once the note about putting `review3d-cli` on the PATH has been shown, so it
+/// is not shown again at every launch.
+const CLI_NOTICE_KEY: &str = "cli_notice_shown";
 
 /// The namespace the remembered option-window values are written under, so the
 /// save can tell its own lines from everyone else's.
@@ -62,6 +68,18 @@ pub(crate) fn tracy_profiler() -> bool {
     read_entries()
         .iter()
         .any(|(key, value)| key == TRACY_KEY && value == "true")
+}
+
+/// Whether the note about putting `review3d-cli` on the PATH was shown at an earlier
+/// launch.
+pub(crate) fn cli_notice_shown() -> bool {
+    notice_shown(&read_entries())
+}
+
+fn notice_shown(entries: &[(String, String)]) -> bool {
+    entries
+        .iter()
+        .any(|(key, value)| key == CLI_NOTICE_KEY && value == "true")
 }
 
 /// Restore the saved preferences into `ui`: the Tracy switch and the recent
@@ -101,11 +119,21 @@ impl App {
     /// Write the settings file from the current state: the switch always, and the
     /// option-window values only while it is on — so turning it off is also what
     /// clears them, and the next launch starts from the defaults.
+    pub(crate) fn persist_settings(&self) {
+        self.rewrite_settings(|existing| settings_text(existing, &self.ui));
+    }
+
+    /// Note in the settings file that the user has been told about `review3d-cli`.
+    pub(crate) fn remember_cli_notice(&self) {
+        self.rewrite_settings(with_cli_notice);
+    }
+
+    /// Replace the settings file with what `rewrite` makes of it.
     ///
     /// A gate run neither reads nor writes it: the two builds being compared
     /// have to render the same thing, and whatever this box last remembered is
     /// not that.
-    pub(crate) fn persist_settings(&self) {
+    fn rewrite_settings(&self, rewrite: impl FnOnce(&str) -> String) {
         if self.gate.is_some() {
             return;
         }
@@ -127,23 +155,19 @@ impl App {
                 return;
             }
         };
-        let contents = settings_text(&existing, &self.ui);
+        let contents = rewrite(&existing);
 
-        if let Some(dir) = path.parent()
-            && let Err(error) = std::fs::create_dir_all(dir)
-        {
-            log::warn!(
-                "failed to create settings directory {}: {error}",
-                dir.display()
-            );
-            return;
-        }
-        // Replaced rather than overwritten, as `window.cfg` is: a process killed
-        // mid-write would otherwise leave half a file.
-        if let Err(error) = review_optimize::write_bytes_replacing(&path, &contents) {
-            log::warn!("failed to save settings {}: {error}", path.display());
+        if let Err(error) = write_config_file(&path, &contents) {
+            log::warn!("failed to save settings {error}");
         }
     }
+}
+
+/// `existing` with the CLI notice noted as shown.
+fn with_cli_notice(existing: &str) -> String {
+    let mut text: String = existing.lines().map(|line| format!("{line}\n")).collect();
+    text.push_str(&format!("{CLI_NOTICE_KEY}=true\n"));
+    text
 }
 
 /// The new file: every line of `existing` the viewer does not own, in order,
@@ -193,10 +217,7 @@ fn storable_path(path: &Path) -> Option<&str> {
 }
 
 pub(crate) fn settings_file() -> Option<PathBuf> {
-    let mut path = dirs::config_dir()?;
-    path.push(crate::APP_NAME);
-    path.push(SETTINGS_FILE);
-    Some(path)
+    config_file(SETTINGS_FILE)
 }
 
 /// The settings file's text: empty when there is no file yet, an error when
@@ -306,6 +327,18 @@ mod tests {
         apply_entries(&mut restored, &parse_entries(&text));
         assert!(restored.remember_settings);
         assert_eq!(restored.remembered_options(), ui.remembered_options());
+    }
+
+    /// The note about the command line tool is shown once: from then on the file
+    /// says so, whatever else later sessions save into it.
+    #[test]
+    fn the_cli_notice_is_noted_for_good() {
+        let shown = |text: &str| notice_shown(&parse_entries(text));
+        assert!(!shown(""));
+        let noted = with_cli_notice("locale=de");
+        assert_eq!(noted, "locale=de\ncli_notice_shown=true\n");
+        assert!(shown(&noted));
+        assert!(shown(&settings_text(&noted, &UiState::default())));
     }
 
     /// Turning the switch off is what drops the remembered values, so the next

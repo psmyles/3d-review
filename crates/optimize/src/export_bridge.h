@@ -38,7 +38,7 @@ extern "C" {
 /* One authored property. `type` is the source reader's property type code
  * (`review_model::extras::PropType`), `flags` its flag bits (the same bit
  * values as `ufbxw_prop_flag` for `A` / `U` / `H`, plus the reader's `VALUE_*`
- * bits saying which value fields the file carried). */
+ * bits saying which value fields the file carried, plus `RVO_FLAG_CUSTOM`). */
 typedef struct rvo_export_prop {
     /* NUL-terminated, never NULL. */
     const char *name;
@@ -117,7 +117,7 @@ typedef struct rvo_export_material_texture {
  * of the template `shader` selects (`shading_model` names a custom one) — and an
  * empty `props` means the source declared none, so the template's defaults are
  * what it had. Otherwise the viewer's PBR figures (`base_color` and the rest)
- * are written onto a Phong. */
+ * are written onto a Phong, and `props` beside them. */
 typedef struct rvo_export_material {
     const char *name;
     uint32_t shader;

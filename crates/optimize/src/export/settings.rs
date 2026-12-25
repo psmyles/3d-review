@@ -1,7 +1,6 @@
-//! The scene's own settings: axes, unit, time mode, and the metadata beside them.
+//! The scene's own settings: axes, time mode, and the metadata beside them.
 
-use review_model::SourceExtras;
-use review_model::extras::CoordinateAxis;
+use review_model::{Axis, CoordinateAxes, SourceExtras};
 
 use super::*;
 
@@ -28,28 +27,23 @@ pub(crate) fn time_mode_for(fps: f64) -> Option<i32> {
         .map(|(_, mode)| mode)
 }
 
-pub(crate) fn axis_code(axis: CoordinateAxis) -> i32 {
-    match axis {
-        CoordinateAxis::Unknown | CoordinateAxis::Unnamed(_) => -1,
-        other => other.code() as i32,
-    }
+/// The `ufbxw_coordinate_axis` codes of `axes`, or -1 for each when the source
+/// declared none.
+pub(crate) fn axis_codes(axes: Option<CoordinateAxes>) -> [i32; 3] {
+    let code = |axis: Axis| match axis {
+        Axis::PositiveX => 0,
+        Axis::NegativeX => 1,
+        Axis::PositiveY => 2,
+        Axis::NegativeY => 3,
+        Axis::PositiveZ => 4,
+        Axis::NegativeZ => 5,
+    };
+    axes.map_or([-1; 3], |axes| [axes.right, axes.up, axes.front].map(code))
 }
 
 /// Scene settings and metadata from the capture.
 pub(crate) fn build_settings(scene: &mut SceneData, extras: &SourceExtras) {
     let source = &extras.scene;
-    let axes = [
-        axis_code(source.axes[0]),
-        axis_code(source.axes[1]),
-        axis_code(source.axes[2]),
-    ];
-    // Only a complete, known triple is declared; a partial one would describe
-    // a frame no reader could resolve.
-    scene.settings.axes = if axes.iter().all(|&axis| axis >= 0) {
-        axes
-    } else {
-        [-1; 3]
-    };
     // The source's own mode when it was a standard one; otherwise its rate as
     // a custom mode, so the clips play at the speed they were authored.
     let fps = source.frames_per_second;

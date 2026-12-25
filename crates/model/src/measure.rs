@@ -21,9 +21,14 @@ pub fn triangle_corners(model: &ModelData, triangle: usize) -> Option<[Vec3; 3]>
 }
 
 /// World-space area of triangle `triangle`, in square meters (import normalizes
-/// every file to meters). Zero for a malformed index.
+/// every file to meters). Zero for a malformed index, and for a triangle one of
+/// whose corners is not a number or is infinite: it covers nothing that can be
+/// measured, and added up it would leave no figure for the whole object.
 pub fn triangle_area(model: &ModelData, triangle: usize) -> f32 {
-    triangle_corners(model, triangle).map_or(0.0, |[a, b, c]| (b - a).cross(c - a).length() * 0.5)
+    triangle_corners(model, triangle)
+        .map(|[a, b, c]| (b - a).cross(c - a).length() * 0.5)
+        .filter(|area| area.is_finite())
+        .unwrap_or(0.0)
 }
 
 /// Signed UV-space area of triangle `triangle` in UV set `channel`: positive for

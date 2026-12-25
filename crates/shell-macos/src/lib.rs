@@ -57,6 +57,8 @@ pub enum MenuCommand {
     ClearRecentFiles,
     /// File → New (⌘N): back to the empty start state.
     New,
+    /// Workspace → the one on this number key (⌘1 to ⌘5).
+    Workspace(usize),
     /// Debug → View Log.
     ViewLog,
     /// Debug → Tracy Profiler.
@@ -71,7 +73,8 @@ pub enum MenuCommand {
     Credits,
 }
 
-/// The app state the menu bar shows: its check items and the Open Recent list.
+/// The app state the menu bar shows: its check items, the workspace on screen and the
+/// Open Recent list.
 ///
 /// Borrowed plain values, handed over by [`MenuBar::sync`], so this crate still
 /// knows nothing of where they live.
@@ -80,6 +83,8 @@ pub struct MenuState<'a> {
     pub remember_settings: bool,
     pub reload_changed_files: bool,
     pub tracy_profiler: bool,
+    /// The number key of the workspace on screen.
+    pub workspace: usize,
     pub recent_files: &'a [PathBuf],
 }
 
@@ -96,7 +101,7 @@ pub struct MenuBar {
 impl MenuBar {
     /// Bring the check marks and the Open Recent list in line with `state`.
     ///
-    /// Cheap when nothing changed — two reads of a check mark and a list compare —
+    /// Cheap when nothing changed — a read of each check mark and a list compare —
     /// so `app` calls it after every batch of events rather than tracking which
     /// ones could have changed it.
     pub fn sync(&mut self, state: MenuState<'_>) {
@@ -108,7 +113,8 @@ impl MenuBar {
 }
 
 /// Build and install the application menu bar, routing the viewer's own items to
-/// `on_command`. `product` is the name the application menu and its items carry.
+/// `on_command`. `product` is the name the application menu and its items carry, and
+/// `workspaces` the names of the workspaces, in the order of their number keys.
 ///
 /// Must run on the main thread, once the event loop is *running* — winit's
 /// `StartCause::Init`. Earlier is too early: winit's `applicationDidFinishLaunching:`
@@ -120,18 +126,20 @@ impl MenuBar {
 #[cfg(target_os = "macos")]
 pub fn install_menu_bar(
     product: &str,
+    workspaces: [String; 5],
     on_command: impl Fn(MenuCommand) + Send + Sync + 'static,
 ) -> Option<MenuBar> {
-    menubar::install(product, on_command).map(|inner| MenuBar { inner })
+    menubar::install(product, workspaces, on_command).map(|inner| MenuBar { inner })
 }
 
 /// The non-macOS stub. See the macOS arm.
 #[cfg(not(target_os = "macos"))]
 pub fn install_menu_bar(
     product: &str,
+    workspaces: [String; 5],
     on_command: impl Fn(MenuCommand) + Send + Sync + 'static,
 ) -> Option<MenuBar> {
-    let _ = (product, on_command);
+    let _ = (product, workspaces, on_command);
     None
 }
 

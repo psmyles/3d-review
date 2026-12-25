@@ -2,7 +2,7 @@
 
 use crate::assets::{self, AppIcon};
 use crate::theme::{self, color, font, size};
-use crate::widgets::{Tip, tip};
+use crate::widgets::{Tip, focus_ring, tip};
 
 /// A button that fills the width it is given, with its label centred.
 ///
@@ -112,6 +112,32 @@ pub(crate) fn icon_toggle_button_with_options(
     )
 }
 
+/// The button a folded toolbar group shows: an [`icon_toggle_button`] with a small
+/// triangle in its corner, the sign art tools use for a button that holds more.
+pub(crate) fn folded_tile_button(
+    ui: &mut egui::Ui,
+    icon: &AppIcon,
+    selected: bool,
+    tooltip: Tip,
+) -> egui::Response {
+    let response = icon_toggle_button(ui, icon, selected, tooltip);
+    let corner = response.rect.right_bottom() - egui::Vec2::splat(size::FOLDED_MARK_INSET);
+    ui.painter().add(egui::Shape::convex_polygon(
+        vec![
+            corner,
+            corner - egui::vec2(size::FOLDED_MARK, 0.0),
+            corner - egui::vec2(0.0, size::FOLDED_MARK),
+        ],
+        if selected {
+            color::TEXT_PRIMARY
+        } else {
+            color::ICON_IDLE
+        },
+        egui::Stroke::NONE,
+    ));
+    response
+}
+
 /// A custom-painted icon tile button: recessed when idle, accent-filled when
 /// selected, lifted on hover. The icon is tinted brighter when selected. When
 /// `has_options` is set, a hover paints the green options-hint underline.
@@ -179,6 +205,7 @@ pub(crate) fn icon_tile_button(
         ui.painter().add(egui::Shape::mesh(mesh));
     }
 
+    focus_ring(ui, &response, rect, size::TILE_CORNER_RADIUS);
     tip(response, tooltip)
 }
 
@@ -222,6 +249,7 @@ pub(crate) fn segment_button(
         egui::FontId::proportional(font::MODE_SEGMENT),
         text_color,
     );
+    focus_ring(ui, &response, rect, size::TILE_CORNER_RADIUS);
     response
 }
 
@@ -424,6 +452,7 @@ pub(crate) fn tab_bar(
                 egui::Stroke::new(underline, color::ACCENT),
             );
         }
+        focus_ring(ui, &response, cell, size::TILE_CORNER_RADIUS);
     }
 
     if !layout.overflow.is_empty() {
@@ -446,6 +475,7 @@ pub(crate) fn tab_bar(
             font.clone(),
             color::TEXT_SEGMENT_IDLE,
         );
+        focus_ring(ui, &response, cell, size::TILE_CORNER_RADIUS);
         egui::Popup::menu(&response)
             .id(strip_id.with("overflow_menu"))
             .show(|ui| {

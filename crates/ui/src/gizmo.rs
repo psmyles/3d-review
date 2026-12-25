@@ -12,7 +12,7 @@ use crate::docs::Page;
 use crate::keys;
 use crate::state::{AxisGizmoAction, ViewAxis};
 use crate::theme::{color, font, size};
-use crate::widgets::{Tip, bold_text, lerp_color32, tip};
+use crate::widgets::{Tip, bold_text, focus_ring, lerp_color32, tip};
 
 pub(crate) fn draw_axis_gizmo(
     ui: &mut egui::Ui,
@@ -23,9 +23,11 @@ pub(crate) fn draw_axis_gizmo(
     let gizmo_size = size::GIZMO_SIZE;
     let reach = size::GIZMO_REACH;
     let ball_radius = size::GIZMO_BALL_RADIUS;
+    // Not a stop for the Tab key: a press of Space does nothing to it. The balls
+    // drawn on it are.
     let (rect, panel_response) = ui.allocate_exact_size(
         egui::vec2(gizmo_size, gizmo_size),
-        egui::Sense::click_and_drag(),
+        egui::Sense::CLICK | egui::Sense::DRAG,
     );
     let painter = ui.painter();
     let center = rect.center();
@@ -74,11 +76,14 @@ pub(crate) fn draw_axis_gizmo(
             .describe(keys::ui_gizmo::VIEW_AXIS_DESCRIPTION)
             .page(Page::Viewport),
         );
-        let radius = if response.hovered() {
+        let radius = if response.hovered() || response.has_focus() {
             ball_radius * size::GIZMO_BALL_HOVER_SCALE
         } else {
             ball_radius
         };
+        // Whether this is the axis the view is snapped down.
+        let faces_viewer = projection == CameraProjection::Orthographic
+            && point.depth > size::GIZMO_AXIS_ALIGNED_DEPTH;
 
         if point.positive {
             painter.circle_filled(point.position, radius, point.color);
@@ -89,9 +94,7 @@ pub(crate) fn draw_axis_gizmo(
                 egui::FontId::proportional(font::GIZMO_LABEL),
                 color::GIZMO_LABEL,
             );
-        } else if projection == CameraProjection::Orthographic
-            && point.depth > size::GIZMO_AXIS_ALIGNED_DEPTH
-        {
+        } else if faces_viewer {
             // The axis we're snapped down points straight at the viewer: render
             // it solid like a positive axis so its label stays readable and the
             // current view stays identified even without hovering.
@@ -127,6 +130,21 @@ pub(crate) fn draw_axis_gizmo(
                 &point.label,
                 egui::FontId::proportional(font::GIZMO_LABEL_NEG),
                 point.color,
+            );
+        }
+
+        // A ball's focus ring is round, and just inside its edge in the label's
+        // color: that shows on the ball whatever is behind it.
+        if response.has_focus() {
+            let label = if point.positive || faces_viewer {
+                color::GIZMO_LABEL
+            } else {
+                point.color
+            };
+            painter.circle_stroke(
+                point.position,
+                radius - size::FOCUS_RING_GAP,
+                egui::Stroke::new(size::GIZMO_RING_WIDTH, label),
             );
         }
 
@@ -171,6 +189,7 @@ pub(crate) fn draw_axis_gizmo(
                 .tint(tint)
                 .paint_at(ui, reset_rect);
         }
+        focus_ring(ui, &response, response.rect, size::TILE_CORNER_RADIUS);
         if response.clicked() {
             action = Some(AxisGizmoAction::ResetView);
         }

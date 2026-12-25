@@ -1,10 +1,11 @@
 //! The option-window values **Remember settings** carries into the next session.
 //!
-//! What is remembered is exactly what the tools' option windows edit — every
-//! colour, length, scope, mode and level in them, plus the IBL / AO / tone-mapping
-//! / anti-aliasing switches those windows carry — and nothing a toolbar toggle
-//! owns: whether the wireframe or the normals are *on* is a question about the
-//! model in front of you, not a preference.
+//! What is remembered is what the tools' option windows edit — every colour,
+//! length, scope, mode and level in them, plus the IBL / AO / tone-mapping /
+//! anti-aliasing switches those windows carry — and how the workspace around the
+//! model is set up: the projection, the grid, the stats card, and which panels are
+//! open. Not which tools are on: whether the wireframe or the normals are showing
+//! is a question about the model in front of you, not a preference.
 //!
 //! This module only turns [`UiState`] into `key=value` text and back; `app` owns
 //! the file (invariant 2). The two directions are one table, [`ENTRIES`], so a
@@ -19,7 +20,10 @@ use review_render::{
     TonemapOperator, VertexColorMode, ViewportBackground,
 };
 
-use super::{BoundsScope, CheckerScale, ColliderDisplay, CurveShape, UiState, range};
+use super::{
+    BoundsScope, CheckerScale, ColliderDisplay, CurveShape, OptionPanel, UiState,
+    ViewProjectionMode, range,
+};
 
 /// One remembered value: its key in the file, how to write it, and how to read it
 /// back. A read that returns `None` leaves the state untouched.
@@ -133,6 +137,11 @@ enum_codec!(gtao_quality_id, gtao_quality_from, GtaoQuality {
     GtaoQuality::High => "high",
 });
 
+enum_codec!(projection_id, projection_from, ViewProjectionMode {
+    ViewProjectionMode::Perspective => "perspective",
+    ViewProjectionMode::Orthographic => "orthographic",
+});
+
 enum_codec!(tonemap_id, tonemap_from, TonemapOperator {
     TonemapOperator::PbrNeutral => "pbr_neutral",
     TonemapOperator::Linear => "linear",
@@ -180,10 +189,48 @@ fn u32_in(text: &str, min: u32, max: u32) -> Option<u32> {
     Some(value.clamp(min, max))
 }
 
-/// Every remembered value, grouped by the option window that edits it and in
-/// that window's order. UV-set choices are left out on purpose: they index the
-/// model's own UV sets and every load resets them.
+/// Every remembered value: the workspace's own, then the rest grouped by the
+/// option window that edits it and in that window's order. UV-set choices are left
+/// out on purpose: they index the model's own UV sets and every load resets them.
 const ENTRIES: &[Entry] = &[
+    // The workspace
+    Entry {
+        key: "workspace.projection",
+        save: |s| projection_id(s.projection_mode),
+        load: |s, v| set(&mut s.projection_mode, projection_from(v)),
+    },
+    Entry {
+        key: "workspace.grid",
+        save: |s| bool_text(s.show_grid),
+        load: |s, v| set(&mut s.show_grid, bool_from(v)),
+    },
+    Entry {
+        key: "workspace.model_stats",
+        save: |s| bool_text(s.show_stats),
+        load: |s, v| set(&mut s.show_stats, bool_from(v)),
+    },
+    Entry {
+        key: "workspace.side_panels",
+        save: |s| bool_text(s.side_panels_open),
+        load: |s, v| set(&mut s.side_panels_open, bool_from(v)),
+    },
+    Entry {
+        key: "workspace.option_panels",
+        save: |s| {
+            let open = OptionPanel::ALL.into_iter();
+            let open = open.filter(|panel| s.panels_open.is_open(*panel));
+            open.map(OptionPanel::window_id)
+                .collect::<Vec<_>>()
+                .join(",")
+        },
+        load: |s, v| {
+            for panel in OptionPanel::ALL {
+                let open = v.split(',').any(|id| id.trim() == panel.window_id());
+                s.panels_open.set(panel, open);
+            }
+            Some(())
+        },
+    },
     // Wireframe
     Entry {
         key: "wireframe.color",
@@ -631,7 +678,15 @@ mod tests {
     /// A state with every remembered value moved off its default, so a round trip
     /// that dropped any one of them would show.
     fn edited_state() -> UiState {
-        let mut state = UiState::default();
+        let mut state = UiState {
+            projection_mode: ViewProjectionMode::Orthographic,
+            show_grid: false,
+            show_stats: false,
+            side_panels_open: false,
+            ..UiState::default()
+        };
+        state.panels_open.set(OptionPanel::Skeleton, true);
+        state.panels_open.set(OptionPanel::Wireframe, true);
         state.wireframe.color = Color32::from_rgb(1, 2, 3);
         state.wireframe.width = 2.5;
         state.colliders.display = ColliderDisplay::Shaded;
@@ -682,7 +737,8 @@ mod tests {
 
     #[test]
     fn every_remembered_value_survives_a_round_trip() {
-        let saved = edited_state().remembered_options();
+        let edited = edited_state();
+        let saved = edited.remembered_options();
         let mut restored = UiState::default();
         for (key, value) in &saved {
             assert!(
@@ -691,6 +747,8 @@ mod tests {
             );
         }
         assert_eq!(restored.remembered_options(), saved);
+        // A list, which could be written short and still read back as written.
+        assert_eq!(restored.panels_open.open, edited.panels_open.open);
     }
 
     /// A file from before the collider options had a panel of their own holds

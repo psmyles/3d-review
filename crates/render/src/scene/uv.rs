@@ -19,7 +19,7 @@ use super::slot::SlotId;
 
 use super::gpu::SceneGpu;
 use super::line_views::optional_vertex_buffer;
-use super::targets::{BackbufferRect, TargetSet};
+use super::targets::{BackbufferRect, TargetSet, TargetSetId};
 use super::uniforms::{OVERLAY_LINE_WIDTH, line_uniforms, post_uniforms, uv_scene_uniforms};
 use crate::geometry::uv_highlight_triangles;
 
@@ -57,7 +57,7 @@ impl SceneGpu {
             frame,
             uv,
             uv_camera,
-            &self.targets,
+            self.target_set(TargetSetId::Primary)?,
             BackbufferRect::full(size),
         );
         Ok(())

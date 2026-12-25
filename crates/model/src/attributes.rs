@@ -211,6 +211,9 @@ pub struct GltfNode {
     /// The node's `matrix`, when it gave one instead of translation, rotation
     /// and scale: written back as it was, rather than as its decomposition.
     pub matrix: Option<[f32; 16]>,
+    /// Whether the node's mesh is skinned. Import reads no glTF skin, so this is
+    /// all that is left of one.
+    pub skinned: bool,
 }
 
 /// One glTF image: its JSON object without `bufferView`, and the bytes that

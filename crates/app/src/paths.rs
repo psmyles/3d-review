@@ -1,7 +1,42 @@
-//! Whether two paths name the same file — the one comparison the recent-files
-//! list and the texture watcher both need, and used to spell differently.
+//! Answers about files that several modules need: whether two paths name the same
+//! one, whether anybody has written one since, and where the ones the viewer keeps
+//! for itself live.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+/// The directory of the viewer's own files: `<config dir>/<app name>` -
+/// `%APPDATA%\3D Review` on Windows (the per-user *Roaming* profile) and
+/// `~/Library/Application Support/3D Review` on macOS (`docs/ARCHITECTURE.md`,
+/// Platform decisions D17). `None` where `dirs` has no answer, and then nothing
+/// is remembered.
+fn config_dir() -> Option<PathBuf> {
+    Some(dirs::config_dir()?.join(crate::APP_NAME))
+}
+
+/// The viewer's own file `name`, in [`config_dir`].
+///
+/// A test has none. Tests open models, change settings and close sessions
+/// through the code the viewer runs, and none of that may reach the settings of
+/// whoever runs them.
+pub(crate) fn config_file(name: &str) -> Option<PathBuf> {
+    if cfg!(test) {
+        return None;
+    }
+    Some(config_dir()?.join(name))
+}
+
+/// Write one of the viewer's own files, making its directory on the first
+/// launch. Replaced rather than overwritten: a process killed mid-write would
+/// otherwise leave half a file for the next launch to read. The error is for
+/// the log, since losing a preference is not worth interrupting the user for.
+pub(crate) fn write_config_file(path: &Path, contents: &str) -> Result<(), String> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    }
+    review_optimize::write_bytes_replacing(path, contents)
+        .map_err(|error| format!("{}: {error}", path.display()))
+}
 
 /// Whether `a` and `b` name the same file.
 ///
@@ -25,9 +60,65 @@ pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
+/// A file as it was at one moment: enough to tell whether it has been written
+/// since.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FileStamp {
+    len: u64,
+    modified: SystemTime,
+}
+
+impl FileStamp {
+    /// `path` as it is now, or `None` where the disk will not say.
+    pub(crate) fn of(path: &Path) -> Option<Self> {
+        let metadata = path.metadata().ok()?;
+        Some(Self {
+            len: metadata.len(),
+            modified: metadata.modified().ok()?,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// [`config_dir`] must stay the directory the hand-read `APPDATA`
+    /// environment variable used to give (`docs/ARCHITECTURE.md`, Platform
+    /// decisions D17). Getting this wrong would silently strand every existing
+    /// user's window placement and settings, with no error and no way to notice
+    /// but a window that stopped reopening where it was left.
+    #[cfg(windows)]
+    #[test]
+    fn the_config_directory_is_still_appdata_on_windows() {
+        let Some(appdata) = std::env::var_os("APPDATA") else {
+            // No roaming profile in this environment; nothing to compare against.
+            return;
+        };
+        assert_eq!(
+            config_dir(),
+            Some(PathBuf::from(appdata).join(crate::APP_NAME))
+        );
+    }
+
+    /// The macOS twin: `~/Library/Application Support/3D Review` (D17). A `dirs`
+    /// upgrade that moved it would strand a Mac user's settings exactly as
+    /// silently.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_config_directory_is_application_support_on_macos() {
+        let Some(home) = std::env::var_os("HOME") else {
+            return;
+        };
+        assert_eq!(
+            config_dir(),
+            Some(
+                PathBuf::from(home)
+                    .join("Library/Application Support")
+                    .join(crate::APP_NAME)
+            )
+        );
+    }
 
     #[test]
     fn a_path_through_a_parent_directory_is_the_same_file() {

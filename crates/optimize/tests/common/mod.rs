@@ -18,6 +18,7 @@
 
 #![allow(dead_code)]
 
+pub mod ascii_fbx;
 pub mod extras;
 
 use std::collections::BTreeSet;
@@ -63,12 +64,8 @@ pub fn fixture_path(name: &str) -> PathBuf {
         .join(name)
 }
 
-/// A fixture, or `None` when this checkout cannot run the test.
-///
-/// A checkout without the vendored ufbx sources can't import *anything*; that is
-/// the same "this checkout can't run these" situation as a missing fixture. Any
-/// other error means the file is there and did not load, which the suite must
-/// report rather than skip past.
+/// A fixture, or `None` when this checkout does not have it. One that is there
+/// and does not load is a failure, not a reason to skip.
 pub fn fixture(name: &str) -> Option<ModelData> {
     let path = fixture_path(name);
     if !path.exists() {
@@ -76,9 +73,6 @@ pub fn fixture(name: &str) -> Option<ModelData> {
     }
     match review_import::load_model(&path) {
         Ok(model) => Some(model),
-        Err(review_import::ImportError::UfbxUnavailable) => {
-            skip(&format!("{name}: FBX import is unavailable in this build"))
-        }
         Err(error) => panic!("{name} is present but failed to load: {error}"),
     }
 }
@@ -132,9 +126,6 @@ pub fn load_full(path: &Path) -> Option<(ModelData, SourceExtras)> {
     match review_import::load_model_full(path) {
         Ok((model, Some(extras))) => Some((model, extras)),
         Ok((_, None)) => skip(&format!("{}: no capture in this build", path.display())),
-        Err(review_import::ImportError::UfbxUnavailable) => {
-            skip(&format!("{}: FBX import is unavailable", path.display()))
-        }
         Err(error) => panic!("{} is present but failed to load: {error}", path.display()),
     }
 }

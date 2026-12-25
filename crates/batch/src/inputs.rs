@@ -1,48 +1,48 @@
 //! The models a run works on, from the files and folders it was given.
 //!
 //! A file is taken as given, whatever its extension (the import says so if it
-//! is not an FBX). A folder stands for the `.fbx` files in it, in name order -
-//! and, with `--recurse`, those in its folders too, skipping any folder whose
-//! name starts with `.` and never following a symlinked folder, which is what
-//! keeps a link cycle from walking forever. A model reached twice is worked on
-//! once.
+//! is not a model). A folder stands for the models in it - every file with an
+//! extension the import reads - in name order and, with `--recurse`, those in
+//! its folders too, skipping any folder whose name starts with `.` and never
+//! following a symlinked folder, which is what keeps a link cycle from walking
+//! forever. A model reached twice is worked on once.
 
 use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
 
-use crate::args::Common;
+use crate::Common;
 use crate::console;
-use crate::keys::cli as k;
+use crate::keys::batch as k;
 use crate::report::{Entry, Report, Status};
 
 /// One model to work on.
 #[derive(Debug, Clone)]
-pub(crate) struct Model {
-    pub(crate) path: PathBuf,
+pub struct Model {
+    pub path: PathBuf,
     /// Where it sits under the argument that named it: its file name for a file
     /// given directly, `props/chair.fbx` for one found in a folder. What an
     /// output keeps of the input's place.
-    pub(crate) relative: PathBuf,
+    pub relative: PathBuf,
 }
 
 impl Model {
     /// The model as a line or a report names it: the path it was reached by.
-    pub(crate) fn label(&self) -> String {
+    pub fn label(&self) -> String {
         self.path.display().to_string()
     }
 }
 
 /// An argument that could not be used, and why - a failed entry in the run.
 #[derive(Debug, Clone)]
-pub(crate) struct Unusable {
-    pub(crate) path: PathBuf,
-    pub(crate) problem: String,
+pub struct Unusable {
+    pub path: PathBuf,
+    pub problem: String,
 }
 
 #[derive(Debug, Default)]
-pub(crate) struct Inputs {
-    pub(crate) models: Vec<Model>,
-    pub(crate) unusable: Vec<Unusable>,
+pub struct Inputs {
+    pub models: Vec<Model>,
+    pub unusable: Vec<Unusable>,
 }
 
 /// The models a run works on, every argument it cannot use already said and
@@ -51,7 +51,7 @@ pub(crate) struct Inputs {
 /// from a `--files-from` list, recorded it as the run's problem: models and
 /// folders given on the line that hold none are a mistake, while a list naming
 /// none is a commit or an import with no models in it.
-pub(crate) fn gather(common: &Common, report: &mut Report) -> Vec<Model> {
+pub fn gather(common: &Common, report: &mut Report) -> Vec<Model> {
     let mut arguments: Vec<Argument> = common
         .inputs
         .iter()
@@ -122,7 +122,7 @@ fn read_list(list: &Path) -> Result<Vec<PathBuf>, String> {
 /// A list file's text: UTF-8, or UTF-16 when it starts with that byte-order mark
 /// (what Windows PowerShell 5's `Out-File` writes). A `--jobs` list is read the
 /// same way.
-pub(crate) fn decode(bytes: &[u8]) -> String {
+pub fn decode(bytes: &[u8]) -> String {
     match bytes {
         [0xFF, 0xFE, rest @ ..] => utf16(rest, u16::from_le_bytes),
         [0xFE, 0xFF, rest @ ..] => utf16(rest, u16::from_be_bytes),
@@ -131,9 +131,9 @@ pub(crate) fn decode(bytes: &[u8]) -> String {
     }
 }
 
-/// The one model a job's line names, vetted as an argument is (there, readable,
-/// not a Git LFS pointer), or why it is not one.
-pub(crate) fn job_model(path: &Path) -> Result<Model, String> {
+/// The one model `path` names, vetted as an argument on the command line is, or
+/// why it cannot be used. `None` for a folder that does not come to one model.
+pub fn single(path: &Path) -> Result<Option<Model>, String> {
     let argument = Argument {
         path: path.to_path_buf(),
         listed: false,
@@ -142,10 +142,7 @@ pub(crate) fn job_model(path: &Path) -> Result<Model, String> {
     if let Some(unusable) = inputs.unusable.pop() {
         return Err(unusable.problem);
     }
-    match inputs.models.len() {
-        1 => Ok(inputs.models.remove(0)),
-        _ => Err(review_localization::tr(k::JOBS_ONE_MODEL).into_owned()),
-    }
+    Ok((inputs.models.len() == 1).then(|| inputs.models.remove(0)))
 }
 
 fn utf16(bytes: &[u8], unit: fn([u8; 2]) -> u16) -> String {
@@ -199,8 +196,8 @@ fn collect_arguments(arguments: &[Argument], recurse: bool) -> Inputs {
     inputs
 }
 
-/// The `.fbx` files in `folder` (`relative` below the argument), depth first,
-/// in name order.
+/// The models in `folder` (`relative` below the argument), depth first, in name
+/// order.
 fn walk(folder: &Path, relative: &Path, recurse: bool, inputs: &mut Inputs) {
     let mut entries: Vec<_> = match std::fs::read_dir(folder) {
         Ok(entries) => entries.filter_map(Result::ok).collect(),
@@ -239,10 +236,19 @@ fn walk(folder: &Path, relative: &Path, recurse: bool, inputs: &mut Inputs) {
 }
 
 /// Whether `path` names a model `review-import` reads: FBX, glTF or glb.
-pub(crate) fn is_model(path: &Path) -> bool {
+pub fn is_model(path: &Path) -> bool {
+    has_extension(path, review_import::is_supported_extension)
+}
+
+/// Whether `path` names a glTF, in its text form or the binary one.
+pub fn is_gltf(path: &Path) -> bool {
+    has_extension(path, review_import::is_gltf_extension)
+}
+
+fn has_extension(path: &Path, wanted: fn(&str) -> bool) -> bool {
     path.extension()
         .and_then(|extension| extension.to_str())
-        .is_some_and(review_import::is_supported_extension)
+        .is_some_and(wanted)
 }
 
 /// The one spelling of `path` two spellings of a file are told apart by -
@@ -255,7 +261,7 @@ pub(crate) fn is_model(path: &Path) -> bool {
 /// has yet to write with one an earlier model just wrote. Where the file system
 /// ignores case (Windows and macOS) the result is also folded to one case, so
 /// `Rock.fbx` is `Rock.FBX` even where neither exists to ask.
-pub(crate) fn identity(path: &Path) -> PathBuf {
+pub fn identity(path: &Path) -> PathBuf {
     let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
     let components: Vec<Component<'_>> = absolute.components().collect();
     let resolved = (0..=components.len()).rev().find_map(|split| {
@@ -280,12 +286,13 @@ pub(crate) fn identity(path: &Path) -> PathBuf {
 /// names differing only in case are taken for one file, so a run refuses to
 /// write the second rather than risk writing over the first.
 #[cfg(any(windows, target_os = "macos"))]
-fn fold_case(path: PathBuf) -> PathBuf {
+pub fn fold_case(path: PathBuf) -> PathBuf {
     PathBuf::from(path.to_string_lossy().to_lowercase())
 }
 
+/// `path` as it is: here, two names that differ only in case are two files.
 #[cfg(not(any(windows, target_os = "macos")))]
-fn fold_case(path: PathBuf) -> PathBuf {
+pub fn fold_case(path: PathBuf) -> PathBuf {
     path
 }
 
@@ -295,7 +302,7 @@ mod tests {
 
     #[test]
     fn a_folder_gives_its_models_in_name_order_and_recursing_keeps_their_place() {
-        let root = std::env::temp_dir().join(format!("review3d-cli-inputs-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("review-batch-inputs-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         for file in [
             "b.fbx",
@@ -339,7 +346,7 @@ mod tests {
     #[test]
     fn a_files_identity_does_not_change_when_its_folder_appears() {
         let root =
-            std::env::temp_dir().join(format!("review3d-cli-identity-{}", std::process::id()));
+            std::env::temp_dir().join(format!("review-batch-identity-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).expect("root");
         let file = root.join("build").join("props").join("body.fbx");
@@ -361,7 +368,7 @@ mod tests {
     #[test]
     fn names_differing_only_in_case_are_one_file_where_case_is_ignored() {
         let root =
-            std::env::temp_dir().join(format!("review3d-cli-identity-case-{}", std::process::id()));
+            std::env::temp_dir().join(format!("review-batch-identity-case-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).expect("root");
         let source = root.join("Rock.FBX");

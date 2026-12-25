@@ -1,6 +1,7 @@
 //! List rows (the Outliner's and the Inspector's) and the text helpers they use.
 
 use crate::theme::{color, size};
+use crate::widgets::focus_ring;
 
 /// One row of a flat list (the Opt stack, the Animations tab): a full-width
 /// band that selects on click, painted like an Outliner row. Returns the row's
@@ -32,6 +33,7 @@ pub(crate) fn list_row(
         ui.painter()
             .rect_filled(row_rect, size::OUTLINER_ROW_ROUNDING, color::HOVER_BG);
     }
+    focus_ring(ui, &response, row_rect, size::OUTLINER_ROW_ROUNDING);
 
     let mut content = row_rect.shrink2(egui::vec2(size::OUTLINER_ROW_PAD_X, 0.0));
     let controls = egui::Rect::from_min_max(

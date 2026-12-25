@@ -10,7 +10,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use review_import::StagedImport;
+use review_import::{ImportWarning, StagedImport};
+use review_labels::import::explain_import_warning;
 use review_model::{AttachedAnimation, Binding, ModelData};
 use review_ui::{ActivityId, NoticeKind};
 
@@ -130,18 +131,16 @@ impl App {
                 left_out,
             } => {
                 let (rig_path, StagedImport { model, extras }) = take(rig)?;
-                let repairs = extras.warnings().to_vec();
+                let warnings = extras.warnings().to_vec();
+                let reload = intent == OpenIntent::Reload;
                 let model = Arc::new(model);
                 // Replacing the model is what supersedes the old one's measuring,
                 // here rather than when the request was made.
-                let generation = self.apply_new_model(
-                    &rig_path,
-                    Arc::clone(&model),
-                    started.elapsed(),
-                    intent == OpenIntent::Reload,
-                );
-                self.report_repairs(&rig_path, &repairs);
-                let attached = self.attach_parsed(&model, attach.into_iter().filter_map(&mut take));
+                let generation =
+                    self.apply_new_model(&rig_path, Arc::clone(&model), started.elapsed(), reload);
+                self.report_import_warnings(&rig_path, &warnings, intent);
+                let attached =
+                    self.attach_parsed(&model, attach.into_iter().filter_map(&mut take), intent);
                 // After its animation files, so the model is the newest entry in
                 // Open Recent: reopening it from a fresh start opens the model, not
                 // one of its animations on its own.
@@ -162,7 +161,8 @@ impl App {
             }
             Plan::Attach { attach, left_out } => {
                 let model = Arc::clone(&self.scene_model);
-                let attached = self.attach_parsed(&model, attach.into_iter().filter_map(&mut take));
+                let attached =
+                    self.attach_parsed(&model, attach.into_iter().filter_map(&mut take), intent);
                 let left_out = left_out
                     .into_iter()
                     .filter_map(|(index, why)| take(index).map(|(path, _)| (path, why)))
@@ -183,7 +183,8 @@ impl App {
     /// Show `model` as the session's model, and re-point every piece of
     /// dependent state (framing, stats, materials, undo) at it. Returns the
     /// generation it is measured under. A `reload` of the file on screen keeps
-    /// the view where it was rather than framing the model again.
+    /// the view where it was rather than framing the model again, and everything
+    /// the user did to it.
     fn apply_new_model(
         &mut self,
         path: &Path,
@@ -214,21 +215,11 @@ impl App {
             stats.clip_count,
             stats.source_unit_meters,
         );
-        let (materials_snapshot, material_revision) = if let Some(renderer) = self.renderer.as_mut()
-        {
-            if !reload {
-                frame_camera_to_model(renderer, &model, animate_framing);
-                renderer.reset_uv_camera();
-            }
-            // Seed the editable material table from the import defaults.
-            renderer.set_model_materials(&model.materials);
-            (renderer.material_snapshot(), renderer.material_revision())
-        } else {
-            (Vec::new(), 0)
-        };
-        self.ui.materials_snapshot = materials_snapshot;
-        self.ui.material_revision = material_revision;
-        let generation = self.replace_scene_model(model, vec![path.to_path_buf()]);
+        if !reload && let Some(renderer) = self.renderer.as_mut() {
+            frame_camera_to_model(renderer, &model, animate_framing);
+            renderer.reset_uv_camera();
+        }
+        let generation = self.replace_scene_model(model, vec![path.to_path_buf()], reload);
         let label = file_label(path);
         self.set_window_title(Some(&label));
         let seconds = format_load_time(elapsed);
@@ -259,6 +250,7 @@ impl App {
         &mut self,
         model: &ModelData,
         files: impl Iterator<Item = (PathBuf, StagedImport)>,
+        intent: OpenIntent,
     ) -> Vec<(usize, Arc<AttachedAnimation>)> {
         let mut attached = Vec::new();
         // What the notice names when one file was attached. Kept from the loop
@@ -273,7 +265,7 @@ impl App {
                 model: source,
                 extras,
             } = staged;
-            self.report_repairs(&path, extras.warnings());
+            self.report_import_warnings(&path, extras.warnings(), intent);
             drop(extras);
             let animation = Arc::new(AttachedAnimation::new(model, source, file_stem(&path)));
             let matched = animation.node_map.iter().flatten().count();
@@ -352,27 +344,35 @@ impl App {
         );
     }
 
-    /// One card saying what the import had to leave out of `path` to load it at
-    /// all: a malformed animation key, blend shape or skin binding is dropped on
-    /// its own rather than failing the file (`review_import`'s funnel repair). The
-    /// lines are the import's own diagnostics, passed through as a message variable
-    /// like any other error detail.
-    fn report_repairs(&mut self, path: &Path, repairs: &[String]) {
-        if repairs.is_empty() {
-            return;
+    /// Say what `path` loaded without.
+    ///
+    /// What is wrong with the file goes on one card that waits to be read: a
+    /// malformed key, shape, binding or primitive is dropped on its own rather than
+    /// failing the file. What the reader has no place for yet is not the file's
+    /// fault, so it is a passing notice, and not repeated each time the file is
+    /// saved and reloaded.
+    fn report_import_warnings(
+        &mut self,
+        path: &Path,
+        warnings: &[ImportWarning],
+        intent: OpenIntent,
+    ) {
+        let mut lines = Vec::new();
+        for warning in warnings {
+            log::warn!("{}: loaded without: {warning:?}", path.display());
+            if !warning.is_unsupported() {
+                lines.push(explain_import_warning(warning));
+            } else if intent != OpenIntent::Reload {
+                self.notifications.info(explain_import_warning(warning));
+            }
         }
-        for line in repairs {
-            log::warn!("{}: {line}", path.display());
+        if !lines.is_empty() {
+            self.notifications.report(
+                NoticeKind::Warning,
+                keys::app_notifications::loaded_with_repairs(file_label(path)),
+                lines,
+            );
         }
-        let lines = repairs
-            .iter()
-            .map(|line| keys::app_notifications::import_repair_line(line.clone()))
-            .collect();
-        self.notifications.report(
-            NoticeKind::Warning,
-            keys::app_notifications::loaded_with_repairs(file_label(path)),
-            lines,
-        );
     }
 
     /// One card listing every file of a request that was not loaded, and why.

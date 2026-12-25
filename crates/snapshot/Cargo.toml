@@ -7,9 +7,14 @@ rust-version.workspace = true
 description = "Headless renders of models, LOD chains and Opt stacks through the viewer's own renderer"
 publish = false
 
-# A developer tool, not part of the shipped viewer: it renders through the real
-# `Renderer` on a windowless GPU (`review-render`'s `headless` feature), so its
-# images are the viewer's frames, and it never opens a window or takes input.
+# The engine behind `review3d-cli render`, found beside it by this name in every
+# build. It renders through the real `Renderer` on a windowless GPU
+# (`review-render`'s `headless` feature), so its images are the viewer's frames,
+# and it never opens a window or takes input.
+[[bin]]
+name = "review3d-render"
+path = "src/main.rs"
+
 [dependencies]
 anyhow.workspace = true
 glam.workspace = true
@@ -17,9 +22,8 @@ serde_json.workspace = true
 image.workspace = true
 # Warnings and errors to stderr (`main.rs`): sokol's validation, and Vulkan's.
 log.workspace = true
-# `--colliders`' name patterns, matched as the audit and the viewer match them.
-review-audit = { path = "../audit" }
 review-import = { path = "../import" }
+review-labels.workspace = true
 review-model = { path = "../model" }
 review-optimize = { path = "../optimize" }
 review-render = { path = "../render", features = ["headless"] }

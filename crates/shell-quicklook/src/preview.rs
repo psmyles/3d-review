@@ -271,7 +271,7 @@ pub unsafe extern "C" fn review_ql_preview_is_dragging(preview: *const ReviewQlP
 }
 
 /// The header's `REVIEW_QL_BUTTON_*`.
-fn button(code: u32) -> Option<Button> {
+fn button_of(code: u32) -> Option<Button> {
     match code {
         0 => Some(Button::Left),
         1 => Some(Button::Right),
@@ -286,13 +286,13 @@ fn button(code: u32) -> Option<Button> {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn review_ql_preview_press(
     preview: *mut ReviewQlPreview,
-    code: u32,
+    button: u32,
     x: f32,
     y: f32,
     shift: bool,
     alt: bool,
 ) {
-    let Some(button) = button(code) else {
+    let Some(button) = button_of(button) else {
         return;
     };
     // SAFETY: forwarded contract.
@@ -309,8 +309,8 @@ pub unsafe extern "C" fn review_ql_preview_press(
 ///
 /// As for [`with_preview`].
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn review_ql_preview_release(preview: *mut ReviewQlPreview, code: u32) {
-    let Some(button) = button(code) else {
+pub unsafe extern "C" fn review_ql_preview_release(preview: *mut ReviewQlPreview, button: u32) {
+    let Some(button) = button_of(button) else {
         return;
     };
     // SAFETY: forwarded contract.

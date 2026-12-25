@@ -981,7 +981,7 @@ fn hull_params(ui: &mut egui::Ui, params: &HullParams) -> Option<HullParams> {
                 egui::Id::new("opt_hull_objects"),
                 &edited.objects.join(", "),
                 |text| {
-                    valid = review_model::glob::GlobSet::new(&parse_patterns(text)).is_ok();
+                    valid = review_model::glob::GlobSet::new(parse_patterns(text)).is_ok();
                     egui::TextEdit::singleline(text)
                         .hint_text(keys::ui_audit::PATTERN_HINT)
                         .desired_width(f32::INFINITY)

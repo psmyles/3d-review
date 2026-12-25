@@ -1,6 +1,7 @@
-//! The catalog text for the typed values `review-audit` and `review-optimize`
-//! hand back: a check's name and advice, a severity, a measured figure, an
-//! operation, a run's warning, an export's note.
+//! The catalog text for the typed values `review-import`, `review-audit` and
+//! `review-optimize` hand back: what a file opened without, a check's name and
+//! advice, a severity, a measured figure, an operation, a run's warning, an
+//! export's note.
 //!
 //! Every map is an exhaustive `match` with no fall-through arm (invariant 12),
 //! so a variant added to a library is a compile error here rather than English
@@ -18,5 +19,6 @@ mod keys {
 }
 
 pub mod audit;
+pub mod import;
 pub mod opt;
 pub mod units;

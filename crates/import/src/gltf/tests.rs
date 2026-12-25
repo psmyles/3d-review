@@ -190,9 +190,39 @@ pub(crate) fn scene() -> Vec<u8> {
     }))
 }
 
-fn read(bytes: &[u8]) -> (ModelData, Vec<String>) {
-    load_bytes(bytes, Path::new("kit.glb"), None, &|_| {}, None).expect("the test glb reads")
+fn load_glb(bytes: &[u8]) -> Result<StagedImport, ImportError> {
+    let name = Path::new("kit.glb");
+    load(Source::Bytes { bytes, name }, &|_| {}, None)
 }
+
+fn read(bytes: &[u8]) -> (ModelData, Vec<ImportWarning>) {
+    let staged = load_glb(bytes).expect("the test glb reads");
+    let warnings = staged.warnings().to_vec();
+    (staged.model, warnings)
+}
+
+/// A glb of one scene with these nodes and meshes, and whatever else `more` adds
+/// to the document.
+fn with_scene(
+    glb: Glb,
+    nodes: serde_json::Value,
+    meshes: serde_json::Value,
+    more: serde_json::Value,
+) -> Vec<u8> {
+    let count = nodes.as_array().map_or(0, Vec::len);
+    let mut document = json!({
+        "asset": { "version": "2.0" },
+        "scenes": [{ "nodes": (0..count).collect::<Vec<_>>() }],
+        "nodes": nodes,
+        "meshes": meshes,
+    });
+    if let (Some(document), Some(more)) = (document.as_object_mut(), more.as_object()) {
+        document.extend(more.clone());
+    }
+    glb.finish(document)
+}
+
+const TRIANGLE: [f32; 9] = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
 
 #[test]
 fn the_hierarchy_comes_parents_first_with_each_nodes_own_transform() {
@@ -345,4 +375,297 @@ fn the_file_is_recognised_by_its_first_bytes() {
     assert!(sniff(&scene()));
     assert!(sniff(b"  {\"asset\":{}}"));
     assert!(!sniff(b"Kaydara FBX Binary  \0"));
+}
+
+/// The accessor's count is a number in the file, and a damaged one asked for all
+/// the memory there is before anything looked at how much data was behind it.
+#[test]
+fn a_damaged_count_costs_its_mesh_and_nothing_else() {
+    for count in [4u64, 1 << 40, u64::MAX / 2] {
+        let mut glb = Glb::default();
+        let sound = glb.floats(&TRIANGLE, "VEC3", 3);
+        let damaged = glb.floats(&TRIANGLE, "VEC3", 3);
+        glb.accessors[damaged]["count"] = json!(count);
+        // One that claims as much and has no data at all behind it.
+        let empty = glb.floats(&TRIANGLE, "VEC3", 3);
+        glb.accessors[empty]["count"] = json!(count.max(1 << 40));
+        let hollow = glb.accessors[empty].as_object_mut().unwrap();
+        hollow.remove("bufferView");
+        hollow.insert(
+            "sparse".to_owned(),
+            json!({
+                "count": 1,
+                "indices": { "bufferView": 0, "componentType": 5125 },
+                "values": { "bufferView": 0 },
+            }),
+        );
+        let part = |position: usize| json!({ "attributes": { "POSITION": position } });
+        let (model, warnings) = read(&with_scene(
+            glb,
+            json!([{ "mesh": 0 }, { "mesh": 1 }]),
+            json!([
+                { "name": "sound", "primitives": [part(sound)] },
+                // Without a name, so the warnings give its place in the file.
+                { "primitives": [part(damaged), part(empty)] },
+            ]),
+            json!({}),
+        ));
+        assert_eq!(model.stats.triangle_count, 1, "the sound mesh is there");
+        let refused: Vec<&str> = warnings
+            .iter()
+            .map(|warning| match warning {
+                ImportWarning::GltfPrimitive { mesh, reason } if mesh == "mesh 1" => {
+                    reason.as_str()
+                }
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(refused.len(), 2, "{refused:?}");
+        assert!(refused[0].contains(&count.to_string()), "{}", refused[0]);
+        assert!(refused[1].ends_with("and holds none"), "{}", refused[1]);
+    }
+}
+
+#[test]
+fn a_buffer_view_past_the_end_of_its_buffer_is_a_reason_not_a_crash() {
+    let mut glb = Glb::default();
+    let position = glb.floats(&TRIANGLE, "VEC3", 3);
+    glb.views.push(json!({
+        "buffer": 0, "byteOffset": u64::MAX - 1, "byteLength": 16,
+    }));
+    let far = glb.views.len() - 1;
+    let (_, warnings) = read(&with_scene(
+        glb,
+        json!([{ "mesh": 0 }]),
+        json!([{ "primitives": [{ "attributes": { "POSITION": position } }] }]),
+        json!({ "images": [{ "bufferView": far, "mimeType": "image/png" }] }),
+    ));
+    assert_eq!(
+        warnings,
+        [
+            ImportWarning::GltfImage { image: 0 },
+            ImportWarning::GltfTextures { images: 1 },
+        ]
+    );
+}
+
+/// A file may *require* an extension: this one needs small number types for its
+/// positions, an unlit material and a texture in another image format, none of
+/// which changes what the reader can read.
+#[test]
+fn a_file_that_requires_an_extension_the_reader_handles_opens() {
+    let mut glb = Glb::default();
+    let position = glb.accessor(
+        &[0u16, 0, 0, 0, 65535, 0, 0, 0, 0, 65535, 0, 0]
+            .iter()
+            .flat_map(|value| value.to_le_bytes())
+            .collect::<Vec<_>>(),
+        5123,
+        "VEC3",
+        3,
+        true,
+        json!({ "min": [0, 0, 0], "max": [65535, 65535, 0] }),
+    );
+    // Padded to four bytes, as the extension asks.
+    glb.views[0]["byteStride"] = json!(8);
+    let image = glb.accessor(b"not a real webp", 5121, "SCALAR", 15, false, json!({}));
+    let view = glb.accessors.remove(image)["bufferView"].clone();
+    let required = [
+        "KHR_mesh_quantization",
+        "KHR_materials_unlit",
+        "EXT_texture_webp",
+    ];
+    let (model, warnings) = read(&with_scene(
+        glb,
+        json!([{ "mesh": 0, "scale": [2.0, 2.0, 2.0] }]),
+        json!([{ "primitives": [{ "attributes": { "POSITION": position }, "material": 0 }] }]),
+        json!({
+            "extensionsUsed": required,
+            "extensionsRequired": required,
+            "materials": [{
+                "extensions": { "KHR_materials_unlit": {} },
+                "pbrMetallicRoughness": { "baseColorTexture": { "index": 0 } },
+            }],
+            "textures": [{ "extensions": { "EXT_texture_webp": { "source": 0 } } }],
+            "images": [{ "bufferView": view, "mimeType": "image/webp" }],
+        }),
+    ));
+    assert_eq!(warnings, [ImportWarning::GltfTextures { images: 1 }]);
+    assert_eq!(model.vertices[1].position, Vec3::new(2.0, 0.0, 0.0));
+    assert_eq!(model.vertices[2].position, Vec3::new(0.0, 2.0, 0.0));
+}
+
+#[test]
+fn a_required_extension_the_reader_lacks_is_named() {
+    let requiring = |extension: &str| {
+        let mut glb = Glb::default();
+        let position = glb.floats(&TRIANGLE, "VEC3", 3);
+        // As a compressing exporter leaves it: no data behind the accessor.
+        glb.accessors[position]
+            .as_object_mut()
+            .unwrap()
+            .remove("bufferView");
+        load_glb(&with_scene(
+            glb,
+            json!([{ "mesh": 0 }]),
+            json!([{ "primitives": [{ "attributes": { "POSITION": position } }] }]),
+            json!({ "extensionsRequired": [extension] }),
+        ))
+    };
+    for extension in ["KHR_draco_mesh_compression", "EXT_meshopt_compression"] {
+        assert!(
+            matches!(requiring(extension), Err(ImportError::GltfCompressed(name)) if name == extension)
+        );
+    }
+    assert!(matches!(
+        requiring("ACME_curved_space"),
+        Err(ImportError::GltfExtension(name)) if name == "ACME_curved_space"
+    ));
+}
+
+#[test]
+fn a_broken_file_is_refused_with_its_first_fault_and_how_many_more() {
+    let broken = |meshes: serde_json::Value| {
+        let nodes = json!([{ "mesh": 7 }, { "mesh": 8 }]);
+        match load_glb(&with_scene(Glb::default(), nodes, meshes, json!({}))) {
+            Err(ImportError::LoadFailed(reason)) => reason,
+            other => panic!("{other:?}"),
+        }
+    };
+    let reason = broken(json!([]));
+    assert_eq!(
+        reason,
+        "glTF: nodes[0].mesh: Index out of bounds, and 1 more like it"
+    );
+}
+
+#[test]
+fn what_the_reader_has_no_place_for_is_said_once_and_together() {
+    let mut glb = Glb::default();
+    let position = glb.floats(&TRIANGLE, "VEC3", 3);
+    let color = glb.floats(&[1.0; 12], "VEC4", 3);
+    let time = glb.floats(&[0.0, 1.0], "SCALAR", 2);
+    let slide = glb.floats(&[0.0; 6], "VEC3", 2);
+    let attributes = json!({ "POSITION": position, "COLOR_0": color, "COLOR_1": color });
+    let primitive = json!({ "attributes": attributes, "targets": [{ "POSITION": position }] });
+    let clip = json!({
+        "samplers": [{ "input": time, "output": slide }],
+        "channels": [{ "sampler": 0, "target": { "node": 1, "path": "translation" } }],
+    });
+    let (model, warnings) = read(&with_scene(
+        glb,
+        json!([
+            { "mesh": 0, "skin": 0,
+              "extensions": { "EXT_mesh_gpu_instancing": { "attributes": {} } } },
+            { "name": "bone" },
+            { "name": "lamp", "extensions": { "KHR_lights_punctual": { "light": 0 } } },
+            { "mesh": 0 },
+        ]),
+        json!([{ "primitives": [primitive.clone(), primitive] }]),
+        json!({
+            "skins": [{ "joints": [1] }],
+            "animations": [clip.clone(), clip],
+            "extensionsUsed": ["KHR_lights_punctual", "EXT_mesh_gpu_instancing"],
+            "extensions": { "KHR_lights_punctual": { "lights": [{ "type": "point" }] } },
+        }),
+    ));
+    assert_eq!(
+        warnings,
+        [ImportWarning::GltfParts {
+            parts: vec![
+                GltfPart::Animations { count: 2 },
+                GltfPart::Skins,
+                GltfPart::MorphTargets,
+                GltfPart::ColorSets,
+                GltfPart::Instances,
+            ]
+        }]
+    );
+    assert!(warnings[0].is_unsupported());
+    assert_eq!(model.nodes[1].kind, NodeKind::Bone);
+    assert_eq!(model.nodes[2].kind, NodeKind::Light);
+}
+
+#[test]
+fn a_corner_that_names_no_vertex_costs_its_triangle_and_is_counted() {
+    let mut glb = Glb::default();
+    let position = glb.floats(&TRIANGLE, "VEC3", 3);
+    // The second triangle names vertex 9, and the last corner stands alone.
+    let indices = glb.u16s(&[0, 1, 2, 0, 9, 2, 2], "SCALAR", 7, false);
+    let strip = glb.u16s(&[0, 1, 2, 9], "SCALAR", 4, false);
+    let attributes = json!({ "POSITION": position });
+    let (model, warnings) = read(&with_scene(
+        glb,
+        // Two nodes show the mesh: one thing wrong with it, said once.
+        json!([{ "mesh": 0 }, { "mesh": 0 }]),
+        json!([{ "name": "plate", "primitives": [
+            { "attributes": attributes, "indices": indices },
+            { "attributes": attributes, "indices": strip, "mode": 5 },
+            { "attributes": attributes, "mode": 1 },
+        ] }]),
+        json!({}),
+    ));
+    assert_eq!(model.stats.triangle_count, 4);
+    assert_eq!(
+        warnings,
+        [
+            ImportWarning::GltfNotTriangles {
+                mesh: "plate".to_owned()
+            },
+            ImportWarning::GltfTriangles {
+                mesh: "plate".to_owned(),
+                triangles: 3
+            },
+        ]
+    );
+}
+
+#[test]
+fn a_matrix_that_flattens_an_axis_still_has_a_rotation() {
+    let mut glb = Glb::default();
+    let position = glb.floats(&TRIANGLE, "VEC3", 3);
+    #[rustfmt::skip]
+    let flat = json!([1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 3.0, 0.0, 0.0, 1.0]);
+    let (model, _) = read(&with_scene(
+        glb,
+        json!([{ "mesh": 0, "matrix": flat }]),
+        json!([{ "primitives": [{ "attributes": { "POSITION": position } }] }]),
+        json!({}),
+    ));
+    let rest = model.nodes[0].rest_local;
+    assert!(
+        rest.rotation.is_finite() && rest.scale.is_finite(),
+        "{rest:?}"
+    );
+    assert_eq!(model.vertices[0].position, Vec3::new(3.0, 0.0, 0.0));
+}
+
+#[test]
+fn a_position_that_is_not_a_number_is_counted_and_the_rest_is_framed() {
+    let mut glb = Glb::default();
+    let mut corners = [TRIANGLE, TRIANGLE].concat();
+    corners[0] = f32::NAN;
+    corners[4] = f32::INFINITY;
+    let position = glb.floats(&corners, "VEC3", 6);
+    // The bounds are the file's own claim about it, and JSON has no NaN.
+    glb.accessors[position]["min"] = json!([0.0, 0.0, 0.0]);
+    glb.accessors[position]["max"] = json!([1.0, 1.0, 0.0]);
+    let (model, warnings) = read(&with_scene(
+        glb,
+        json!([{ "mesh": 0 }]),
+        json!([{ "primitives": [{ "attributes": { "POSITION": position } }] }]),
+        json!({}),
+    ));
+    assert_eq!(warnings, [ImportWarning::InvalidPositions { vertices: 2 }]);
+    let bounds = model.bounds.expect("the finite corners have bounds");
+    assert_eq!(
+        (bounds.min, bounds.max),
+        (Vec3::ZERO, Vec3::new(1.0, 1.0, 0.0))
+    );
+}
+
+#[test]
+fn a_file_with_nothing_in_it_is_not_a_model() {
+    let nothing = with_scene(Glb::default(), json!([]), json!([]), json!({}));
+    assert!(matches!(load_glb(&nothing), Err(ImportError::Empty)));
 }

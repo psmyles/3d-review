@@ -85,7 +85,7 @@ Each kind of operation handles that in its own way. One that keeps triangles
 whole (filter, prune, the reorders) keeps the original faces and simply drops
 any face that lost a triangle. A simplify throws the original faces away,
 because it rebuilds the surface, and the [export](export.md) saves that level
-as triangles with a note saying which operation was responsible.
+as triangles.
 
 [Recalculate Normals](normals.md) keeps the faces and edges but rewrites their
 hard and soft markings to agree with the new shading, and drops smoothing

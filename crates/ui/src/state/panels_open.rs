@@ -116,7 +116,8 @@ impl OptionPanel {
     }
 
     /// Stable, unique id string for the panel's window, so egui keeps each
-    /// window's position/size independent in its memory across frames.
+    /// window's position/size independent in its memory across frames. A panel
+    /// left open is remembered by it too, so a new id forgets those.
     pub(crate) fn window_id(self) -> &'static str {
         match self {
             OptionPanel::Wireframe => "panel_wireframe",

@@ -7,13 +7,14 @@ rust-version.workspace = true
 description = "The catalog text for the libraries' typed values, shared by the viewer and review3d-cli"
 publish = false
 
-# Invariant 12's exhaustive maps for what `review-audit` and `review-optimize`
-# hand back as values - a rule, a severity, an operation, a warning - written
-# once so the viewer's chrome, its notices and the console tool name each one
-# the same way. No egui and no GPU: `review3d-cli` links this and nothing that
+# Invariant 12's exhaustive maps for what `review-import`, `review-audit` and
+# `review-optimize` hand back as values - a rule, a severity, an operation, a
+# warning - written once so the viewer's chrome, its notices and the console tool
+# name each one the same way. No egui and no GPU: `review3d-cli` links this and nothing that
 # draws.
 [dependencies]
 review-audit = { path = "../audit" }
+review-import = { path = "../import" }
 review-localization.workspace = true
 review-optimize = { path = "../optimize" }
 

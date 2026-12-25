@@ -97,10 +97,12 @@ pub(super) fn unfrozen(ctx: &Context<'_>) -> Outcome {
 }
 
 /// Top-level objects whose pivot sits away from the world origin: the asset
-/// lands off-centre wherever an engine places it.
+/// lands off-centre wherever an engine places it. A collision mesh goes by the
+/// pivot of the part it stands in for.
 pub(super) fn pivot_offset(ctx: &Context<'_>, config: &RuleConfig) -> Outcome {
     let max = config.number("max_distance").unwrap_or(0.01);
-    let offenders = review_model::hierarchy::authored_roots(ctx.model, ctx.extras)
+    let offenders = ctx
+        .roots()
         .into_iter()
         .filter_map(|index| {
             let position = ctx.node_position(index);
@@ -122,6 +124,9 @@ pub(super) fn pivot_offset(ctx: &Context<'_>, config: &RuleConfig) -> Outcome {
 }
 
 pub(super) fn unit(ctx: &Context<'_>, config: &RuleConfig) -> Outcome {
+    if ctx.model.gltf.is_some() {
+        return Outcome::skip(Skip::FixedByFormat);
+    }
     let target = config.number("target").unwrap_or(1.0);
     let source = f64::from(ctx.model.stats.source_unit_meters);
     if source <= 0.0 || !source.is_finite() {
@@ -138,6 +143,9 @@ pub(super) fn unit(ctx: &Context<'_>, config: &RuleConfig) -> Outcome {
 }
 
 pub(super) fn up_axis(ctx: &Context<'_>, config: &RuleConfig) -> Outcome {
+    if ctx.model.gltf.is_some() {
+        return Outcome::skip(Skip::FixedByFormat);
+    }
     let Some(extras) = ctx.extras else {
         return Outcome::skip(Skip::SourcePropertiesUnavailable);
     };
