@@ -32,7 +32,7 @@ turned into those axes.
 
 ## What the export keeps
 
-For an FBX, everything the operations did not change:
+For an FBX, from an FBX model, everything the operations did not change:
 
 - **Shape** - four-sided and many-sided faces survive wherever no operation
   rebuilt the surface. A simplified level is written as triangles.
@@ -44,6 +44,13 @@ For an FBX, everything the operations did not change:
   curves.
 - **Extra data** - color sets, smoothing, creases, holes, polygon groups,
   display layers, selection sets, and the scene's own settings.
+
+For an FBX, from a glTF model:
+
+- **Structure** - every node with its name and its own transform: groups,
+  sockets and bones as well as meshes. A light or a camera becomes an empty in
+  the same place.
+- **Materials** - their colours, roughness and metalness, on a Phong material.
 
 For a glb, from a glTF model:
 

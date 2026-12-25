@@ -157,33 +157,38 @@ fn computed_local(
     source: &ModelData,
     report: &mut ExportReport,
 ) -> LocalTransform {
-    // The top of the tree hangs off the *written file's* root, whose unit is
-    // the source's, not the metres import normalized everything to. Import
-    // parks that normalization in the root it adds, which is not written.
-    let parent_world = node
-        .parent
-        .and_then(|parent| tree.nodes()[parent].source)
-        .map_or_else(
-            || Mat4::from_scale(Vec3::splat(1.0 / unit.per_meter)),
-            |parent| source.nodes[parent].transform,
-        );
-    // A parent with no inverse (a zero scale) leaves the node at its origin
-    // rather than nowhere.
     let own = &source.nodes[index];
-    let inverse = parent_world.inverse();
-    let local = if inverse.is_finite() {
-        inverse * own.transform
+    let mut local = if source.gltf.is_some() {
+        // The transform the file stored, in the metres it is in.
+        own.rest_local
     } else {
-        report.notes.push(ExportNote::NonInvertibleTransform {
-            node: own.name.clone(),
-        });
-        own.transform
-    };
-    let (scale, rotation, translation) = local.to_scale_rotation_translation();
-    let mut local = LocalTransform {
-        translation,
-        rotation,
-        scale,
+        // The top of the tree hangs off the *written file's* root, whose unit is
+        // the source's, not the metres import normalized everything to. Import
+        // parks that normalization in the root it adds, which is not written.
+        let parent_world = node
+            .parent
+            .and_then(|parent| tree.nodes()[parent].source)
+            .map_or_else(
+                || Mat4::from_scale(Vec3::splat(1.0 / unit.per_meter)),
+                |parent| source.nodes[parent].transform,
+            );
+        // A parent with no inverse (a zero scale) leaves the node at its origin
+        // rather than nowhere.
+        let inverse = parent_world.inverse();
+        let local = if inverse.is_finite() {
+            inverse * own.transform
+        } else {
+            report.notes.push(ExportNote::NonInvertibleTransform {
+                node: own.name.clone(),
+            });
+            own.transform
+        };
+        let (scale, rotation, translation) = local.to_scale_rotation_translation();
+        LocalTransform {
+            translation,
+            rotation,
+            scale,
+        }
     };
     local.rotation = local.rotation.normalize();
     if !local.rotation.is_finite() {

@@ -877,7 +877,9 @@ selection sets, and the scene settings and metadata. The FBX version is always
 7700. `ExportReport.notes` lists only genuine losses: a level written as
 triangles because a simplify rebuilt it, an unmapped animation target, an export
 issued before the capture landed. Output is written in the source file's own
-unit (`UnitScale`), since import normalizes every file to meters.
+unit (`UnitScale`), since import normalizes every file to meters. A glTF source
+has no capture: every node is written all the same, named and placed as the glTF
+stored it, a light or a camera as an empty.
 
 `unwrap/` is the Unwrap operation, a seams / unfold / layout pipeline of our
 own that uses the vendored xatlas only to pack (`xatlas/`, whose `ffi.rs` is
