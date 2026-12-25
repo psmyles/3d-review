@@ -48,7 +48,7 @@ use crate::theme;
 use crate::theme::{color, size};
 use crate::widgets::{
     Tip, labeled_checkbox, labeled_combo, labeled_log_slider_with_value, labeled_slider_with_value,
-    panel_grid, tip, tip_body, wide_button,
+    panel_footer, panel_grid, tip, tip_body, wide_button,
 };
 
 /// What the Opt inspector emitted this frame.
@@ -88,6 +88,7 @@ fn operation_body(ui: &mut egui::Ui, state: &mut UiState, id: u64, model: &Model
         return;
     };
     let kind = op.kind.clone();
+    let page = operation_page(&kind);
 
     ui.heading(egui::RichText::from(op_kind(&kind)));
     ui.add_space(size::PANEL_ROW_GAP);
@@ -95,7 +96,7 @@ fn operation_body(ui: &mut egui::Ui, state: &mut UiState, id: u64, model: &Model
     ui.add_space(size::PANEL_ROW_GAP);
     ui.separator();
 
-    let edited = match kind.clone() {
+    let mut edited = match kind.clone() {
         OpKind::Weld(params) => weld_params(ui, params).map(OpKind::Weld),
         OpKind::PruneComponents { error } => prune_params(ui, error),
         OpKind::Overdraw { threshold } => overdraw_params(ui, threshold),
@@ -119,6 +120,13 @@ fn operation_body(ui: &mut egui::Ui, state: &mut UiState, id: u64, model: &Model
         }
     };
 
+    if let Some(page) = page {
+        ui.separator();
+        if panel_footer(ui, page).clicked() {
+            edited = Some(starting_settings(&kind)).filter(|start| *start != kind);
+        }
+    }
+
     if let Some(kind) = edited {
         state.opt.edit_stack(|stack| {
             if let Some(op) = stack.op_mut(id) {
@@ -126,6 +134,33 @@ fn operation_body(ui: &mut egui::Ui, state: &mut UiState, id: u64, model: &Model
             }
         });
     }
+}
+
+/// The manual page on an operation's settings, or `None` for one that has none.
+fn operation_page(kind: &OpKind) -> Option<Page> {
+    Some(match kind {
+        OpKind::Weld(_) | OpKind::PruneComponents { .. } | OpKind::Overdraw { .. } => {
+            Page::OptOperations
+        }
+        OpKind::Reduce(_) | OpKind::SimplifyLod(_) => Page::OptSimplify,
+        OpKind::Remesh(_) => Page::OptRemesh,
+        OpKind::Shrinkwrap(_) => Page::OptShrinkwrap,
+        OpKind::ConvexHull(_) => Page::OptHull,
+        OpKind::RecalculateNormals(_) => Page::OptNormals,
+        OpKind::BakeAo(_) => Page::OptAo,
+        OpKind::BakeWear(_) => Page::OptWear,
+        OpKind::Unwrap(_) => Page::OptUnwrap,
+        OpKind::FilterTriangles | OpKind::VertexCache | OpKind::VertexFetch => return None,
+    })
+}
+
+/// `kind` as **Add operation** would add it.
+fn starting_settings(kind: &OpKind) -> OpKind {
+    OpKind::ALL
+        .into_iter()
+        .map(|make| make())
+        .find(|start| std::mem::discriminant(start) == std::mem::discriminant(kind))
+        .expect("every operation can be added")
 }
 
 /// Returns the edited parameters only when they actually changed.
