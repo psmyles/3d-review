@@ -44,7 +44,6 @@ undocumented_unsafe_blocks = "deny"
 [workspace.package]
 edition = "2024"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/psmyles/3d-review"
 # fire-decode's floor (its `rust-version`), which every texture decode goes through.
 rust-version = "1.99"
 
