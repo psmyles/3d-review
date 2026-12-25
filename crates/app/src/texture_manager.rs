@@ -355,6 +355,7 @@ impl App {
         self.textures.decoding.clear();
         self.stop_jobs(JobKind::Texture);
         self.ui.texture_pool = Vec::new();
+        self.ui.texture_view.selected = 0;
         self.ui.uv_texture = None;
         self.textures.embedded.clear();
         self.watch.clear();

@@ -295,6 +295,8 @@ impl App {
             // length.
             self.ui.opt.active_lod = 0;
             self.ui.opt.lod_pinned = false;
+            // So was the UV set picked to look at, which this one may not have.
+            self.ui.opt.uv_set = None;
         }
         self.ui.opt.result = None;
         self.ui.opt.processing = false;

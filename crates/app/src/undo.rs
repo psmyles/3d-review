@@ -14,7 +14,8 @@
 //! app-side `texture_revision`). A snapshot design is what makes the system
 //! **extensible** — a new undoable field is one line in [`EditSnapshot`], one line
 //! in [`App::capture_edit_state`], and one line in [`App::restore_edit_state`];
-//! no per-action inverse-command code. The material table and texture pool are the
+//! no per-action inverse-command code. Whether a value is undoable at all is
+//! decided, and tested, in `state_rules`. The material table and texture pool are the
 //! only large parts and are **structurally shared** across snapshots via `Arc`,
 //! re-cloned only when their revision says they actually changed, so a
 //! selection-only edit costs almost nothing.
@@ -124,15 +125,32 @@ impl EditSnapshot {
     /// (any mutation bumps it), so this never deep-compares the material table or
     /// the texture cache.
     fn differs(&self, other: &EditSnapshot) -> bool {
-        self.selection != other.selection
-            || self.selected_bones != other.selected_bones
-            || self.selected_nodes != other.selected_nodes
-            || self.solo != other.solo
-            || self.hidden_meshes != other.hidden_meshes
-            || self.material_revision != other.material_revision
-            || self.texture_revision != other.texture_revision
-            || self.opt_revision != other.opt_revision
-            || self.audit_profile_revision != other.audit_profile_revision
+        // Named without a `..`, so a new field does not compile until it is
+        // compared here, or tagged by a revision that is.
+        let Self {
+            selection,
+            selected_bones,
+            selected_nodes,
+            solo,
+            hidden_meshes,
+            materials: _,
+            material_revision,
+            textures: _,
+            texture_revision,
+            opt_stack: _,
+            opt_revision,
+            audit_profile: _,
+            audit_profile_revision,
+        } = other;
+        self.selection != *selection
+            || self.selected_bones != *selected_bones
+            || self.selected_nodes != *selected_nodes
+            || self.solo != *solo
+            || self.hidden_meshes != *hidden_meshes
+            || self.material_revision != *material_revision
+            || self.texture_revision != *texture_revision
+            || self.opt_revision != *opt_revision
+            || self.audit_profile_revision != *audit_profile_revision
     }
 }
 
@@ -342,23 +360,41 @@ impl App {
     /// mirrors. The decoded images live in the snapshot by `Arc`, so a texture
     /// removed from the pool since is rebound correctly.
     fn restore_edit_state(&mut self, snapshot: &EditSnapshot) {
-        self.ui.selection = snapshot.selection;
-        self.ui.selected_bones = snapshot.selected_bones.clone();
-        self.ui.selected_nodes = snapshot.selected_nodes.clone();
+        // Named without a `..`, so a new field does not compile until it is put
+        // back here. A revision is not: it says that something changed, and this
+        // changes it again.
+        let EditSnapshot {
+            selection,
+            selected_bones,
+            selected_nodes,
+            solo,
+            hidden_meshes,
+            materials,
+            material_revision: _,
+            textures,
+            texture_revision: _,
+            opt_stack,
+            opt_revision: _,
+            audit_profile,
+            audit_profile_revision: _,
+        } = snapshot;
+        self.ui.selection = *selection;
+        self.ui.selected_bones.clone_from(selected_bones);
+        self.ui.selected_nodes.clone_from(selected_nodes);
         // The anchor is interaction state, not document state: a restored set has
         // no meaningful "last clicked row", so the next Shift-click starts fresh.
         self.ui.row_anchor = None;
-        self.ui.solo = snapshot.solo;
-        self.ui.hidden_meshes = snapshot.hidden_meshes.clone();
+        self.ui.solo = *solo;
+        self.ui.hidden_meshes.clone_from(hidden_meshes);
         // Any restored selection should frame the part first on the next `F`.
         self.frame_showing_selection = false;
 
         if let Some(renderer) = self.renderer.as_mut() {
-            renderer.restore_materials((*snapshot.materials).clone());
+            renderer.restore_materials((**materials).clone());
         }
 
-        self.textures.pool = snapshot.textures.pool.clone();
-        self.textures.cache = snapshot.textures.cache.clone();
+        self.textures.pool.clone_from(&textures.pool);
+        self.textures.cache.clone_from(&textures.cache);
         // The pool/cache changed wholesale; bump so the next capture rebuilds the
         // textures `Arc` for the baseline rather than reusing a stale one.
         self.textures.revision = self.textures.revision.wrapping_add(1);
@@ -374,11 +410,11 @@ impl App {
         // the matching mesh back in the viewport without a separate mechanism.
         // Skipped when nothing about them changed, so an unrelated undo (a
         // material tweak, say) runs nothing again for no reason.
-        if !Arc::ptr_eq(&self.ui.aud.profile, &snapshot.audit_profile) {
-            self.ui.aud.set_profile(Arc::clone(&snapshot.audit_profile));
+        if !Arc::ptr_eq(&self.ui.aud.profile, audit_profile) {
+            self.ui.aud.set_profile(Arc::clone(audit_profile));
         }
-        if !Arc::ptr_eq(&self.ui.opt.stack, &snapshot.opt_stack) {
-            self.ui.opt.set_stack(Arc::clone(&snapshot.opt_stack));
+        if !Arc::ptr_eq(&self.ui.opt.stack, opt_stack) {
+            self.ui.opt.set_stack(Arc::clone(opt_stack));
         }
 
         self.refresh_materials();

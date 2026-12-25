@@ -673,7 +673,211 @@ impl UiState {
 
 #[cfg(test)]
 mod tests {
+    use review_render::{AntiAliasing, EnvironmentSettings, GtaoSettings, TonemapSettings};
+
     use super::*;
+    use crate::state::{
+        BoundingBoxPanelState, CameraPanelState, CollidersPanelState, CurvesPanelState,
+        DebugToggles, NormalPanelState, PanelsOpen, SkeletonPanelState, UvCheckerPanelState,
+        UvSeamPanelState, VertexColorPanelState, WireframePanelState,
+    };
+
+    /// Every value in `state` that is remembered, by name, so a missed one is named.
+    ///
+    /// The state is taken apart without a `..`: a new value does not compile until
+    /// it is here, and in [`ENTRIES`], or is left out by a line that says why.
+    fn remembered_values(state: &UiState) -> Vec<(&'static str, String)> {
+        let UiState {
+            projection_mode,
+            camera:
+                CameraPanelState {
+                    fov_degrees,
+                    orbit_speed,
+                    zoom_speed,
+                    fly_speed,
+                },
+            show_grid,
+            show_stats,
+            side_panels_open,
+            panels_open: PanelsOpen { open: open_panels },
+            debug:
+                DebugToggles {
+                    material_mode,
+                    buffer_view,
+                    // Which views are on is a question about the model on screen.
+                    active_material: _,
+                    wireframe_overlay: _,
+                    face_normals: _,
+                    vertex_normals: _,
+                    uv_seams: _,
+                    show_bounding_box: _,
+                    show_pivot: _,
+                    show_skeleton: _,
+                    render_backfaces: _,
+                },
+            wireframe:
+                WireframePanelState {
+                    color: wireframe_color,
+                    width: wireframe_width,
+                },
+            colliders:
+                CollidersPanelState {
+                    display: colliders_display,
+                    color: colliders_color,
+                    names: colliders_names,
+                },
+            bounding_box:
+                BoundingBoxPanelState {
+                    color: bounding_box_color,
+                    scope: bounding_box_scope,
+                },
+            uv_checker:
+                UvCheckerPanelState {
+                    texture: checker_texture,
+                    scale: checker_scale,
+                    tiling: checker_tiling,
+                    square_size: checker_square_size,
+                    density: checker_density,
+                    // One of the model's own UV sets.
+                    uv_channel: _,
+                },
+            face_normals:
+                NormalPanelState {
+                    length: face_normals_length,
+                    color: face_normals_color,
+                },
+            vertex_normals:
+                NormalPanelState {
+                    length: vertex_normals_length,
+                    color: vertex_normals_color,
+                },
+            uv_seams:
+                UvSeamPanelState {
+                    color: uv_seams_color,
+                    uv_channel: _,
+                },
+            skeleton:
+                SkeletonPanelState {
+                    scale: skeleton_scale,
+                    color: skeleton_color,
+                },
+            curves:
+                CurvesPanelState {
+                    shape: curves_shape,
+                    width: curves_width,
+                    opacity: curves_opacity,
+                    dot_size: curves_dot_size,
+                },
+            vertex_colors:
+                VertexColorPanelState {
+                    mode: vertex_color_mode,
+                    index_channel,
+                    index_srgb,
+                    palette_file,
+                    // Read from the file again, and asked for once.
+                    palette: _,
+                    palette_requested: _,
+                },
+            anti_aliasing:
+                AntiAliasing {
+                    enabled: anti_aliasing_enabled,
+                    msaa,
+                },
+            viewport_background,
+            environment:
+                EnvironmentSettings {
+                    ibl_enabled,
+                    show_background,
+                    map: environment_map,
+                    intensity: environment_intensity,
+                    rotation_degrees,
+                },
+            gtao:
+                GtaoSettings {
+                    enabled: gtao_enabled,
+                    radius: gtao_radius,
+                    intensity: gtao_intensity,
+                    thickness: gtao_thickness,
+                    quality: gtao_quality,
+                },
+            tonemap:
+                TonemapSettings {
+                    enabled: tonemap_enabled,
+                    operator: tonemap_operator,
+                },
+
+            // Which views and tools are on.
+            mode: _,
+            shading_mode: _,
+            show_axis_gizmo: _,
+            show_colliders: _,
+            uv_shading_mode: _,
+            uv_background: _,
+            uv_texture: _,
+            texture_view: _,
+            tool: _,
+            help: _,
+            about: _,
+            log: _,
+            // The Opt stack and the audit profile are saved to files by the user,
+            // and `app` keeps the last used profile itself.
+            opt: _,
+            aud: _,
+            // The model on screen, and what has been done to it.
+            uv_sets: _,
+            uv_view_channel: _,
+            stats: _,
+            materials_snapshot: _,
+            texture_pool: _,
+            material_revision: _,
+            hover: _,
+            selection: _,
+            solo: _,
+            outliner: _,
+            animation: _,
+            selected_bones: _,
+            selected_nodes: _,
+            row_anchor: _,
+            has_bones: _,
+            has_skin: _,
+            has_colliders: _,
+            hidden_meshes: _,
+            bounds: _,
+            attached_animations: _,
+            clip_bounds: _,
+            caches: _,
+            // This session's window and graphics card.
+            texture_canvas: _,
+            scene_viewport: _,
+            chrome_insets: _,
+            capabilities: _,
+            fps: _,
+            // `app` writes these whether or not settings are remembered.
+            remember_settings: _,
+            tracy_profiler: _,
+            reload_changed_files: _,
+            recent_files: _,
+        } = state;
+        // A set has no order of its own.
+        let mut open_panels: Vec<_> = open_panels.iter().map(|panel| panel.window_id()).collect();
+        open_panels.sort_unstable();
+        let open_panels = &open_panels;
+        macro_rules! values {
+            ($($value:ident)+) => { vec![$((stringify!($value), format!("{:?}", $value))),+] };
+        }
+        values![
+            projection_mode fov_degrees orbit_speed zoom_speed fly_speed show_grid show_stats
+            side_panels_open open_panels material_mode buffer_view wireframe_color wireframe_width
+            colliders_display colliders_color colliders_names bounding_box_color bounding_box_scope
+            checker_texture checker_scale checker_tiling checker_square_size checker_density
+            face_normals_length face_normals_color vertex_normals_length vertex_normals_color
+            uv_seams_color skeleton_scale skeleton_color curves_shape curves_width curves_opacity
+            curves_dot_size vertex_color_mode index_channel index_srgb palette_file
+            anti_aliasing_enabled msaa viewport_background ibl_enabled show_background
+            environment_map environment_intensity rotation_degrees gtao_enabled gtao_radius
+            gtao_intensity gtao_thickness gtao_quality tonemap_enabled tonemap_operator
+        ]
+    }
 
     /// A state with every remembered value moved off its default, so a round trip
     /// that dropped any one of them would show.
@@ -697,7 +901,10 @@ mod tests {
         state.bounding_box.color = Color32::from_rgb(4, 5, 6);
         state.bounding_box.scope = BoundsScope::VisibleOnly;
         state.uv_checker.texture = CheckerTexture::Color;
+        state.uv_checker.scale = CheckerScale::Size;
         state.uv_checker.tiling = 9;
+        state.uv_checker.square_size = 0.5;
+        state.uv_checker.density = 256.0;
         state.face_normals.length = 0.05;
         state.face_normals.color = Color32::from_rgb(7, 8, 9);
         state.vertex_normals.length = 0.07;
@@ -727,7 +934,7 @@ mod tests {
         state.environment.rotation_degrees = 123.5;
         state.gtao.enabled = false;
         state.gtao.radius = 2.0;
-        state.gtao.intensity = 1.5;
+        state.gtao.intensity = 1.25;
         state.gtao.thickness = 0.25;
         state.gtao.quality = GtaoQuality::High;
         state.tonemap.enabled = false;
@@ -740,6 +947,7 @@ mod tests {
         let edited = edited_state();
         let saved = edited.remembered_options();
         let mut restored = UiState::default();
+        let untouched = remembered_values(&restored);
         for (key, value) in &saved {
             assert!(
                 restored.restore_remembered_option(key, value),
@@ -747,8 +955,16 @@ mod tests {
             );
         }
         assert_eq!(restored.remembered_options(), saved);
-        // A list, which could be written short and still read back as written.
-        assert_eq!(restored.panels_open.open, edited.panels_open.open);
+        // Read from the state rather than from what was written, which says nothing
+        // about a value that was not.
+        for (((name, was), (_, is)), (_, untouched)) in remembered_values(&edited)
+            .into_iter()
+            .zip(remembered_values(&restored))
+            .zip(untouched)
+        {
+            assert_ne!(was, untouched, "`edited_state` leaves {name} as it was");
+            assert_eq!(is, was, "{name} is not remembered");
+        }
     }
 
     /// A file from before the collider options had a panel of their own holds

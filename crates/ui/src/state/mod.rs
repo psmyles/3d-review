@@ -768,12 +768,13 @@ impl UiState {
         self.selected_bones.clear();
         self.selected_nodes.clear();
         self.row_anchor = None;
-        self.outliner.collapsed.clear();
-        self.outliner.hidden_kinds.clear();
-        self.outliner.search.clear();
-        self.outliner.nav_focus = false;
-        self.outliner.scroll_to_selection = false;
-        self.outliner.invalidate_tree();
+        // How the lists are set up stays; all else in there is about the parts of
+        // the old model.
+        self.outliner = OutlinerState {
+            tabs: self.outliner.tabs,
+            view: self.outliner.view,
+            ..OutlinerState::default()
+        };
 
         self.has_bones = model.stats.bone_count > 0;
         self.has_skin = model.skin.is_some();
@@ -959,6 +960,36 @@ mod tests {
             .map(|channel| review_localization::tr(channel.label()).into_owned())
             .collect();
         assert_eq!(labels, ["RGB", "R", "G", "B", "A"]);
+    }
+
+    /// The lists stay set up as they were; what named the old model's parts, by
+    /// number or by a search, would hide or fold the new one's.
+    #[test]
+    fn a_new_model_keeps_the_outliners_tabs_and_nothing_about_the_old_parts() {
+        let mut state = UiState::default();
+        let before = format!("{:?}", state.outliner);
+        let named = |name: &str| review_model::SceneNode {
+            name: name.into(),
+            ..Default::default()
+        };
+        state.outliner.ensure_tree(&ModelData {
+            nodes: vec![named("Body"), named("Door")],
+            ..ModelData::default()
+        });
+        state.outliner.collapsed.insert(0);
+        state
+            .outliner
+            .hidden_kinds
+            .insert(review_model::NodeKind::Bone);
+        state.outliner.search = "Door".into();
+        state.outliner.nav_focus = true;
+        state.outliner.scroll_to_selection = true;
+        state.reset_skeletal_state(&ModelData::default());
+        assert_eq!(format!("{:?}", state.outliner), before);
+
+        state.outliner.view = OutlinerViewMode::Flat;
+        state.reset_skeletal_state(&ModelData::default());
+        assert_eq!(state.outliner.view, OutlinerViewMode::Flat);
     }
 
     #[test]
