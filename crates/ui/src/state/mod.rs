@@ -226,8 +226,8 @@ pub struct UiState {
     pub show_axis_gizmo: bool,
     /// Whether collision meshes are drawn at all — the toolbar's Colliders tile.
     /// How they are drawn while they are is the Colliders panel's
-    /// [`ColliderDisplay`]. On to start with; like the other toolbar toggles,
-    /// not remembered.
+    /// [`ColliderDisplay`]. On to start with; like the other tools' toggles, not
+    /// remembered.
     pub show_colliders: bool,
     /// Whether the model-stats overlay is shown in the viewport. Toggled by the
     /// info button in the status bar.

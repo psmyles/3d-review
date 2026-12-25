@@ -89,11 +89,12 @@ One `impl App` block per concern, one file each:
 | `update.rs` | Help > Check for Updates, over the OS `curl` on a worker (not on Windows, which updates itself: `review-update`) |
 | `logging.rs` | The log from `app`'s side: where the day's file lives, the session header, the handover into the Log window |
 | `docs_dir.rs` | Where the manual's images live on this install |
-| `paths.rs` | Whether two paths name one file, and whether anybody has written one since (`FileStamp`). Where the viewer's own files live (settings, window placement, the remembered audit profile), and writing one whole; a test gets no folder, so none reaches the user's |
+| `paths.rs` | Whether two paths name one file, and whether anybody has written one since (`FileStamp`). Where the viewer's own files live (settings, window placement, what was used last), and writing one whole; a test gets no folder, so none reaches the user's |
+| `last_used.rs` | The documents the next launch starts with, saved or not: the audit profile and the Opt stack, each whole in a file of the config dir, written once an edit has settled and on exit |
 | `undo.rs` | The unified undo/redo snapshot stack, bounded in steps and in the memory they keep beside the state on screen. `undo/carry.rs`: what the user did, carried over to the next version of the file — a changed model, its textures landing, or a texture saved again — in every step of the history, and the card naming what had nowhere to go |
 | `rematch.rs` | Which part and which material of a model opened again is which, by path in the hierarchy and by name |
-| `opt/` | The Opt workspace: `mod.rs` (`OptSubsystem`, its state and the latest-request-wins rules), `process.rs` (scheduling runs, the worker, folding progress / previews / results back), `export.rs`, `preset.rs` |
-| `audit/` | The Aud workspace: `mod.rs` (`AuditSubsystem` — when a run starts, coalescing, the `model-audit` worker, folding the report back), `highlight.rs` (the focused finding resolved into the triangle / edge / dot lists the renderer draws, framing-if-off-screen, offender picking, the density and overdraw views' parameters), `profile.rs` (the last-used profile in the config dir, Save / Load profile), `report.rs` (Save report) |
+| `opt/` | The Opt workspace: `mod.rs` (`OptSubsystem`, its state and the latest-request-wins rules), `process.rs` (scheduling runs, the worker, folding progress / previews / results back), `export.rs`, `preset.rs` (Save / Load preset, the stack used last) |
+| `audit/` | The Aud workspace: `mod.rs` (`AuditSubsystem` — when a run starts, coalescing, the `model-audit` worker, folding the report back), `highlight.rs` (the focused finding resolved into the triangle / edge / dot lists the renderer draws, framing-if-off-screen, offender picking, the density and overdraw views' parameters), `profile.rs` (Save / Load profile, the profile used last), `report.rs` (Save report) |
 
 **GPU bring-up.** `Gpu::start` runs on the *first line of main*, on its own
 thread — device creation needs no window and is the longest single item on the

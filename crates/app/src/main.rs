@@ -17,6 +17,7 @@ mod frame;
 mod gate;
 mod imported_textures;
 mod input;
+mod last_used;
 mod loading;
 mod logging;
 mod opt;
@@ -214,15 +215,15 @@ fn main() -> anyhow::Result<()> {
     // last remembered.
     if app.gate.is_none() {
         settings::restore(&mut app.ui);
-        // The audit profile used last, edits and all.
-        audit::restore_saved_profile(&mut app);
+        app.restore_last_profile();
+        app.restore_last_stack();
         // The palette file the Vertex Color panel used last, read again.
         app.restore_palette();
         // What was restored is where the session starts, not an edit made in it.
         // The undo baseline was taken by `App::default`, before the restore
-        // bumped the profile's revision; left there, the first Ctrl+Z on the
-        // start screen would "undo" the restore - and the settled-profile save
-        // would then write the default over the profile on disk.
+        // bumped the profile's and the stack's revisions; left there, the first
+        // Ctrl+Z on the start screen would "undo" the restore - and the next save
+        // would then write the defaults over what is on disk.
         app.reset_undo_history();
     }
     let outcome = event_loop
@@ -338,6 +339,9 @@ struct App {
     /// The Opt workspace's processing state. `None` until the user first opens
     /// the workspace — a session that never does pays nothing for it.
     opt: Option<opt::OptSubsystem>,
+    /// The Opt stack kept for the next launch. Not part of `opt`, which a session
+    /// that never opens the workspace does not have.
+    last_stack: last_used::LastUsed,
     /// The audit's run state. Always present: the audit runs on every load, so
     /// the toolbar can show its count from any workspace.
     audit: audit::AuditSubsystem,
@@ -543,6 +547,7 @@ impl Default for App {
             model_load_generation: Arc::new(AtomicU64::new(0)),
             measure_generation: Arc::new(AtomicU64::new(0)),
             opt: None,
+            last_stack: last_used::LastUsed::default(),
             audit: audit::AuditSubsystem::default(),
             scene_bvh: None,
             posed_pick: None,
@@ -1098,7 +1103,8 @@ impl ApplicationHandler<UserEvent> for App {
         // well as where a close is requested.
         self.save_window_placement();
         self.persist_settings();
-        self.persist_audit_profile();
+        self.keep_audit_profile();
+        self.keep_opt_stack();
         // Everything bound to the window system goes now, while it is still
         // connected. `run_app` consumes the event loop, which closes winit's
         // connection before `App` drops, and on Wayland both the egui-winit state's

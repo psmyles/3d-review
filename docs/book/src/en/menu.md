@@ -104,7 +104,9 @@ The log file is a good thing to attach when you
 
 While **Remember Settings** is on, the choices you make in the tools' options
 windows are kept when you close the viewer, and are back the next time you
-start it. That covers everything those windows set:
+start it. So is how you have set up the space around the model: perspective or
+orthographic, the grid, the model stats, the side panels, and which options
+windows are open. The options windows' part is everything they set:
 
 - the colors, lengths and sizes of the wireframe, bounding box, normals,
   UV seams and skeleton, and which meshes the bounding box wraps;
@@ -123,6 +125,10 @@ front of you, so every session starts with them at their usual settings.
 
 Turning **Remember Settings** off does not change anything on screen. It only
 means the next start begins from the usual settings again.
+
+Two things are kept whatever this switch says, because they are work rather
+than settings: the list of operations you used last in [Opt](opt/index.md), and
+the [audit profile](aud/profiles.md).
 
 The settings are saved in a small text file in your user settings folder,
 next to the file that remembers where the window was:
