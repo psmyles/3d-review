@@ -1144,9 +1144,10 @@ does, drives it with the pointer and captures each step.
 
 Finder's thumbnails and Quick Look preview for `.fbx` (D23): the macOS twin of
 `shell-windows`, without COM. A C-ABI dylib over `review-preview`
-(`include/review_quicklook.h`, hand-kept against the `extern "C"` functions) and
-two small Swift app extensions that call it (`extension/`), built with `swiftc` and
-no Xcode project by `scripts/build-quicklook.sh`:
+(`include/review_quicklook.h`, held to the `extern "C"` functions by
+`xtask/tests/c_bindings`) and two small Swift app extensions that call it
+(`extension/`), built with `swiftc` and no Xcode project by
+`scripts/build-quicklook.sh`:
 
 ```
 3D Review.app/Contents/
@@ -1456,6 +1457,13 @@ list of unsafe modules:
 The workspace also denies `clippy::undocumented_unsafe_blocks`, which is what
 makes "every unsafe carries a `// SAFETY:` rationale" a build error rather than a
 convention.
+
+A C library's structs and functions are written out in Rust by hand, and nothing
+compiles the two together: a field added on one side alone builds on both, and
+every field after it is read from the wrong bytes. `xtask/tests/c_bindings` reads
+the header and the Rust and compares them from the functions down, through every
+struct one of them reaches. A file that declares C functions and is not listed
+there fails it.
 
 The sanctioned exceptions:
 
