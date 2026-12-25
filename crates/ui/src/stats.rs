@@ -598,8 +598,8 @@ pub(crate) fn processed_stats_grid(ui: &mut egui::Ui, state: &UiState) {
     // Against itself, the source's every change is zero, so the baseline card
     // shows plain values; a column of "0%" would be noise.
     let baseline = level.map(|_| source);
-    let stats = level.map_or_else(
-        || (source.triangles, source.vertices, state.stats.draw_count),
+    let stats = level.map_or(
+        (source.triangles, source.vertices, state.stats.draw_count),
         |level| {
             (
                 level.stats.triangle_count,
