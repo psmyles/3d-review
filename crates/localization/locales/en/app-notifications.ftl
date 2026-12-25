@@ -165,9 +165,6 @@ app-notifications-gpu-textures-refused = { $count ->
         [one] One texture did not fit in graphics memory, so its material is shown without it
        *[other] { $count } textures did not fit in graphics memory, so their materials are shown without them
     }
-# `$detail` is the device's own reason code.
-app-notifications-gpu-device-lost = Graphics device lost ({ $detail }) - restart the viewer
-app-notifications-device-lost-startup = The GPU stopped responding while starting up ({ $reason }). The view may stay blank, so please restart the viewer.
 
 ## Mode notices
 

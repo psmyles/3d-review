@@ -24,7 +24,7 @@
 //! inside `sg_end_pass` and a second one would double-present:
 //!
 //! ```ignore
-//! let Some(mut frame) = gpu.begin_frame() else { return };  // None: nothing to draw into
+//! let Some(mut frame) = gpu.begin_frame()? else { return };  // None: nothing to draw into
 //! renderer.render_scene(&mut frame, &scene_frame)?;         // offscreen passes
 //! egui.prepare(&ctx, output)?;                              // outside any pass
 //! frame.begin_swapchain_pass();                             // the pass owns the clear
@@ -329,13 +329,14 @@ impl Gpu {
     /// Begin a frame: acquire the backbuffer and hand back the [`Frame`] every pass
     /// this frame is recorded through.
     ///
-    /// `None` means there is nothing to draw into — a zero-sized (minimized) window,
-    /// or a drawable the device refused after a reset — and the caller skips the
-    /// frame rather than drawing into nothing.
-    pub fn begin_frame(&mut self) -> Option<Frame<'_>> {
+    /// `None` means there is nothing to draw into this time — a zero-sized (minimized)
+    /// window, or a drawable that was not ready — and the caller skips the frame rather
+    /// than drawing into nothing. An error means there will be no more of them:
+    /// [`GpuError::DeviceLost`], or a windowless backbuffer that could not be made.
+    pub fn begin_frame(&mut self) -> GpuResult<Option<Frame<'_>>> {
         let (width, height) = self.swapchain.size();
         if width == 0 || height == 0 {
-            return None;
+            return Ok(None);
         }
         let mut swapchain = sg::Swapchain::new();
         swapchain.width = width as i32;
@@ -344,8 +345,8 @@ impl Gpu {
         swapchain.color_format = backend::SWAPCHAIN_FORMAT;
         // The scene renders offscreen, so the swapchain pass needs no depth buffer.
         swapchain.depth_format = sg::PixelFormat::None;
-        if !self.swapchain.acquire(&mut swapchain) {
-            return None;
+        if !self.swapchain.acquire(&mut swapchain)? {
+            return Ok(None);
         }
         // A frame that queued jobs and then never opened its pass (an error
         // propagated out past `finish`) must not leave them for the next one.
@@ -354,13 +355,13 @@ impl Gpu {
         if let Some(profiler) = self.profiler.as_mut() {
             profiler.begin_frame();
         }
-        Some(Frame {
+        Ok(Some(Frame {
             gpu: self,
             swapchain,
             clear: [0.0, 0.0, 0.0, 1.0],
             pass_open: false,
             finished: false,
-        })
+        }))
     }
 }
 
