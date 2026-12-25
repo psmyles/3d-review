@@ -225,8 +225,10 @@ pure-Rust sine and power behind `exact`, which round the same on every OS - D27.
 - `bvh.rs` — a per-mesh-part triangle BVH, used for occlusion of the dimension
   labels and by the Opt AO bake.
 - The mesh facts more than one crate measures, written once: `topology.rs`
-  (logical and welded vertex ids, `EdgeUse` with the direction each face walks
-  an edge, `group_edge_uses`), `uv_islands.rs`, `measure.rs` (triangle world and
+  (logical and welded vertex ids, the exact-position key they are welded by,
+  `EdgeUse` with the direction each face walks an edge, `group_edge_uses`),
+  `union_find.rs` (`UnionFind`, whose sets are rooted at their smallest member),
+  `uv_islands.rs`, `measure.rs` (triangle world and
   signed UV area, `SurfaceMeasure::texel_density`, per-node bounds and
   triangles), `naming.rs` (`_LOD<n>` suffixes and the chains they make, the names
   that mark a collision mesh), `hierarchy.rs` (`is_synthetic`,
@@ -942,8 +944,11 @@ the objects its name patterns select with their convex hull, grown Quickhull's
 way one furthest point at a time and stopped at a vertex limit (an inner hull, as
 a physics engine's own limit makes one); it projects the attributes back through
 the same path as Shrinkwrap, and selects objects with `review_model::glob`, the
-matcher the audit's naming rules and the viewer's collider names use too. Remesh
+matcher the audit's naming rules and the viewer's collider names use too. An
+operation that follows the surface across a material border or a UV seam numbers
+its points and finds the faces along an edge through `welded.rs`. Remesh
 and Shrinkwrap run one object per core through `parallel.rs`, which also holds
+`share`, the one dealer of equal-sized jobs over threads, and on it
 `sweep` / `sweep_reduce`: the parallel pass the stages *inside* one object are
 built from, over a **fixed** 65536-element chunk so a reduction folds per chunk
 and merges in chunk order. That constant, not the thread count, is what the

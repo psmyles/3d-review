@@ -38,10 +38,12 @@
 use std::collections::HashMap;
 
 use glam::{Vec2, Vec3};
+use review_model::UnionFind;
 
 use super::SeamKey;
 use crate::stack::{ExistingSeams, UnwrapParams};
 use crate::submesh::{NO_FACE, Submesh};
+use crate::welded::{EdgeFaces, Points, sides};
 
 /// How far apart, in UV units, the reference UVs either side of an edge must be
 /// for it to be a seam: a tenth of a millimetre at one unit per metre. An
@@ -84,15 +86,8 @@ pub(super) fn islands(
     let triangles = piece.indices.as_chunks::<3>().0;
 
     // Each vertex's position, as an id shared by every vertex there.
-    let mut ids: HashMap<[u32; 3], u32> = HashMap::new();
-    let point: Vec<u32> = positions
-        .iter()
-        .map(|position| {
-            let next = ids.len() as u32;
-            *ids.entry(position.to_array().map(canonical))
-                .or_insert(next)
-        })
-        .collect();
+    let point = Points::default().numbers(positions.iter().copied());
+    let points_of = |corners: &[u32; 3]| corners.map(|corner| point[corner as usize]);
 
     // Each triangle's face: the carried polygon's, renumbered, or its own.
     let carried = piece
@@ -117,23 +112,7 @@ pub(super) fn islands(
         })
         .collect();
 
-    // Every edge, by its two points, with the triangles that use it.
-    let mut edges: HashMap<(u32, u32), Vec<u32>> = HashMap::new();
-    for (triangle, corners) in triangles.iter().enumerate() {
-        for k in 0..3 {
-            let (a, b) = (
-                point[corners[k] as usize],
-                point[corners[(k + 1) % 3] as usize],
-            );
-            if a == b {
-                continue;
-            }
-            edges
-                .entry((a.min(b), a.max(b)))
-                .or_default()
-                .push(triangle as u32);
-        }
-    }
+    let edges = EdgeFaces::of(triangles.iter().map(points_of));
 
     let seam_of = |triangle: usize| -> Vec<u32> {
         let corner = triangles[triangle][0] as usize;
@@ -184,19 +163,15 @@ pub(super) fn islands(
     };
     // The edge of `triangle` from point `a` to point `b`, either way round.
     let edge_of = |triangle: usize, a: u32, b: u32| -> Option<usize> {
-        (0..3).find(|&k| {
-            let (x, y) = (
-                point[triangles[triangle][k] as usize],
-                point[triangles[triangle][(k + 1) % 3] as usize],
-            );
-            (x, y) == (a, b) || (x, y) == (b, a)
-        })
+        sides(points_of(&triangles[triangle]))
+            .iter()
+            .position(|&(x, y)| (x, y) == (a, b) || (x, y) == (b, a))
     };
 
-    let mut parent: Vec<u32> = (0..triangles.len() as u32).collect();
+    let mut joined = UnionFind::new(triangles.len());
     // Corners, joined as the triangles are: across each edge, the corners at
     // either end of it.
-    let mut corner_parent: Vec<u32> = (0..piece.indices.len() as u32).collect();
+    let mut joined_corners = UnionFind::new(piece.indices.len());
     let mut preferred = vec![0u8; triangles.len()];
     let corner_at = |triangle: usize, at: u32| -> u32 {
         let k = (0..3)
@@ -204,22 +179,13 @@ pub(super) fn islands(
             .unwrap_or(0);
         (triangle * 3 + k) as u32
     };
-    // Walk the triangles' own edges in order, so the joins are made in an
-    // order fixed by the piece (the map is only looked up).
     for (triangle, corners) in triangles.iter().enumerate() {
-        for k in 0..3 {
-            let (a, b) = (
-                point[corners[k] as usize],
-                point[corners[(k + 1) % 3] as usize],
-            );
+        for (k, (a, b)) in sides(points_of(corners)).into_iter().enumerate() {
             if a == b {
                 continue;
             }
-            let Some(users) = edges.get(&(a.min(b), a.max(b))) else {
-                continue;
-            };
             // A border, or a non-manifold edge: a seam either way.
-            let [first, second] = users.as_slice() else {
+            let [first, second] = edges.along(a, b) else {
                 continue;
             };
             let other = if *first as usize == triangle {
@@ -259,13 +225,9 @@ pub(super) fn islands(
                     continue;
                 }
             }
-            union(&mut parent, triangle as u32, other as u32);
+            joined.union(triangle as u32, other as u32);
             for at in [a, b] {
-                union(
-                    &mut corner_parent,
-                    corner_at(triangle, at),
-                    corner_at(other, at),
-                );
+                joined_corners.union(corner_at(triangle, at), corner_at(other, at));
             }
         }
     }
@@ -276,13 +238,13 @@ pub(super) fn islands(
     for (triangle, corners) in triangles.iter().enumerate() {
         let own = face[triangle];
         let first = *first_of_face.entry(own).or_insert(triangle as u32);
-        union(&mut parent, first, triangle as u32);
+        joined.union(first, triangle as u32);
         for (k, &corner) in corners.iter().enumerate() {
             let at = (triangle * 3 + k) as u32;
             let first = *first_corner
                 .entry((own, point[corner as usize]))
                 .or_insert(at);
-            union(&mut corner_parent, first, at);
+            joined_corners.union(first, at);
         }
     }
 
@@ -291,7 +253,7 @@ pub(super) fn islands(
     let mut number: HashMap<u32, u32> = HashMap::new();
     let island = (0..triangles.len() as u32)
         .map(|triangle| {
-            let at = root(&mut parent, triangle);
+            let at = joined.find(triangle);
             let next = number.len() as u32;
             *number.entry(at).or_insert(next)
         })
@@ -299,7 +261,7 @@ pub(super) fn islands(
     let mut number: HashMap<u32, u32> = HashMap::new();
     let vertex = (0..piece.indices.len() as u32)
         .map(|corner| {
-            let at = root(&mut corner_parent, corner);
+            let at = joined_corners.find(corner);
             let next = number.len() as u32;
             *number.entry(at).or_insert(next)
         })
@@ -312,26 +274,4 @@ pub(super) fn islands(
         face_count,
         preferred,
     }
-}
-
-pub(super) fn root(parent: &mut [u32], mut at: u32) -> u32 {
-    while parent[at as usize] != at {
-        parent[at as usize] = parent[parent[at as usize] as usize];
-        at = parent[at as usize];
-    }
-    at
-}
-
-/// Join two sets; the lower root wins, so the result does not depend on the
-/// order the joins are made in.
-pub(super) fn union(parent: &mut [u32], a: u32, b: u32) {
-    let (x, y) = (root(parent, a), root(parent, b));
-    if x != y {
-        parent[x.max(y) as usize] = x.min(y);
-    }
-}
-
-/// `-0.0` and `+0.0` as one position.
-pub(super) fn canonical(value: f32) -> u32 {
-    if value == 0.0 { 0 } else { value.to_bits() }
 }

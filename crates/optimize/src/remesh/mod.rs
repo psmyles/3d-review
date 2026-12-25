@@ -39,8 +39,7 @@
 //! position-only mesh it runs over, `preview` the cheap mesh shown while it
 //! converges, `project` is the attribute transfer, and `layout` the
 //! canonicalization plus the corner-run expansion `process::assemble` uses.
-//! `nodes` is the per-object plumbing this shares with [`crate::shrinkwrap`],
-//! and `weld` and `union_find` the two small identities both lean on.
+//! `nodes` is the per-object plumbing this shares with [`crate::shrinkwrap`].
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -77,8 +76,6 @@ pub(crate) mod size_field;
 pub(crate) mod solve;
 pub(crate) mod surface;
 pub(crate) mod topology;
-pub(crate) mod union_find;
-pub(crate) mod weld;
 
 pub(crate) use project::ProjectionSource;
 

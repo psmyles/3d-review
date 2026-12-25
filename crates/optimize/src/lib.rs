@@ -54,6 +54,7 @@ mod shading;
 mod transfer;
 mod unwrap;
 mod wear;
+mod welded;
 mod xatlas;
 
 pub mod cancel;

@@ -12,10 +12,10 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 
 use glam::{DVec3, Vec3};
+use review_model::UnionFind;
 
-use crate::remesh::union_find::UnionFind;
-use crate::remesh::weld::position_key;
 use crate::submesh::Submesh;
+use crate::welded::Points;
 
 /// One connected part of an object, measured for which way it faces.
 struct Part {
@@ -65,23 +65,12 @@ impl Part {
 /// One object's `pieces`, with every closed part of it that is inside out turned
 /// around. A part is what shared positions join, whichever pieces it lies in.
 pub(crate) fn turned_outward<'a>(pieces: &[&'a Submesh]) -> Vec<Cow<'a, Submesh>> {
-    let mut point_of: HashMap<[u32; 3], u32> = HashMap::new();
+    let mut numbered = Points::default();
     let points: Vec<Vec<u32>> = pieces
         .iter()
-        .map(|piece| {
-            piece
-                .vertices
-                .iter()
-                .map(|vertex| {
-                    let next = point_of.len() as u32;
-                    *point_of
-                        .entry(position_key(vertex.position))
-                        .or_insert(next)
-                })
-                .collect()
-        })
+        .map(|piece| numbered.numbers(piece.vertices.iter().map(|vertex| vertex.position)))
         .collect();
-    let mut sets = UnionFind::new(point_of.len());
+    let mut sets = UnionFind::new(numbered.len());
     for (piece, points) in pieces.iter().zip(&points) {
         for corners in piece.indices.as_chunks::<3>().0 {
             let [a, b, c] = corners.map(|corner| points[corner as usize]);

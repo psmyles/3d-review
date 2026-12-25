@@ -40,6 +40,7 @@ use glam::{IVec3, Vec3};
 use review_model::{Bvh, ModelData};
 
 use crate::cancel::{CancelToken, cancelled};
+use crate::parallel;
 
 use super::grid::{BLOCK, Field, GridDesc};
 use super::voxel::{self, Source};
@@ -103,35 +104,11 @@ pub(super) fn build(
         offset,
     };
 
-    // Deal the blocks round-robin into per-worker buckets before spawning: no
-    // shared queue, no atomics, and — because a block's values are a pure
-    // function of its own lattice points — scheduling cannot reach the result.
-    // The borrow checker proves the slices disjoint, which is what makes this
-    // sound without a lock.
-    let mut jobs: Vec<(IVec3, &mut [f32])> =
-        coords.into_iter().zip(field.block_values_mut()).collect();
-    if jobs.is_empty() {
-        return Some(field);
-    }
-    // The object's own share of the machine; see `shrinkwrap_submeshes`.
-    let workers = threads.min(jobs.len()).max(1);
-    let mut buckets: Vec<Vec<(IVec3, &mut [f32])>> = (0..workers).map(|_| Vec::new()).collect();
-    for (slot, job) in jobs.drain(..).enumerate() {
-        buckets[slot % workers].push(job);
-    }
-    std::thread::scope(|scope| {
-        for bucket in buckets {
-            scope.spawn(move || {
-                for (block, values) in bucket {
-                    // A block at a time: 512 distance and winding queries is a
-                    // fraction of a millisecond, and the fill is most of a wrap.
-                    if cancelled(cancel) {
-                        return;
-                    }
-                    voxel::fill_block(&desc, &source, block * BLOCK, BLOCK, values);
-                }
-            });
-        }
+    // A block is 512 distance and winding queries, a fraction of a millisecond, and
+    // the fill is most of a wrap.
+    let jobs = coords.into_iter().zip(field.block_values_mut()).collect();
+    parallel::share(jobs, threads, cancel, |(block, values): (IVec3, _)| {
+        voxel::fill_block(&desc, &source, block * BLOCK, BLOCK, values);
     });
 
     (!cancelled(cancel)).then_some(field)
