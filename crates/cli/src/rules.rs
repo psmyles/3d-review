@@ -46,7 +46,11 @@ fn catalog() -> u8 {
 /// too new for this tool, what to update.
 pub(crate) fn load(path: &Path) -> Result<RulesRepo, String> {
     RulesRepo::load(path).map_err(|error| {
-        let mut problem = k::rules_unreadable(path.display().to_string(), error.error.to_string());
+        let mut problem = k::RulesUnreadable {
+            file: path.display().to_string(),
+            reason: error.error.to_string(),
+        }
+        .text();
         if let Some(finding) = error.too_old(&tool()) {
             problem = format!("{problem}\n{}\n{}", finding.what, finding.how);
         }

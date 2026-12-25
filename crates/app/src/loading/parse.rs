@@ -89,10 +89,11 @@ pub(crate) struct ModelLoadProgress {
 pub(super) fn progress_message(progress: ImportProgress) -> String {
     let stage = review_localization::tr(stage_name(progress.stage)).into_owned();
     match progress.fraction() {
-        Some(fraction) => keys::app_notifications::stage_line_percent(
-            f64::from((fraction * 100.0).round() as u32),
+        Some(fraction) => keys::app_notifications::StageLinePercent {
             stage,
-        ),
+            percent: f64::from((fraction * 100.0).round() as u32),
+        }
+        .text(),
         None => keys::app_notifications::stage_line(stage),
     }
 }
@@ -379,11 +380,13 @@ impl App {
             log::error!("could not start the import thread: {error}");
             self.loads.parse_activity = None;
             self.notifications.end_activity(activity);
-            self.notifications
-                .error(keys::app_notifications::couldnt_load(
-                    first_label,
-                    error.to_string(),
-                ));
+            self.notifications.error(
+                keys::app_notifications::CouldntLoad {
+                    file: first_label,
+                    detail: error.to_string(),
+                }
+                .text(),
+            );
             self.finish_request(id);
         }
     }

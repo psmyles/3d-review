@@ -975,7 +975,10 @@ on `fluent-syntax` alone — a build script should compile the parser and nothin
 else — and it is the same parser the runtime loads through, so "it built" means
 "it loads". `generate_keys` writes a `Key` const per message and attribute, plus a
 typed formatter for every message that takes variables, so a missing argument is a
-compile error rather than a `{$name}` left in the text.
+compile error rather than a `{$name}` left in the text. One variable makes a
+function (`rows(count)`); more make a struct naming each (`Loaded { file, seconds
+}.text()`). Every value of a message has the same type, so a function taking two
+compiles whichever way round they are passed, and 17 calls had them swapped.
 
 The English catalog is `crates/localization/locales/en/*.ftl`, one file per area. Every
 id is prefixed with its file's stem: that is what keeps ids unique inside the one
@@ -1495,8 +1498,8 @@ and nothing draws with two of them at once.
 user can read — a label, a tooltip, a panel title, a notice, a dialog title or
 filter, the window title, a menu item — is a Fluent message in
 `crates/localization/locales/<lang>/*.ftl`, reached through a **generated typed key**
-(`keys::<file>::NAME`, or the typed formatter for a message that takes variables),
-never a literal at the call site.
+(`keys::<file>::NAME`, or the typed formatter for a message that takes variables:
+a function for one, a struct naming each for more), never a literal at the call site.
 
 `review-localization-build` turns the English catalog into those keys inside each
 consuming crate at build time, so a key that does not exist is a compile error and
@@ -1506,8 +1509,9 @@ typed formatter — so the formatter is what goes unused, and is reported, when 
 screen shows the message. `crates/localization/tests/no_inline_strings.rs` parses
 `ui`, `app` and `shell-macos` and fails on a literal handed to any text sink —
 egui's widgets and builders, `painter.text`, `LayoutJob`, the window title — or
-routed there through a `let` or a formatter argument; it carries self-tests for
-each sink, since a gate that silently misses one is worse than none. A literal
+routed there through a `let` or a formatter's value; it carries self-tests for
+each sink, since a gate that silently misses one is worse than none, and reports a
+file it cannot parse rather than passing it. A literal
 that genuinely is not user-visible is marked `// localization: exempt <reason>`.
 
 Widgets take `impl Into<egui::WidgetText>`, into which a `Key` converts, and a

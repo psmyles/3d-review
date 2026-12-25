@@ -290,10 +290,20 @@ fn scan(path: &Path, findings: &mut Vec<Finding>) {
 }
 
 fn scan_source(path: &Path, source: &str, findings: &mut Vec<Finding>) {
-    let Ok(file) = syn::parse_file(source) else {
-        // A file this crate's `syn` cannot parse is a `syn` version problem, not
-        // a localization one; the compiler is what reports a real syntax error.
-        return;
+    let file = match syn::parse_file(source) {
+        Ok(file) => file,
+        // A file nothing here can read is a file nothing here checked, so it is
+        // reported rather than passed. The compiler reports a real syntax error
+        // first; what is left is syntax newer than the pinned `syn`.
+        Err(err) => {
+            findings.push(Finding {
+                file: path.to_owned(),
+                line: err.span().start().line,
+                literal: format!("this gate's `syn` cannot parse the file: {err}"),
+                sink: "nothing - update `syn` in the workspace".to_owned(),
+            });
+            return;
+        }
     };
 
     let exempt: HashSet<usize> = source
@@ -786,6 +796,20 @@ impl<'ast> Visit<'ast> for SinkVisitor<'_> {
         }
         syn::visit::visit_expr_call(self, call);
     }
+
+    /// A message with several values is a struct naming each
+    /// (`k::Exported { file, triangles }.text()`), and a literal among them is a
+    /// sentence fragment the catalog never sees, as in a formatter's argument.
+    fn visit_expr_struct(&mut self, expr: &'ast syn::ExprStruct) {
+        let resolved = self.resolve(&expr.path);
+        if resolved.iter().any(|segment| segment == "keys") {
+            let name = path_tail(&resolved, 1);
+            for field in &expr.fields {
+                self.check(&field.expr, &name);
+            }
+        }
+        syn::visit::visit_expr_struct(self, expr);
+    }
 }
 
 /// The last `n` segments of a path, joined — `RichText::new` from
@@ -854,6 +878,14 @@ mod gate {
     }
 
     #[test]
+    fn a_file_it_cannot_parse_is_reported_not_passed() {
+        let mut found = Vec::new();
+        scan_source(Path::new("snippet.rs"), "fn f( {", &mut found);
+        assert_eq!(found.len(), 1);
+        assert!(found[0].literal.contains("cannot parse"));
+    }
+
+    #[test]
     fn painted_text_is_a_sink() {
         let source = r#"fn f(ui: &egui::Ui) {
             ui.painter().text(pos, anchor, "No textures loaded", font, color);
@@ -876,6 +908,18 @@ mod gate {
             let text = keys::app_notifications::gpu_fault("Scene render failed", detail);
         }"#;
         assert_eq!(findings(source), ["Scene render failed"]);
+    }
+
+    #[test]
+    fn a_named_messages_values_are_checked() {
+        let source = r#"
+            use crate::keys::cli as k;
+            fn f(file: &str) {
+                let a = keys::app_notifications::GpuFault { what: "Scene render", detail }.text();
+                let what = "a preset";
+                console::warn(&k::LoadFailed { file, what }.text());
+            }"#;
+        assert_eq!(findings(source), ["Scene render", "a preset"]);
     }
 
     #[test]

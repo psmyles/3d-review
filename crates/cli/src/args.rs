@@ -973,7 +973,14 @@ fn choice(
         .find(|word| value.eq_ignore_ascii_case(word))
         .copied()
         .map(Some)
-        .ok_or_else(|| k::usage_bad_choice(choices.join("|"), name.to_owned(), value))
+        .ok_or_else(|| {
+            k::UsageBadChoice {
+                option: name.to_owned(),
+                choices: choices.join("|"),
+                value,
+            }
+            .text()
+        })
 }
 
 /// A share of the triangles: `0.5` or `50%`.
@@ -983,11 +990,12 @@ fn target(name: &str, value: &str) -> Result<Target, String> {
     // fraction of a triangle is a typo, not a target.
     if let Some(count) = text.strip_suffix(['t', 'T']) {
         let bad = || {
-            k::usage_bad_count(
-                f64::from(LOD_TRIANGLES_MAX),
-                name.to_owned(),
-                value.to_owned(),
-            )
+            k::UsageBadCount {
+                option: name.to_owned(),
+                max: f64::from(LOD_TRIANGLES_MAX),
+                value: value.to_owned(),
+            }
+            .text()
         };
         let parsed = count.trim().parse::<u32>().map_err(|_| bad())?;
         if !(LOD_TRIANGLES_MIN..=LOD_TRIANGLES_MAX).contains(&parsed) {
@@ -995,7 +1003,13 @@ fn target(name: &str, value: &str) -> Result<Target, String> {
         }
         return Ok(Target::Triangles(parsed));
     }
-    let bad = || k::usage_bad_ratio(name.to_owned(), value.to_owned());
+    let bad = || {
+        k::UsageBadRatio {
+            option: name.to_owned(),
+            value: value.to_owned(),
+        }
+        .text()
+    };
     let parsed = match text.strip_suffix('%') {
         Some(percent) => percent.trim().parse::<f32>().map(|percent| percent / 100.0),
         None => text.parse::<f32>(),
@@ -1078,7 +1092,13 @@ fn error_limit(name: &str, value: &str) -> Result<f32, String> {
         .parse::<f32>()
         .ok()
         .filter(|limit| (LOD_ERROR_MIN..=LOD_ERROR_MAX).contains(limit))
-        .ok_or_else(|| k::usage_bad_error(name.to_owned(), value.to_owned()))
+        .ok_or_else(|| {
+            k::UsageBadError {
+                option: name.to_owned(),
+                value: value.to_owned(),
+            }
+            .text()
+        })
 }
 
 /// A quality limit: a share (`0.05`) or a percentage (`5%`) within `min..=max`, or
@@ -1091,12 +1111,13 @@ fn quality_limit(name: &str, value: &str, min: f32, max: f32) -> Result<Option<f
     // The bounds as the shortest text of their `f32`: widened to `f64` for the
     // message, 0.1 would print as `0.10000000149011612`.
     let bad = || {
-        k::usage_bad_limit(
-            (max * 100.0).to_string(),
-            (min * 100.0).to_string(),
-            name.to_owned(),
-            value.to_owned(),
-        )
+        k::UsageBadLimit {
+            option: name.to_owned(),
+            min: (min * 100.0).to_string(),
+            max: (max * 100.0).to_string(),
+            value: value.to_owned(),
+        }
+        .text()
     };
     let parsed = match text.strip_suffix('%') {
         Some(percent) => percent.trim().parse::<f32>().map(|percent| percent / 100.0),
@@ -1125,7 +1146,14 @@ fn flag_list(name: &str, value: &str) -> Result<SimplifyFlags, String> {
         let word = SIMPLIFY_FLAG_WORDS
             .iter()
             .find(|word| item.eq_ignore_ascii_case(word))
-            .ok_or_else(|| k::usage_bad_choice(words(), name.to_owned(), item.to_owned()))?;
+            .ok_or_else(|| {
+                k::UsageBadChoice {
+                    option: name.to_owned(),
+                    choices: words(),
+                    value: item.to_owned(),
+                }
+                .text()
+            })?;
         match *word {
             "lock-border" => flags.lock_border = true,
             "error-absolute" => flags.error_absolute = true,
@@ -1149,13 +1177,18 @@ fn target_list(name: &str, value: &str) -> Result<Vec<Target>, String> {
         .map(|item| target(name, item))
         .collect::<Result<Vec<_>, _>>()?;
     if targets.is_empty() {
-        return Err(k::usage_bad_ratio(name.to_owned(), value.to_owned()));
+        return Err(k::UsageBadRatio {
+            option: name.to_owned(),
+            value: value.to_owned(),
+        }
+        .text());
     }
     if targets.len() > MAX_LOD_LEVELS {
-        return Err(k::usage_too_many_lods(
-            MAX_LOD_LEVELS as f64,
-            name.to_owned(),
-        ));
+        return Err(k::UsageTooManyLods {
+            option: name.to_owned(),
+            max: MAX_LOD_LEVELS as f64,
+        }
+        .text());
     }
     Ok(targets)
 }

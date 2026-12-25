@@ -355,10 +355,13 @@ fn rule_body(
             }
         });
         if result.offenders.len() > size::AUD_INSPECTOR_MAX_OBJECTS {
-            ui.weak(k::truncated(
-                size::AUD_INSPECTOR_MAX_OBJECTS as f64,
-                result.offenders.len() as f64,
-            ));
+            ui.weak(
+                k::Truncated {
+                    shown: size::AUD_INSPECTOR_MAX_OBJECTS as f64,
+                    total: result.offenders.len() as f64,
+                }
+                .text(),
+            );
         }
         if let Some(focus) = picked {
             state.select_audit_focus(Some(focus));

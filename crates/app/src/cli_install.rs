@@ -20,11 +20,13 @@ impl App {
     /// has nothing to fix.
     pub(crate) fn suggest_cli_install(&mut self) {
         if review_shell_macos::cli_install_offered() {
-            self.notifications
-                .info(keys::app_notifications::cli_not_on_path(
-                    APP_NAME.to_owned(),
-                    CLI_NAME.to_owned(),
-                ));
+            self.notifications.info(
+                keys::app_notifications::CliNotOnPath {
+                    command: CLI_NAME.to_owned(),
+                    product: APP_NAME.to_owned(),
+                }
+                .text(),
+            );
             self.redraw.requested = true;
         }
     }
@@ -42,8 +44,12 @@ impl App {
             .parent()
             .map(|folder| folder.display().to_string())
             .unwrap_or_default();
-        let prompt =
-            keys::app_dialogs::install_cli_prompt(CLI_NAME.to_owned(), folder, APP_NAME.to_owned());
+        let prompt = keys::app_dialogs::InstallCliPrompt {
+            product: APP_NAME.to_owned(),
+            command: CLI_NAME.to_owned(),
+            folder,
+        }
+        .text();
 
         let spawned = std::thread::Builder::new()
             .name("cli-install".into())
@@ -64,11 +70,13 @@ impl App {
         match result {
             Ok(cli) => {
                 log::info!("linked {CLI_LINK} to {}", cli.display());
-                self.notifications
-                    .success(keys::app_notifications::cli_installed(
-                        CLI_NAME.to_owned(),
-                        CLI_LINK.to_owned(),
-                    ));
+                self.notifications.success(
+                    keys::app_notifications::CliInstalled {
+                        command: CLI_NAME.to_owned(),
+                        link: CLI_LINK.to_owned(),
+                    }
+                    .text(),
+                );
             }
             Err(CliInstallError::Cancelled) => log::info!("CLI install cancelled"),
             Err(CliInstallError::NotBundled) => {
@@ -80,20 +88,22 @@ impl App {
             Err(CliInstallError::NotInApplications) => self.notifications.warning(
                 keys::app_notifications::cli_install_not_in_applications(APP_NAME.to_owned()),
             ),
-            Err(CliInstallError::Occupied) => {
-                self.notifications
-                    .warning(keys::app_notifications::cli_install_occupied(
-                        APP_NAME.to_owned(),
-                        CLI_LINK.to_owned(),
-                    ))
-            }
+            Err(CliInstallError::Occupied) => self.notifications.warning(
+                keys::app_notifications::CliInstallOccupied {
+                    link: CLI_LINK.to_owned(),
+                    product: APP_NAME.to_owned(),
+                }
+                .text(),
+            ),
             Err(CliInstallError::Failed(detail)) => {
                 log::warn!("CLI install failed: {detail}");
-                self.notifications
-                    .error(keys::app_notifications::cli_install_failed(
-                        CLI_NAME.to_owned(),
+                self.notifications.error(
+                    keys::app_notifications::CliInstallFailed {
+                        command: CLI_NAME.to_owned(),
                         detail,
-                    ));
+                    }
+                    .text(),
+                );
             }
         }
         self.redraw.requested = true;

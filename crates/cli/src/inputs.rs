@@ -104,8 +104,13 @@ struct Argument {
 /// UTF-8 - or as UTF-16 when it starts with that byte-order mark, which is what
 /// Windows PowerShell 5's `Out-File` writes.
 fn read_list(list: &Path) -> Result<Vec<PathBuf>, String> {
-    let bytes = std::fs::read(list)
-        .map_err(|error| k::files_from_unreadable(list.display().to_string(), error.to_string()))?;
+    let bytes = std::fs::read(list).map_err(|error| {
+        k::FilesFromUnreadable {
+            file: list.display().to_string(),
+            reason: error.to_string(),
+        }
+        .text()
+    })?;
     Ok(decode(&bytes)
         .lines()
         .map(str::trim)
@@ -202,7 +207,11 @@ fn walk(folder: &Path, relative: &Path, recurse: bool, inputs: &mut Inputs) {
         Err(error) => {
             inputs.unusable.push(Unusable {
                 path: folder.to_path_buf(),
-                problem: k::folder_unreadable(folder.display().to_string(), error.to_string()),
+                problem: k::FolderUnreadable {
+                    folder: folder.display().to_string(),
+                    reason: error.to_string(),
+                }
+                .text(),
             });
             return;
         }

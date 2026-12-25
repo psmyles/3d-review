@@ -42,10 +42,13 @@ pub(crate) fn run(arguments: &[OsString]) -> ExitCode {
             None => ExitCode::FAILURE,
         },
         Err(error) => {
-            console::warn(&k::render_engine_failed(
-                error.to_string(),
-                engine.display().to_string(),
-            ));
+            console::warn(
+                &k::RenderEngineFailed {
+                    engine: engine.display().to_string(),
+                    error: error.to_string(),
+                }
+                .text(),
+            );
             ExitCode::FAILURE
         }
     }

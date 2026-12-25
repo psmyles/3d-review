@@ -356,11 +356,13 @@ impl App {
                 }
                 Err(error) => {
                     // Surface the cause, not just the file name.
-                    self.notifications
-                        .error(keys::app_notifications::couldnt_load(
-                            file_label(&path),
-                            error.to_string(),
-                        ));
+                    self.notifications.error(
+                        keys::app_notifications::CouldntLoad {
+                            file: file_label(&path),
+                            detail: error.to_string(),
+                        }
+                        .text(),
+                    );
                     log::error!("model load failed: {} ({error})", path.display());
                     // A reload can catch a file between an exporter's writes: it
                     // has not gone, and the next change opens it again.
@@ -386,7 +388,13 @@ impl App {
         if let Some(window) = self.window.as_ref() {
             match model {
                 Some(name) => {
-                    window.set_title(&keys::app_window::title_with_model(name, APP_NAME));
+                    window.set_title(
+                        &keys::app_window::TitleWithModel {
+                            file: name,
+                            product: APP_NAME,
+                        }
+                        .text(),
+                    );
                 }
                 None => window.set_title(APP_NAME),
             }

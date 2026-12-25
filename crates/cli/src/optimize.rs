@@ -96,7 +96,13 @@ fn work(common: &Common, args: &OptimizeArgs, bar: &Bar, report: &mut Report) {
             }),
             Err(problem) => {
                 let label = path.display().to_string();
-                console::warn(&k::optimize_failed(label.clone(), problem.clone()));
+                console::warn(
+                    &k::OptimizeFailed {
+                        file: label.clone(),
+                        problem: problem.clone(),
+                    }
+                    .text(),
+                );
                 report.add(Status::Failed, Entry::new(&label), Some(problem));
             }
         }
@@ -107,10 +113,13 @@ fn work(common: &Common, args: &OptimizeArgs, bar: &Bar, report: &mut Report) {
     }
 
     let count = jobs.len();
-    console::say(&k::optimize_start(
-        count as f64,
-        args.out.display().to_string(),
-    ));
+    console::say(
+        &k::OptimizeStart {
+            count: count as f64,
+            out: args.out.display().to_string(),
+        }
+        .text(),
+    );
     let mut batch = Batch {
         args,
         sources: jobs
@@ -136,7 +145,11 @@ fn work(common: &Common, args: &OptimizeArgs, bar: &Bar, report: &mut Report) {
                 Status::Skipped => console::say(&format!("  {problem}")),
                 _ => console::warn(&format!(
                     "  {}",
-                    k::optimize_failed(model.label(), problem.clone())
+                    k::OptimizeFailed {
+                        file: model.label(),
+                        problem: problem.clone()
+                    }
+                    .text()
                 )),
             }
         }
@@ -144,7 +157,14 @@ fn work(common: &Common, args: &OptimizeArgs, bar: &Bar, report: &mut Report) {
         report.add(status, entry, problem);
     }
     let failed = report.failed() as f64;
-    console::say(&k::optimize_done(done as f64, failed, skipped as f64));
+    console::say(
+        &k::OptimizeDone {
+            done: done as f64,
+            skipped: skipped as f64,
+            failed,
+        }
+        .text(),
+    );
     report.total("written", json!(outputs.len()));
     report.total("outputs", json!(outputs));
 }
@@ -165,8 +185,13 @@ fn destination(model: &Model, args: &OptimizeArgs, file_type: ExportFileType) ->
 /// [`crate::args::job_line`]). Blank lines and lines starting with `#` are skipped.
 /// The first line that cannot be followed is the problem, named by its number.
 fn read_jobs(path: &Path, args: &OptimizeArgs) -> Result<Vec<(PathBuf, OptimizeArgs)>, String> {
-    let bytes = std::fs::read(path)
-        .map_err(|error| k::jobs_unreadable(path.display().to_string(), error.to_string()))?;
+    let bytes = std::fs::read(path).map_err(|error| {
+        k::JobsUnreadable {
+            file: path.display().to_string(),
+            reason: error.to_string(),
+        }
+        .text()
+    })?;
     let mut jobs = Vec::new();
     for (number, line) in inputs::decode(&bytes).lines().enumerate() {
         let line = line.trim();
@@ -174,7 +199,12 @@ fn read_jobs(path: &Path, args: &OptimizeArgs) -> Result<Vec<(PathBuf, OptimizeA
             continue;
         }
         let job = crate::args::job_line(line, args).map_err(|problem| {
-            k::jobs_bad_line(path.display().to_string(), (number + 1) as f64, problem)
+            k::JobsBadLine {
+                file: path.display().to_string(),
+                line: (number + 1) as f64,
+                problem,
+            }
+            .text()
         })?;
         jobs.push(job);
     }
@@ -192,8 +222,13 @@ fn percent(share: Option<f32>) -> String {
 fn build_stack(args: &OptimizeArgs) -> Result<OptStack, String> {
     let mut stack = match &args.preset {
         Some(path) => {
-            let unreadable =
-                |reason: String| k::optimize_preset_unreadable(path.display().to_string(), reason);
+            let unreadable = |reason: String| {
+                k::OptimizePresetUnreadable {
+                    file: path.display().to_string(),
+                    reason,
+                }
+                .text()
+            };
             let json =
                 std::fs::read_to_string(path).map_err(|error| unreadable(error.to_string()))?;
             let (stack, repairs) = preset::from_json_with_repairs(&json)
@@ -561,7 +596,11 @@ impl Batch<'_> {
             {
                 return Err((
                     Status::Failed,
-                    k::optimize_written_twice(shown, other.clone()),
+                    k::OptimizeWrittenTwice {
+                        file: shown,
+                        other: other.clone(),
+                    }
+                    .text(),
                 ));
             }
         }
@@ -628,11 +667,12 @@ fn record_levels(entry: &mut Entry, result: &ProcessedResult) {
     let mut levels = Vec::with_capacity(result.lods.len());
     for lod in &result.lods {
         let stats = lod.model.stats;
-        let line = k::optimize_level(
-            f64::from(lod.level as u32),
-            stats.triangle_count as f64,
-            stats.vertex_count as f64,
-        );
+        let line = k::OptimizeLevel {
+            level: f64::from(lod.level as u32),
+            triangles: stats.triangle_count as f64,
+            vertices: stats.vertex_count as f64,
+        }
+        .text();
         // A target is a ceiling, so a level that stopped above it says so, and
         // what held it. The limit as the shortest text of its `f32`, as it was
         // given: widened to `f64` it would print `0.009999999776`.
@@ -644,20 +684,29 @@ fn record_levels(entry: &mut Entry, result: &ProcessedResult) {
                 stopped_by: Some(reason),
                 ..
             }) => match reason {
-                Shortfall::ErrorLimit => {
-                    k::optimize_level_held_by_limit(error_limit.to_string(), line, target as f64)
+                Shortfall::ErrorLimit => k::OptimizeLevelHeldByLimit {
+                    line,
+                    target: target as f64,
+                    limit: error_limit.to_string(),
                 }
-                Shortfall::Topology => k::optimize_level_held_by_seams(line, target as f64),
-                Shortfall::VolumeLimit => k::optimize_level_held_by_volume(
-                    percent(limits.max_volume_change),
+                .text(),
+                Shortfall::Topology => k::OptimizeLevelHeldBySeams {
                     line,
-                    target as f64,
-                ),
-                Shortfall::DistanceLimit => k::optimize_level_held_by_distance(
-                    percent(limits.max_distance),
+                    target: target as f64,
+                }
+                .text(),
+                Shortfall::VolumeLimit => k::OptimizeLevelHeldByVolume {
                     line,
-                    target as f64,
-                ),
+                    target: target as f64,
+                    limit: percent(limits.max_volume_change),
+                }
+                .text(),
+                Shortfall::DistanceLimit => k::OptimizeLevelHeldByDistance {
+                    line,
+                    target: target as f64,
+                    limit: percent(limits.max_distance),
+                }
+                .text(),
             },
             _ => line,
         };

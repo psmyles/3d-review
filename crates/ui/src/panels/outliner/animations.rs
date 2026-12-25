@@ -69,10 +69,16 @@ pub(super) fn animations_tab(ui: &mut egui::Ui, state: &mut UiState, model: &Mod
                 .of_file(file)
                 .first()
                 .map_or(0.0, AnimationClip::frame_rate_or_default);
-            egui::CollapsingHeader::new(keys::ui_outliner::clip_group(name, format!("{fps:.0}")))
-                .id_salt(("clip-file", file))
-                .default_open(true)
-                .show(ui, draw_rows);
+            egui::CollapsingHeader::new(
+                keys::ui_outliner::ClipGroup {
+                    file: name,
+                    fps: format!("{fps:.0}"),
+                }
+                .text(),
+            )
+            .id_salt(("clip-file", file))
+            .default_open(true)
+            .show(ui, draw_rows);
         } else {
             draw_rows(ui);
         }
@@ -131,7 +137,11 @@ fn clip_row(
     ui.painter().text(
         trailing.right_center(),
         egui::Align2::RIGHT_CENTER,
-        keys::ui_outliner::clip_summary(frames as f64, format!("{duration:.2}")),
+        keys::ui_outliner::ClipSummary {
+            frames: frames as f64,
+            duration: format!("{duration:.2}"),
+        }
+        .text(),
         egui::FontId::monospace(font::STATS),
         color::TEXT_MUTED,
     );
@@ -141,11 +151,12 @@ fn clip_row(
         Tip::new(name.to_owned())
             .describe(format!(
                 "{}\n{}",
-                keys::ui_outliner::clip_tooltip(
-                    frames as f64,
-                    format!("{fps:.0}"),
-                    format!("{duration:.2}"),
-                ),
+                keys::ui_outliner::ClipTooltip {
+                    frames: frames as f64,
+                    fps: format!("{fps:.0}"),
+                    duration: format!("{duration:.2}")
+                }
+                .text(),
                 review_localization::tr(keys::ui_outliner::CLIP_TOOLTIP_DESCRIPTION),
             ))
             .page(Page::Animation),

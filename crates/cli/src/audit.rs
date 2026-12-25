@@ -254,8 +254,16 @@ fn work(
     let count = subjects.len();
     if count > 0 {
         console::say(&match opening {
-            Opening::Profile(name) => k::audit_start(count as f64, name),
-            Opening::Rules(file) => k::audit_start_rules(count as f64, file),
+            Opening::Profile(name) => k::AuditStart {
+                count: count as f64,
+                profile: name,
+            }
+            .text(),
+            Opening::Rules(file) => k::AuditStartRules {
+                count: count as f64,
+                file,
+            }
+            .text(),
         });
     } else if args.staged {
         console::say(&tr(k::STAGED_NONE));
@@ -343,15 +351,24 @@ fn work(
     });
 
     if count > 0 {
-        console::say(&k::audit_done(tally.done as f64, report.failed() as f64));
+        console::say(
+            &k::AuditDone {
+                done: tally.done as f64,
+                failed: report.failed() as f64,
+            }
+            .text(),
+        );
     }
     if let FailOn::At(least) = args.fail_on
         && tally.flagged > 0
     {
-        console::warn(&k::audit_flagged(
-            tally.flagged as f64,
-            tr(severity(least)).into_owned(),
-        ));
+        console::warn(
+            &k::AuditFlagged {
+                count: tally.flagged as f64,
+                severity: tr(severity(least)).into_owned(),
+            }
+            .text(),
+        );
     }
     report.total("flagged", json!(tally.flagged));
     report.total("errors", json!(tally.found[Severity::Error.index()]));
@@ -372,7 +389,11 @@ fn load_rules(
     let rules = match RulesRepo::load(path) {
         Ok(rules) => rules,
         Err(error) => {
-            let problem = k::rules_unreadable(path.display().to_string(), error.error.to_string());
+            let problem = k::RulesUnreadable {
+                file: path.display().to_string(),
+                reason: error.error.to_string(),
+            }
+            .text();
             console::warn(&problem);
             report.problem(problem);
             if let Some(finding) = error.too_old(&tool()) {
@@ -421,10 +442,11 @@ fn say_finding(indent: &str, finding: &Finding) {
 }
 
 fn finding_lines(indent: &str, finding: &Finding) -> [Line; 2] {
-    let line = k::audit_finding(
-        tr(severity(audit_severity(finding.severity))).into_owned(),
-        finding.what.clone(),
-    );
+    let line = k::AuditFinding {
+        severity: tr(severity(audit_severity(finding.severity))).into_owned(),
+        text: finding.what.clone(),
+    }
+    .text();
     [
         Line::Warn(format!("{indent}{line}")),
         Line::Warn(format!("{indent}{}", finding.how)),
@@ -441,8 +463,13 @@ fn resolve_profile(choice: &ProfileChoice) -> Result<(AuditProfile, String), Str
             Ok((profile, sha256(saved.as_bytes())))
         }
         ProfileChoice::File(path) => {
-            let unreadable =
-                |reason: String| k::audit_profile_unreadable(path.display().to_string(), reason);
+            let unreadable = |reason: String| {
+                k::AuditProfileUnreadable {
+                    file: path.display().to_string(),
+                    reason,
+                }
+                .text()
+            };
             let bytes = std::fs::read(path).map_err(|error| unreadable(error.to_string()))?;
             let json = String::from_utf8_lossy(&bytes);
             let profile = envelope::from_json(&json)
@@ -572,7 +599,11 @@ impl Outcome {
     fn fail(&mut self, subject: &Subject, file: FileResult, problem: String) {
         self.lines.push(Line::Warn(format!(
             "  {}",
-            k::audit_failed(subject.label.clone(), problem.clone())
+            k::AuditFailed {
+                file: subject.label.clone(),
+                problem: problem.clone()
+            }
+            .text()
         )));
         self.end = End::Failed(file, problem);
     }
@@ -591,7 +622,11 @@ impl Outcome {
             return;
         };
         self.say(match &file.kind {
-            Some(kind) => k::audit_checked_as(kind.clone(), why.join("; ")),
+            Some(kind) => k::AuditCheckedAs {
+                kind: kind.clone(),
+                why: why.join("; "),
+            }
+            .text(),
             None => {
                 let id = file.category.as_deref().unwrap_or_default();
                 let name = review_audit::rule::catalog()
@@ -642,7 +677,11 @@ fn cached_line(finding: &Finding) -> String {
                 .unwrap_or(0);
             finding_line(rule, level, found)
         }
-        None => k::audit_finding(tr(severity(level)).into_owned(), finding.title.clone()),
+        None => k::AuditFinding {
+            severity: tr(severity(level)).into_owned(),
+            text: finding.title.clone(),
+        }
+        .text(),
     }
 }
 
@@ -805,10 +844,13 @@ fn verdict(run: &mut Run<'_>, subject: &Subject) -> Verdict {
     };
     let category = matched.category;
     if category.checker != crate::args::PROGRAM {
-        return Verdict::LeftOut(k::audit_other_tool(
-            category.category.clone(),
-            category.checker.clone(),
-        ));
+        return Verdict::LeftOut(
+            k::AuditOtherTool {
+                category: category.category.clone(),
+                checker: category.checker.clone(),
+            }
+            .text(),
+        );
     }
     let entry = FileResult::checked(path, &matched);
     let kind = matched.kind.map(|kind| kind.name.clone());

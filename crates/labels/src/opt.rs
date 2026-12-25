@@ -72,9 +72,11 @@ pub fn op_description(kind: &OpKind) -> Key {
 pub fn explain_opt_error(error: &OptError) -> String {
     match error {
         OptError::Unavailable => tr(k::OPT_UNAVAILABLE).into_owned(),
-        OptError::PresetVersion { found, supported } => {
-            k::preset_newer(f64::from(*found), f64::from(*supported))
+        OptError::PresetVersion { found, supported } => k::PresetNewer {
+            found: f64::from(*found),
+            supported: f64::from(*supported),
         }
+        .text(),
         // `ExportIncomplete` is deliberately absent: the viewer gives it a report
         // of its own that names every file the run did replace, and a one-line
         // summary here would say less.
@@ -95,9 +97,11 @@ pub fn explain_opt_warning(warning: &OptWarning) -> String {
         OptWarning::DeformDropped { detail } => k::warning_deform_dropped(detail.clone()),
         OptWarning::MeasureFailed { detail } => k::warning_measure_failed(detail.clone()),
         OptWarning::IndexFailed { detail } => k::warning_index_failed(detail.clone()),
-        OptWarning::OperationFailed { operation, detail } => {
-            k::warning_operation_failed(op_kind_name(operation), detail.clone())
+        OptWarning::OperationFailed { operation, detail } => k::WarningOperationFailed {
+            operation: op_kind_name(operation),
+            detail: detail.clone(),
         }
+        .text(),
         OptWarning::BakeBeforeSimplify => tr(k::WARNING_BAKE_BEFORE_SIMPLIFY).into_owned(),
         OptWarning::QuadsLostToSimplify => tr(k::WARNING_QUADS_LOST).into_owned(),
         OptWarning::ShrinkwrapBelowShapeChange => {
@@ -112,75 +116,114 @@ pub fn explain_opt_warning(warning: &OptWarning) -> String {
         OptWarning::NormalsKeptForBlendShapes { object } => {
             k::warning_normals_kept_for_blend_shapes(object.clone())
         }
-        OptWarning::NormalsFailed { object, detail } => {
-            k::warning_normals_failed(object.clone(), detail.clone())
+        OptWarning::NormalsFailed { object, detail } => k::WarningNormalsFailed {
+            object: object.clone(),
+            detail: detail.clone(),
         }
-        OptWarning::UnwrapFailed { object, detail } => {
-            k::warning_unwrap_failed(detail.clone(), object.clone())
+        .text(),
+        OptWarning::UnwrapFailed { object, detail } => k::WarningUnwrapFailed {
+            object: object.clone(),
+            detail: detail.clone(),
         }
+        .text(),
         OptWarning::UnwrapSeamAttributeMissing { object, attribute } => {
-            k::warning_unwrap_seam_attribute_missing(attribute.clone(), object.clone())
+            k::WarningUnwrapSeamAttributeMissing {
+                object: object.clone(),
+                attribute: attribute.clone(),
+            }
+            .text()
         }
         OptWarning::ShrinkwrapKeptDeforming { object } => {
             k::warning_shrinkwrap_kept_deforming(object.clone())
         }
         OptWarning::ShrinkwrapTooFewTriangles { object, triangles } => {
-            k::warning_shrinkwrap_too_few_triangles(object.clone(), count(*triangles))
+            k::WarningShrinkwrapTooFewTriangles {
+                object: object.clone(),
+                triangles: count(*triangles),
+            }
+            .text()
         }
-        OptWarning::ShrinkwrapEmptyField { object, resolution } => {
-            k::warning_shrinkwrap_empty_field(object.clone(), f64::from(*resolution))
+        OptWarning::ShrinkwrapEmptyField { object, resolution } => k::WarningShrinkwrapEmptyField {
+            object: object.clone(),
+            resolution: f64::from(*resolution),
         }
+        .text(),
         OptWarning::ShrinkwrapEmptyVoxels { object, resolution } => {
-            k::warning_shrinkwrap_empty_voxels(object.clone(), f64::from(*resolution))
+            k::WarningShrinkwrapEmptyVoxels {
+                object: object.clone(),
+                resolution: f64::from(*resolution),
+            }
+            .text()
         }
         OptWarning::HullKeptDeforming { object } => k::warning_hull_kept_deforming(object.clone()),
         OptWarning::HullFlat { object } => k::warning_hull_flat(object.clone()),
-        OptWarning::HullFailed { object, detail } => {
-            k::warning_hull_failed(detail.clone(), object.clone())
+        OptWarning::HullFailed { object, detail } => k::WarningHullFailed {
+            object: object.clone(),
+            detail: detail.clone(),
         }
+        .text(),
         OptWarning::HullBadPattern => tr(k::WARNING_HULL_BAD_PATTERN).into_owned(),
-        OptWarning::ShrinkwrapVoxelFailed { object, detail } => {
-            k::warning_shrinkwrap_voxel_failed(object.clone(), detail.clone())
+        OptWarning::ShrinkwrapVoxelFailed { object, detail } => k::WarningShrinkwrapVoxelFailed {
+            object: object.clone(),
+            detail: detail.clone(),
         }
-        OptWarning::ShrinkwrapFailed { object, detail } => {
-            k::warning_shrinkwrap_failed(object.clone(), detail.clone())
+        .text(),
+        OptWarning::ShrinkwrapFailed { object, detail } => k::WarningShrinkwrapFailed {
+            object: object.clone(),
+            detail: detail.clone(),
         }
+        .text(),
         OptWarning::ShrinkwrapResolutionLowered {
             object,
             requested,
             resolution,
-        } => k::warning_shrinkwrap_resolution_lowered(
-            object.clone(),
-            f64::from(*requested),
-            f64::from(*resolution),
-        ),
+        } => k::WarningShrinkwrapResolutionLowered {
+            object: object.clone(),
+            requested: f64::from(*requested),
+            resolution: f64::from(*resolution),
+        }
+        .text(),
         OptWarning::RemeshKeptDeforming { object } => {
             k::warning_remesh_kept_deforming(object.clone())
         }
         OptWarning::RemeshTooFewTriangles { object, triangles } => {
-            k::warning_remesh_too_few_triangles(object.clone(), count(*triangles))
+            k::WarningRemeshTooFewTriangles {
+                object: object.clone(),
+                triangles: count(*triangles),
+            }
+            .text()
         }
-        OptWarning::RemeshFailed { object, detail } => {
-            k::warning_remesh_failed(object.clone(), detail.clone())
+        OptWarning::RemeshFailed { object, detail } => k::WarningRemeshFailed {
+            object: object.clone(),
+            detail: detail.clone(),
         }
+        .text(),
         OptWarning::RemeshBudgetAboveInput {
             object,
             triangles,
             asked,
-        } => k::warning_remesh_budget_above_input(
-            object.clone(),
-            count(*triangles),
-            f64::from(*asked),
-        ),
-        OptWarning::RemeshEmpty { object } => k::warning_remesh_empty(object.clone()),
-        OptWarning::RemeshStubborn { object, parts } => {
-            k::warning_remesh_stubborn(object.clone(), count(*parts))
+        } => k::WarningRemeshBudgetAboveInput {
+            object: object.clone(),
+            triangles: count(*triangles),
+            asked: f64::from(*asked),
         }
+        .text(),
+        OptWarning::RemeshEmpty { object } => k::warning_remesh_empty(object.clone()),
+        OptWarning::RemeshStubborn { object, parts } => k::WarningRemeshStubborn {
+            parts: count(*parts),
+            object: object.clone(),
+        }
+        .text(),
         OptWarning::RemeshFewQuads {
             object,
             quads,
             faces,
-        } => k::warning_remesh_few_quads(object.clone(), count(*quads), count(*faces)),
+        } => k::WarningRemeshFewQuads {
+            quads: count(*quads),
+            object: object.clone(),
+            faces: count(*faces),
+        }
+        .text(),
     }
 }
 
@@ -212,7 +255,11 @@ pub fn explain_export_note(note: &ExportNote) -> String {
         ExportNote::UnplacedClusters {
             mesh,
             count: clusters,
-        } => k::note_unplaced_clusters(mesh.clone(), count(*clusters)),
+        } => k::NoteUnplacedClusters {
+            count: count(*clusters),
+            mesh: mesh.clone(),
+        }
+        .text(),
         ExportNote::NestedLayeredTextures { count: textures } => {
             k::note_nested_layered_textures(count(*textures))
         }
@@ -309,6 +356,38 @@ mod tests {
 
         let diagnostic = OptError::IndexCount(7);
         assert_eq!(explain_opt_error(&diagnostic), diagnostic.to_string());
+    }
+
+    /// Each value lands where the sentence means it: the object in the quotes,
+    /// the figure it has before the one that was asked for.
+    #[test]
+    fn a_warnings_values_are_in_their_places() {
+        let budget = explain_opt_warning(&OptWarning::RemeshBudgetAboveInput {
+            object: "Barrel".to_owned(),
+            triangles: 968,
+            asked: 5000,
+        });
+        assert!(
+            budget.contains("'Barrel' already has fewer faces (968) than the 5000 asked for"),
+            "{budget}"
+        );
+        let quads = explain_opt_warning(&OptWarning::RemeshFewQuads {
+            object: "Barrel".to_owned(),
+            quads: 40,
+            faces: 100,
+        });
+        assert!(
+            quads.contains("only 40 of 'Barrel' came back as quads (100 faces)"),
+            "{quads}"
+        );
+        let failed = explain_opt_warning(&OptWarning::RemeshFailed {
+            object: "Barrel".to_owned(),
+            detail: "it broke".to_owned(),
+        });
+        assert!(
+            failed.contains("'Barrel' was left as it is - it broke"),
+            "{failed}"
+        );
     }
 
     /// The catalog's words, not the library's, and every value handed over

@@ -40,7 +40,11 @@ fn work(common: &Common, bar: &Bar, report: &mut Report) {
             Err(problem) => {
                 console::warn(&format!(
                     "  {}",
-                    k::info_failed(model.label(), problem.clone())
+                    k::InfoFailed {
+                        file: model.label(),
+                        problem: problem.clone()
+                    }
+                    .text()
                 ));
                 report.add(Status::Failed, entry, Some(problem));
                 continue;
@@ -54,22 +58,24 @@ fn work(common: &Common, bar: &Bar, report: &mut Report) {
         let stats = model_data.stats;
         console::say(&format!(
             "  {}",
-            k::info_counts(
-                stats.gpu_vertex_count as f64,
-                stats.polygon_count as f64,
-                stats.triangle_count as f64,
-                stats.vertex_count as f64,
-            )
+            k::InfoCounts {
+                polygons: stats.polygon_count as f64,
+                triangles: stats.triangle_count as f64,
+                vertices: stats.vertex_count as f64,
+                gpu_vertices: stats.gpu_vertex_count as f64
+            }
+            .text()
         ));
         console::say(&format!(
             "  {}",
-            k::info_parts(
-                stats.bone_count as f64,
-                stats.clip_count as f64,
-                stats.draw_count as f64,
-                stats.material_count as f64,
-                stats.uv_set_count as f64,
-            )
+            k::InfoParts {
+                draws: stats.draw_count as f64,
+                materials: stats.material_count as f64,
+                uv_sets: stats.uv_set_count as f64,
+                bones: stats.bone_count as f64,
+                clips: stats.clip_count as f64
+            }
+            .text()
         ));
         // The stats card's Unit row: the file's authored unit, by its symbol
         // when it is a known one. A file that declares none has no row.
@@ -123,11 +129,12 @@ fn work(common: &Common, bar: &Bar, report: &mut Report) {
             let size = bounds.size();
             console::say(&format!(
                 "  {}",
-                k::info_size(
-                    format!("{:.4}", size.x),
-                    format!("{:.4}", size.y),
-                    format!("{:.4}", size.z),
-                )
+                k::InfoSize {
+                    x: format!("{:.4}", size.x),
+                    y: format!("{:.4}", size.y),
+                    z: format!("{:.4}", size.z)
+                }
+                .text()
             ));
         }
         entry.set(
@@ -165,7 +172,13 @@ fn work(common: &Common, bar: &Bar, report: &mut Report) {
         progress(1.0);
     }
     if count > 0 {
-        console::say(&k::info_done(done as f64, report.failed() as f64));
+        console::say(
+            &k::InfoDone {
+                done: done as f64,
+                failed: report.failed() as f64,
+            }
+            .text(),
+        );
     }
     report.total("polygons", json!(totals[0]));
     report.total("triangles", json!(totals[1]));

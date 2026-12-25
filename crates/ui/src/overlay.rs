@@ -744,10 +744,11 @@ fn draw_overlay_legend(
                 legend_row(
                     ui,
                     color::GHOST_XRAY,
-                    &crate::keys::ui_opt::legend_ghost(
-                        review_localization::tr(ghost.label()).into_owned(),
-                        ghost_style.into_owned(),
-                    ),
+                    &crate::keys::ui_opt::LegendGhost {
+                        side: review_localization::tr(ghost.label()).into_owned(),
+                        style: ghost_style.into_owned(),
+                    }
+                    .text(),
                 );
             }
         },

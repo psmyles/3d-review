@@ -188,7 +188,13 @@ impl Report {
         match written {
             Ok(()) => true,
             Err(reason) => {
-                crate::console::warn(&k::report_failed(path.display().to_string(), reason));
+                crate::console::warn(
+                    &k::ReportFailed {
+                        file: path.display().to_string(),
+                        reason,
+                    }
+                    .text(),
+                );
                 false
             }
         }

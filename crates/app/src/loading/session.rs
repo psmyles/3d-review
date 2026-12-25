@@ -233,9 +233,17 @@ impl App {
         self.set_window_title(Some(&label));
         let seconds = format_load_time(elapsed);
         self.notifications.success(if reload {
-            keys::app_notifications::reloaded(label, seconds)
+            keys::app_notifications::Reloaded {
+                file: label,
+                seconds,
+            }
+            .text()
         } else {
-            keys::app_notifications::loaded(label, seconds)
+            keys::app_notifications::Loaded {
+                file: label,
+                seconds,
+            }
+            .text()
         });
         // Its folder joins the watch, for Reload Changed Files.
         self.watch_file(path);
@@ -298,15 +306,21 @@ impl App {
         match attached.as_slice() {
             [] => {}
             [_] => {
-                self.notifications
-                    .success(keys::app_notifications::attached(clips as f64, last_label));
+                self.notifications.success(
+                    keys::app_notifications::Attached {
+                        clips: clips as f64,
+                        file: last_label,
+                    }
+                    .text(),
+                );
             }
-            several => self
-                .notifications
-                .success(keys::app_notifications::attached_files(
-                    clips as f64,
-                    several.len() as f64,
-                )),
+            several => self.notifications.success(
+                keys::app_notifications::AttachedFiles {
+                    clips: clips as f64,
+                    count: several.len() as f64,
+                }
+                .text(),
+            ),
         }
         attached
     }
@@ -329,7 +343,11 @@ impl App {
             .unwrap_or_default();
         self.notifications.report(
             NoticeKind::Warning,
-            keys::app_notifications::attached_mismatch(file_label(path), model_label),
+            keys::app_notifications::AttachedMismatch {
+                file: file_label(path),
+                model: model_label,
+            }
+            .text(),
             lines,
         );
     }
@@ -375,10 +393,11 @@ impl App {
                     LeftOut::SecondModel => {
                         keys::app_notifications::not_loaded_second_model(file_label(path))
                     }
-                    LeftOut::NoMatch => keys::app_notifications::not_loaded_no_match(
-                        file_label(path),
-                        model.clone(),
-                    ),
+                    LeftOut::NoMatch => keys::app_notifications::NotLoadedNoMatch {
+                        file: file_label(path),
+                        model: model.clone(),
+                    }
+                    .text(),
                 }
             })
             .collect();

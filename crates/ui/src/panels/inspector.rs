@@ -604,11 +604,12 @@ fn node_inspector(ui: &mut egui::Ui, state: &mut UiState, model: &ModelData, ind
         crate::widgets::value_row(
             ui,
             Tip::new(keys::ui_inspector::POSITION).page(Page::OutlinerInspector),
-            keys::ui_inspector::position_value(
-                format!("{:.3}", position.x),
-                format!("{:.3}", position.y),
-                format!("{:.3}", position.z),
-            ),
+            keys::ui_inspector::PositionValue {
+                x: format!("{:.3}", position.x),
+                y: format!("{:.3}", position.y),
+                z: format!("{:.3}", position.z),
+            }
+            .text(),
         );
 
         // Skinned-mesh rows: the skinning method the file declared (the viewer

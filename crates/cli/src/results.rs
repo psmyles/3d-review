@@ -228,10 +228,13 @@ impl ResultsOut {
         match results.write(&path) {
             Ok(()) => true,
             Err(error) => {
-                crate::console::warn(&k::results_failed(
-                    path.display().to_string(),
-                    error.to_string(),
-                ));
+                crate::console::warn(
+                    &k::ResultsFailed {
+                        file: path.display().to_string(),
+                        reason: error.to_string(),
+                    }
+                    .text(),
+                );
                 false
             }
         }

@@ -1196,10 +1196,13 @@ fn aud_segment(ui: &mut egui::Ui, state: &mut UiState) {
     let tooltip = if state.aud.running {
         Tip::new(crate::keys::ui_audit::BUBBLE_RUNNING)
     } else {
-        Tip::new(crate::keys::ui_audit::bubble(
-            f64::from(errors),
-            f64::from(warnings),
-        ))
+        Tip::new(
+            crate::keys::ui_audit::Bubble {
+                errors: f64::from(errors),
+                warnings: f64::from(warnings),
+            }
+            .text(),
+        )
         .describe(crate::keys::ui_audit::BUBBLE_DESCRIPTION)
     };
     if tip(response, tooltip.page(Page::AudIndex)).clicked() {

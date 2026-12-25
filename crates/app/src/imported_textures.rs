@@ -206,17 +206,20 @@ impl App {
             .first()
             .map(|path| file_label(path))
             .unwrap_or_default();
-        let lines =
-            missing
-                .iter()
-                .map(|name| keys::app_notifications::texture_not_found(name.clone()))
-                .chain(unreadable.into_iter().map(|(name, detail)| {
-                    keys::app_notifications::texture_unreadable(detail, name)
-                }))
-                .collect();
+        let lines = missing
+            .iter()
+            .map(|name| keys::app_notifications::texture_not_found(name.clone()))
+            .chain(unreadable.into_iter().map(|(name, detail)| {
+                keys::app_notifications::TextureUnreadable { file: name, detail }.text()
+            }))
+            .collect();
         self.notifications.report(
             NoticeKind::Warning,
-            keys::app_notifications::textures_not_loaded(count as f64, model),
+            keys::app_notifications::TexturesNotLoaded {
+                count: count as f64,
+                model,
+            }
+            .text(),
             lines,
         );
     }

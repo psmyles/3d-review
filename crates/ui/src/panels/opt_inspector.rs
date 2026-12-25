@@ -817,9 +817,11 @@ fn existing_uvs_row(ui: &mut egui::Ui, reference: &mut Option<u32>, model: &Mode
     let name = |set: Option<u32>| -> String {
         match set {
             None => review_localization::tr(keys::ui_opt::UNWRAP_EXISTING_NONE).into_owned(),
-            Some(set) => {
-                keys::ui_opt::unwrap_uv_set(f64::from(set), model.uv_set_label(set as usize))
+            Some(set) => keys::ui_opt::UnwrapUvSet {
+                index: f64::from(set),
+                name: model.uv_set_label(set as usize),
             }
+            .text(),
         }
     };
     let mut choices: Vec<Option<u32>> = std::iter::once(None).chain((0..count).map(Some)).collect();
@@ -856,7 +858,11 @@ fn uv_set_row(
     let count = (model.stats.uv_set_count as u32).min(UV_SET_MAX + 1);
     let name = |set: u32| -> String {
         if set < count {
-            keys::ui_opt::unwrap_uv_set(f64::from(set), model.uv_set_label(set as usize))
+            keys::ui_opt::UnwrapUvSet {
+                index: f64::from(set),
+                name: model.uv_set_label(set as usize),
+            }
+            .text()
         } else {
             keys::ui_opt::unwrap_new_uv_set(f64::from(set))
         }

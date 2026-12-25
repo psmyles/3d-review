@@ -76,17 +76,19 @@ fn progress_message(progress: OptProgress<'_>) -> String {
         None => review_localization::tr(stage_name(progress.stage)).into_owned(),
     };
     match (progress.object, progress.total) {
-        (Some(object), total) if total > 0 => keys::app_notifications::opt_stage_object(
-            f64::from(progress.done + 1),
-            object.to_owned(),
+        (Some(object), total) if total > 0 => keys::app_notifications::OptStageObject {
             stage,
-            f64::from(total),
-        ),
-        (None, total) if total > 0 => keys::app_notifications::opt_stage_count(
-            f64::from(progress.done + 1),
+            object: object.to_owned(),
+            done: f64::from(progress.done + 1),
+            total: f64::from(total),
+        }
+        .text(),
+        (None, total) if total > 0 => keys::app_notifications::OptStageCount {
             stage,
-            f64::from(total),
-        ),
+            done: f64::from(progress.done + 1),
+            total: f64::from(total),
+        }
+        .text(),
         _ => keys::app_notifications::opt_stage(stage),
     }
 }

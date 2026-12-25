@@ -235,7 +235,11 @@ pub(crate) fn texture_stat_rows(entry: &TexturePoolEntry) -> [(Tip, String); 5] 
         row(TexStatRow::Format, entry.format_label()),
         row(
             TexStatRow::Dimension,
-            keys::ui_stats::tex_dimension_value(f64::from(image.width), f64::from(image.height)),
+            keys::ui_stats::TexDimensionValue {
+                width: f64::from(image.width),
+                height: f64::from(image.height),
+            }
+            .text(),
         ),
         row(TexStatRow::Channels, channel_label(image.source_channels)),
         row(TexStatRow::BitDepth, bits.to_string()),

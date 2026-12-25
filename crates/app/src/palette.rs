@@ -174,11 +174,13 @@ impl App {
             Ok(colors) => {
                 log::info!("palette {}: {} entries", path.display(), colors.len());
                 if announce {
-                    self.notifications
-                        .success(keys::app_notifications::palette_loaded(
-                            colors.len() as f64,
-                            label,
-                        ));
+                    self.notifications.success(
+                        keys::app_notifications::PaletteLoaded {
+                            file: label,
+                            count: colors.len() as f64,
+                        }
+                        .text(),
+                    );
                 }
                 self.ui.vertex_colors.palette = colors;
                 self.ui.vertex_colors.palette_file = Some(path.to_path_buf());
@@ -208,7 +210,7 @@ impl App {
                     }
                 };
                 self.notifications
-                    .error(keys::app_notifications::palette_not_read(label, why));
+                    .error(keys::app_notifications::PaletteNotRead { file: label, why }.text());
             }
         }
         self.redraw.requested = true;

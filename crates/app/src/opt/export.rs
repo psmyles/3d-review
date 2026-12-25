@@ -183,12 +183,17 @@ impl App {
                             .into_owned()
                     });
                 let title = if files > 1 {
-                    keys::app_notifications::exported_many(
-                        files as f64,
-                        report.triangle_count as f64,
-                    )
+                    keys::app_notifications::ExportedMany {
+                        files: files as f64,
+                        triangles: report.triangle_count as f64,
+                    }
+                    .text()
                 } else {
-                    keys::app_notifications::exported_one(name, report.triangle_count as f64)
+                    keys::app_notifications::ExportedOne {
+                        file: name,
+                        triangles: report.triangle_count as f64,
+                    }
+                    .text()
                 };
                 // The notes describe the genuine losses (a level written as
                 // triangles because a simplify rebuilt it, an animation target
@@ -218,10 +223,13 @@ impl App {
                 reason,
             }) => {
                 log::error!("FBX export incomplete at {}: {reason}", failed.display());
-                let mut lines = vec![keys::app_notifications::export_incomplete_file(
-                    crate::loading::file_label(&failed),
-                    reason.clone(),
-                )];
+                let mut lines = vec![
+                    keys::app_notifications::ExportIncompleteFile {
+                        file: crate::loading::file_label(&failed),
+                        reason: reason.clone(),
+                    }
+                    .text(),
+                ];
                 if replaced.is_empty() {
                     lines.push(
                         review_localization::tr(keys::app_notifications::EXPORT_NOTHING_CHANGED)

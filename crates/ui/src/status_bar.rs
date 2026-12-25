@@ -435,7 +435,11 @@ fn uv_set_picker(ui: &mut egui::Ui, state: &mut UiState, width: f32) {
     let count = (level_sets.max(state.uv_sets.len()) as u32).max(shown + 1);
     let name = |set: u32| -> String {
         match state.uv_sets.get(set as usize) {
-            Some(label) => keys::ui_status_bar::uv_set(f64::from(set), label.clone()),
+            Some(label) => keys::ui_status_bar::UvSet {
+                index: f64::from(set),
+                name: label.clone(),
+            }
+            .text(),
             None => keys::ui_status_bar::uv_set_unnamed(f64::from(set)),
         }
     };
