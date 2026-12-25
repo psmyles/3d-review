@@ -101,6 +101,10 @@ labels-opt-warning-bake-before-simplify =
     Bake AO runs before a simplifier, so the baked occlusion describes the pre-simplified
     geometry. Move the bake below the simplifier - or below Generate LODs to bake every
     level.
+labels-opt-warning-wear-before-simplify =
+    Bake Edge Wear runs before a simplifier, so the wear sits on edges the simplified model
+    may no longer have. Move the bake below the simplifier - or below Generate LODs to bake
+    every level.
 labels-opt-warning-quads-lost =
     A simplifier runs after Remesh and rebuilds its faces as triangles, so the quads it
     produced are lost. Move Remesh below the simplifier to keep them.
@@ -156,6 +160,10 @@ labels-opt-warning-hull-bad-pattern =
 labels-opt-warning-shrinkwrap-resolution-lowered =
     Shrinkwrap: '{ $object }' would need more memory than a wrap is worth at resolution
     { $requested }, so it ran at { $resolution } instead.
+labels-opt-warning-shrinkwrap-heavy-scene =
+    Shrinkwrap makes about { $millions } million triangles from these { $objects } objects.
+    That takes a while and a lot of memory. Lower Detail, or set Triangles to a share or a
+    count.
 labels-opt-warning-remesh-kept-deforming =
     Remesh: '{ $object }' is skinned or has blend shapes, so it was left as it is.
     Remeshing rebuilds the surface from scratch, and no skin weight authored against the

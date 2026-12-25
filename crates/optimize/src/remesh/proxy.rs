@@ -60,8 +60,6 @@ pub(crate) fn build(pieces: &[&Submesh]) -> Proxy {
         let mut local: Vec<u32> = Vec::with_capacity(piece.vertices.len());
         for vertex in &piece.vertices {
             let key = position_key(vertex.position);
-            // Incremental rather than through `weld::weld`, because the
-            // renumbering is per piece and the hash map spans them all.
             let next = (positions.len() / 3) as u32;
             let slot = *slot_of.entry(key).or_insert_with(|| {
                 positions.extend_from_slice(&[

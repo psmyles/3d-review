@@ -277,7 +277,7 @@ fn corners(model: &ModelData, triangle: &[u32]) -> [Vec3; 3] {
 
 /// The shading normal at `weights` within a triangle: its corners' normals
 /// interpolated, or the face's own where those cancel out.
-fn normal_at(model: &ModelData, triangle: &[u32], weights: Vec3) -> Vec3 {
+pub(crate) fn normal_at(model: &ModelData, triangle: &[u32], weights: Vec3) -> Vec3 {
     let normal = [0, 1, 2]
         .iter()
         .map(|&corner| model.vertices[triangle[corner] as usize].normal * weights[corner])

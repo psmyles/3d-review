@@ -32,19 +32,22 @@
 //! [`grid`] is the lattice and its block-sparse storage, [`winding`] the inside
 //! test, [`voxel`] one lattice point's value as a pure function of where it is,
 //! [`sdf`] the pass that decides which blocks exist and fills them, and [`mc`]
-//! the extraction. The attribute transfer and the per-material split are
-//! [`crate::remesh`]'s, unchanged.
+//! the extraction. [`remesher`] is the other method, meshoptimizer's. How many
+//! triangles either may make is [`density`]'s. The attribute transfer and the
+//! per-material split are [`crate::remesh`]'s, unchanged.
 
 use review_model::{Bvh, ModelData, Vertex};
 
 use crate::cancel::{CancelToken, cancelled};
 use crate::notice::OptWarning;
+use crate::process::OptProgress;
 use crate::remesh::nodes::{self, NodeOutcome, Outcomes, ThreadBudget};
 use crate::remesh::{self, proxy};
 use crate::stack::{OpInstance, OpKind, OptStack, ShrinkwrapMethod, ShrinkwrapParams};
 use crate::submesh::Submesh;
 use crate::{OptError, Warnings};
 
+mod density;
 mod grid;
 mod mc;
 mod remesher;
@@ -106,6 +109,17 @@ pub(crate) fn shrinkwrap_submeshes(
         });
     }
 
+    // Known from the surfaces and the resolution alone, so it is said now, with
+    // the run still worth stopping, and not beside a result that took minutes.
+    let triangles = jobs
+        .iter()
+        .map(|job| density::forecast(&job.pieces, &job.params))
+        .sum();
+    if let Some(warning) = density::heavy_scene(jobs.len(), triangles) {
+        run.report(OptProgress::warning(&op.kind, &warning));
+        warnings.push(warning);
+    }
+
     // One object per core, each result parked in its own slot so the warning
     // and piece order stay the stack's rather than the scheduler's.
     let mut outcomes = Outcomes::new(jobs.len());
@@ -156,8 +170,8 @@ struct WrapJob<'a> {
 /// explanation).
 ///
 /// The two methods differ only in how they extract the shell; keeping the
-/// largest piece, projecting the attributes back and splitting by material are
-/// the same for both.
+/// largest piece, reducing it, projecting the attributes back and splitting by
+/// material are the same for both.
 fn wrap_node(
     pieces: &[&Submesh],
     params: &ShrinkwrapParams,
@@ -179,9 +193,15 @@ fn wrap_node(
     }
 
     let (mut surface, resolution) = match params.method {
-        ShrinkwrapMethod::Winding => {
-            distance_field_surface(&proxy, params, name, warnings, budget.now(), cancel)?
-        }
+        ShrinkwrapMethod::Winding => distance_field_surface(
+            &proxy,
+            params,
+            name,
+            warnings,
+            budget.now(),
+            density::MAX_TRIANGLES,
+            cancel,
+        )?,
         ShrinkwrapMethod::Voxel => remesher::extract(&proxy, params, name, warnings, cancel)?,
     };
     if cancelled(cancel) {
@@ -190,10 +210,8 @@ fn wrap_node(
     if params.keep_largest_shell {
         mc::keep_largest_shell(&mut surface);
     }
-    if params.method == ShrinkwrapMethod::Voxel
-        && let Some(target) = remesher::target_triangles(&proxy, params)
-    {
-        remesher::reduce(&mut surface, target, params.voxel_regularize);
+    if let Some(target) = density::target_triangles(proxy.source_triangles, params) {
+        density::reduce(&mut surface, target, params.regularize);
     }
     let empty = |object: String| match params.method {
         ShrinkwrapMethod::Winding => OptWarning::ShrinkwrapEmptyField { object, resolution },
@@ -257,32 +275,20 @@ fn wrap_node(
 /// sign is the generalized winding number, re-extracted by marching
 /// tetrahedra. Returns it with the resolution it actually ran at, or `None`
 /// when the run was cancelled part way.
+///
+/// The resolution is halved until the lattice is one a machine can hold and the
+/// shell read off it is at most `max_triangles`, which only extracting it can
+/// say. Halving divides the lattice by eight and the shell by four, so this
+/// converges in a step or two whatever was asked for.
 fn distance_field_surface(
     proxy: &proxy::Proxy,
     params: &ShrinkwrapParams,
     name: &str,
     warnings: &mut Warnings,
     threads: usize,
+    max_triangles: usize,
     cancel: Option<&CancelToken>,
 ) -> Option<(mc::Surface, u32)> {
-    // A lattice fine enough to be asked for but small enough to hold. Halving
-    // the resolution divides the point count by eight, so this converges in a
-    // step or two whatever was asked for.
-    let mut resolution = params.resolution.clamp(16, 1024);
-    let mut desc = grid::GridDesc::cover(proxy.bounds, resolution, params.offset);
-    let requested = resolution;
-    while desc.point_count() > grid::MAX_POINTS && resolution > 16 {
-        resolution = (resolution / 2).max(16);
-        desc = grid::GridDesc::cover(proxy.bounds, resolution, params.offset);
-    }
-    if resolution != requested {
-        warnings.push(OptWarning::ShrinkwrapResolutionLowered {
-            object: name.to_string(),
-            requested,
-            resolution,
-        });
-    }
-
     // The proxy as something the hierarchies can be queried against. Positions
     // only: the sign and the distance are all the field reads, and the
     // attributes come back afterwards from the *unwelded* source.
@@ -302,16 +308,40 @@ fn distance_field_surface(
         return None;
     }
 
-    let field = sdf::build(
-        desc,
-        &sampled,
-        &bvh,
-        &winding,
-        params.offset,
-        threads,
-        cancel,
-    )?;
-    Some((mc::extract(&field, cancel)?, resolution))
+    let requested = params.resolution.clamp(density::RESOLUTION_FLOOR, 1024);
+    let mut resolution = requested;
+    let surface = loop {
+        let lowest = resolution == density::RESOLUTION_FLOOR;
+        let desc = grid::GridDesc::cover(proxy.bounds, resolution, params.offset);
+        if lowest || desc.point_count() <= grid::MAX_POINTS {
+            let field = sdf::build(
+                desc,
+                &sampled,
+                &bvh,
+                &winding,
+                params.offset,
+                threads,
+                cancel,
+            )?;
+            // There is nothing coarser to fall back to from the lowest one, so
+            // it is kept whatever comes out.
+            let limit = if lowest { usize::MAX } else { max_triangles };
+            match mc::extract(&field, limit, cancel) {
+                Ok(surface) => break surface,
+                Err(mc::Stopped::Cancelled) => return None,
+                Err(mc::Stopped::TooDense) => {}
+            }
+        }
+        resolution = (resolution / 2).max(density::RESOLUTION_FLOOR);
+    };
+    if resolution != requested {
+        warnings.push(OptWarning::ShrinkwrapResolutionLowered {
+            object: name.to_string(),
+            requested,
+            resolution,
+        });
+    }
+    Some((surface, resolution))
 }
 
 #[cfg(test)]
@@ -321,6 +351,7 @@ mod tests {
     use review_model::demo_cube_model;
 
     use super::*;
+    use crate::stack::ShellTarget;
     use crate::submesh::partition;
 
     /// The demo cube, subdivided enough to be past [`MIN_INPUT_TRIANGLES`].
@@ -452,7 +483,7 @@ mod tests {
         }
     }
 
-    fn voxel(resolution: u32, target: crate::stack::VoxelTarget) -> ShrinkwrapParams {
+    fn voxel(resolution: u32, target: ShellTarget) -> ShrinkwrapParams {
         let mut params = ShrinkwrapParams {
             voxel_resolution: resolution,
             voxel_target: target,
@@ -501,7 +532,7 @@ mod tests {
         let pieces = cube_pieces();
         let borrowed: Vec<&Submesh> = pieces.iter().collect();
         let mut warnings = Warnings::default();
-        let params = voxel(32, crate::stack::VoxelTarget::Keep);
+        let params = voxel(32, ShellTarget::Keep);
         let wrapped = wrap_node(
             &borrowed,
             &params,
@@ -536,42 +567,193 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_voxel_wrap_reduces_to_its_target_before_the_attributes_return() {
+    /// Both methods at `resolution`, reduced to `target`.
+    fn both_methods(resolution: u32, target: ShellTarget) -> [ShrinkwrapParams; 2] {
+        [
+            ShrinkwrapParams {
+                resolution,
+                winding_target: target,
+                ..ShrinkwrapParams::default()
+            },
+            voxel(resolution, target),
+        ]
+    }
+
+    /// The triangles `params` wraps the cube into, and the pieces they are in.
+    fn wrap_cube(params: &ShrinkwrapParams) -> (usize, Vec<Submesh>) {
         let pieces = cube_pieces();
         let borrowed: Vec<&Submesh> = pieces.iter().collect();
         let mut warnings = Warnings::default();
-        let full = wrap_node(
+        let wrapped = wrap_node(
             &borrowed,
-            &voxel(64, crate::stack::VoxelTarget::Keep),
+            params,
             "cube",
             &mut warnings,
             None,
             &ThreadBudget::fixed(4),
         )
-        .expect("wraps");
-        let full_count: usize = full.iter().map(Submesh::triangle_count).sum();
+        .expect("the cube wraps");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        (wrapped.iter().map(Submesh::triangle_count).sum(), wrapped)
+    }
 
+    #[test]
+    fn either_methods_shell_reduces_to_its_target_before_the_attributes_return() {
+        let whole = both_methods(64, ShellTarget::Keep);
+        let reduced = both_methods(64, ShellTarget::Triangles);
+        for (whole, reduced) in whole.into_iter().zip(reduced) {
+            let (full_count, _) = wrap_cube(&whole);
+            let (count, pieces) = wrap_cube(&ShrinkwrapParams {
+                target_triangles: 200,
+                ..reduced
+            });
+            let method = whole.method;
+            assert!(full_count > 400, "{method:?}: dense: {full_count}");
+            assert!(
+                (180..=220).contains(&count),
+                "{method:?}: the reduction lands on its target: {count}"
+            );
+            assert_balanced(&pieces);
+        }
+    }
+
+    /// The figure a run is warned by is about what the wrap goes on to make,
+    /// and never more than the target it is reduced to.
+    #[test]
+    fn a_forecast_is_about_what_the_wrap_makes() {
+        let pieces = cube_pieces();
+        let borrowed: Vec<&Submesh> = pieces.iter().collect();
+        for resolution in [32, 64] {
+            for params in both_methods(resolution, ShellTarget::Keep) {
+                let told = density::forecast(&borrowed, &params);
+                let (made, _) = wrap_cube(&params);
+                let ratio = told as f64 / made as f64;
+                assert!(
+                    (0.7..1.4).contains(&ratio),
+                    "{:?} at {resolution}: told {told}, made {made}",
+                    params.method
+                );
+            }
+            for params in both_methods(resolution, ShellTarget::Triangles) {
+                assert_eq!(
+                    density::forecast(&borrowed, &params),
+                    params.target_triangles as usize
+                );
+            }
+        }
+    }
+
+    /// A shell past the most triangles an object may have is made again at half
+    /// the resolution, and the run says so. At the lowest one there is nothing
+    /// left to lower, so what comes out is kept.
+    #[test]
+    fn a_distance_field_shell_past_its_limit_comes_back_coarser() {
+        let pieces = cube_pieces();
+        let borrowed: Vec<&Submesh> = pieces.iter().collect();
+        let proxy = proxy::build(&borrowed);
         let params = ShrinkwrapParams {
-            voxel_triangles: 200,
-            ..voxel(64, crate::stack::VoxelTarget::Triangles)
+            resolution: 64,
+            ..ShrinkwrapParams::default()
         };
-        let reduced = wrap_node(
-            &borrowed,
-            &params,
-            "cube",
-            &mut warnings,
-            None,
-            &ThreadBudget::fixed(4),
-        )
-        .expect("wraps");
-        let count: usize = reduced.iter().map(Submesh::triangle_count).sum();
-        assert!(full_count > 400, "the raw shell is dense: {full_count}");
-        assert!(
-            (180..=220).contains(&count),
-            "the reduction lands on its target: {count}"
+        let wrap = |max_triangles: usize| {
+            let mut warnings = Warnings::default();
+            let (surface, resolution) = distance_field_surface(
+                &proxy,
+                &params,
+                "cube",
+                &mut warnings,
+                4,
+                max_triangles,
+                None,
+            )
+            .expect("the cube has a surface");
+            (surface.triangle_count(), resolution, warnings.into_vec())
+        };
+
+        let (whole, resolution, warnings) = wrap(usize::MAX);
+        assert_eq!((resolution, warnings.as_slice()), (64, [].as_slice()));
+        assert_eq!(
+            wrap(whole),
+            (whole, 64, Vec::new()),
+            "at the limit is within it"
         );
-        assert_balanced(&reduced);
+
+        let (lowered, resolution, warnings) = wrap(whole - 1);
+        assert!(lowered < whole, "{lowered} of {whole}");
+        assert_eq!(resolution, 32);
+        assert_eq!(
+            warnings,
+            [OptWarning::ShrinkwrapResolutionLowered {
+                object: "cube".to_owned(),
+                requested: 64,
+                resolution: 32,
+            }]
+        );
+
+        let (least, resolution, _) = wrap(1);
+        assert_eq!(resolution, density::RESOLUTION_FLOOR);
+        assert!(least > 1, "the coarsest shell is kept whole");
+    }
+
+    /// Objects each within what one may have, and together far past it: the run
+    /// says so before it wraps the first of them, in time to be stopped, and
+    /// lists it with its other warnings.
+    #[test]
+    fn a_heavy_scene_is_told_before_any_object_is_wrapped() {
+        use std::cell::{Cell, RefCell};
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        let model = demo_cube_model();
+        let cube = cube_pieces();
+        let params = ShrinkwrapParams {
+            resolution: 512,
+            ..ShrinkwrapParams::default()
+        };
+        let mut stack = OptStack::default();
+        stack.push_op(OpKind::Shrinkwrap(params));
+        let scene = |objects: u32| -> Vec<Submesh> {
+            (0..objects)
+                .flat_map(|node| {
+                    cube.iter().cloned().map(move |mut piece| {
+                        piece.node = node;
+                        piece
+                    })
+                })
+                .collect()
+        };
+        let alone: usize = density::forecast(&cube.iter().collect::<Vec<_>>(), &params);
+        assert!(density::heavy_scene(1, alone).is_none(), "{alone}");
+
+        let generation = Arc::new(AtomicU64::new(1));
+        let cancel = CancelToken::new(Arc::clone(&generation), 1);
+        let told = RefCell::new(Vec::new());
+        let landed = Cell::new(0);
+        let sink = |progress: OptProgress<'_>| {
+            if let Some(warning) = progress.warning {
+                told.borrow_mut().push(warning.clone());
+                generation.store(2, Ordering::Relaxed);
+            } else if progress.object.is_some() {
+                landed.set(landed.get() + 1);
+            }
+        };
+        let mut warnings = Warnings::default();
+        shrinkwrap_submeshes(
+            &mut scene(2),
+            &stack.ops[0],
+            &stack,
+            &model,
+            &mut warnings,
+            &crate::process::RunContext::new(&sink, Some(&cancel)),
+        );
+
+        let expected = [OptWarning::ShrinkwrapHeavyScene {
+            objects: 2,
+            millions: 6,
+        }];
+        assert_eq!(told.into_inner(), expected);
+        assert_eq!(landed.get(), 0, "nothing was wrapped before it was told");
+        assert_eq!(warnings.into_vec(), expected);
     }
 
     #[test]
@@ -582,10 +764,7 @@ mod tests {
         let borrowed: Vec<&Submesh> = pieces.iter().collect();
         let mut warnings = Warnings::default();
         let token = CancelToken::new(Arc::new(AtomicU64::new(2)), 1);
-        for params in [
-            ShrinkwrapParams::default(),
-            voxel(32, crate::stack::VoxelTarget::Keep),
-        ] {
+        for params in [ShrinkwrapParams::default(), voxel(32, ShellTarget::Keep)] {
             assert!(
                 wrap_node(
                     &borrowed,

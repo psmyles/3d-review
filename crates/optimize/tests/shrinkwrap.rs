@@ -7,23 +7,22 @@
 
 #![cfg(has_meshopt)]
 
+use glam::{Quat, Vec3};
 use review_model::ModelData;
 use review_optimize::{
-    OpKind, OptStack, OptWarning, RemeshDensity, RemeshParams, ShrinkwrapMethod, ShrinkwrapParams,
-    VoxelTarget,
+    OpKind, OptStack, OptWarning, RemeshDensity, RemeshParams, ShellTarget, ShrinkwrapMethod,
+    ShrinkwrapParams,
 };
 
 mod common;
+mod shapes;
 
 use common::{fixture, run};
 
 /// Every fixture this suite loads.
 ///
 /// The broken wall is the real-asset kitbash: 94 separate chunks, each its own
-/// node, with no one surface to walk across them. It stands in for the ammo
-/// crate and crystal cluster this suite was written against, both removed from
-/// the repository. The winding wrap's closed-shell check runs on
-/// [`interpenetrating_boxes`] instead; see there.
+/// node, with no one surface to walk across them.
 const FIXTURES: [&str; 3] = [KITBASH, "monkey.fbx", SKINNED];
 
 /// The many-part fixture.
@@ -101,148 +100,21 @@ fn every_fixture_the_suite_loads_exists() {
     }
 }
 
-/// A kitbash built in code: one object of four boxes pushed into one another,
-/// plus a fifth standing clear of the pile, every face corner its own vertex as
-/// import lays a mesh out.
-///
-/// The closed-shell check runs on this rather than on [`KITBASH`]: the default
-/// (winding) wrap of the broken wall leaves a handful of edges used twice the
-/// same way on two of its chunks, which is a defect of the operation on that
-/// input and is reported, not tested around.
-fn interpenetrating_boxes() -> ModelData {
-    use glam::{Mat4, Vec2, Vec3, Vec4};
-    use review_model::{
-        LocalTransform, ModelStats, NodeKind, SceneNode, TopologyFace, TriangleData, Vertex,
-    };
+/// One object made of axis-aligned boxes, each given by its two corners.
+fn one_object_of(parts: &[(Vec3, Vec3)]) -> ModelData {
+    common::boxes(&[("Kitbash", parts)])
+}
 
-    let boxes = [
+/// A kitbash built in code: one object of four boxes pushed into one another,
+/// plus a fifth standing clear of the pile.
+fn interpenetrating_boxes() -> ModelData {
+    one_object_of(&[
         (Vec3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 0.6, 0.8)),
         (Vec3::new(0.7, 0.3, 0.2), Vec3::new(1.5, 1.4, 0.7)),
         (Vec3::new(-0.3, 0.4, 0.5), Vec3::new(0.4, 0.9, 1.3)),
         (Vec3::new(0.2, -0.2, -0.3), Vec3::new(0.9, 0.2, 0.3)),
         (Vec3::new(2.0, 0.0, 0.0), Vec3::new(2.4, 0.4, 0.4)),
-    ];
-    let mut model = ModelData {
-        name: "Kitbash".to_owned(),
-        nodes: vec![SceneNode {
-            name: "Kitbash".to_owned(),
-            parent: None,
-            mesh_part: Some(0),
-            source_vertex_count: boxes.len() * 8,
-            transform: Mat4::IDENTITY,
-            rest_local: LocalTransform::IDENTITY,
-            kind: NodeKind::Mesh,
-            bone: None,
-        }],
-        triangles: TriangleData::default(),
-        ..ModelData::default()
-    };
-    for (min, max) in boxes {
-        let corner = |x: bool, y: bool, z: bool| {
-            Vec3::new(
-                if x { max.x } else { min.x },
-                if y { max.y } else { min.y },
-                if z { max.z } else { min.z },
-            )
-        };
-        // Each face as four corners wound counter-clockwise seen from outside.
-        let faces = [
-            (
-                Vec3::X,
-                [
-                    (true, false, false),
-                    (true, true, false),
-                    (true, true, true),
-                    (true, false, true),
-                ],
-            ),
-            (
-                Vec3::NEG_X,
-                [
-                    (false, false, false),
-                    (false, false, true),
-                    (false, true, true),
-                    (false, true, false),
-                ],
-            ),
-            (
-                Vec3::Y,
-                [
-                    (false, true, false),
-                    (false, true, true),
-                    (true, true, true),
-                    (true, true, false),
-                ],
-            ),
-            (
-                Vec3::NEG_Y,
-                [
-                    (false, false, false),
-                    (true, false, false),
-                    (true, false, true),
-                    (false, false, true),
-                ],
-            ),
-            (
-                Vec3::Z,
-                [
-                    (false, false, true),
-                    (true, false, true),
-                    (true, true, true),
-                    (false, true, true),
-                ],
-            ),
-            (
-                Vec3::NEG_Z,
-                [
-                    (false, false, false),
-                    (false, true, false),
-                    (true, true, false),
-                    (true, false, false),
-                ],
-            ),
-        ];
-        for (normal, corners) in faces {
-            let base = model.vertices.len() as u32;
-            for (index, (x, y, z)) in corners.into_iter().enumerate() {
-                model.vertices.push(Vertex {
-                    position: corner(x, y, z),
-                    normal,
-                    uv: Vec2::new(
-                        f32::from(u8::from(index == 1 || index == 2)),
-                        f32::from(u8::from(index >= 2)),
-                    ),
-                    tangent: Vec4::new(1.0, 0.0, 0.0, 1.0),
-                    vertex_color: Vec4::ONE,
-                });
-            }
-            model
-                .indices
-                .extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
-            let face = model.faces.len() as u32;
-            model.faces.push(TopologyFace {
-                first_index: base,
-                index_count: 4,
-            });
-            for _ in 0..2 {
-                model.triangles.to_face.push(face);
-                model.triangles.node.push(0);
-                model.triangles.material.push(u32::MAX);
-            }
-        }
-    }
-    model.stats = ModelStats {
-        polygon_count: model.faces.len(),
-        triangle_count: model.indices.len() / 3,
-        vertex_count: boxes.len() * 8,
-        uv_set_count: 1,
-        draw_count: 1,
-        source_unit_meters: 1.0,
-        ..ModelStats::default()
-    };
-    model.recompute_bounds();
-    model.stats.gpu_vertex_count = model.count_gpu_vertices();
-    model
+    ])
 }
 
 #[test]
@@ -266,7 +138,7 @@ fn a_kitbashed_prop_comes_back_as_closed_shells() {
         level.model.stats.triangle_count > 0,
         "the wrap produced geometry"
     );
-    assert_closed_per_node(&level.model, "wrapped wall");
+    assert_closed_per_node(&level.model, "the wrapped boxes");
     assert!(
         level.model.faces.is_empty(),
         "a wrap emits triangles and publishes no face table"
@@ -289,6 +161,219 @@ fn a_kitbashed_prop_comes_back_as_closed_shells() {
         before.min.abs_diff_eq(after.min, slack) && before.max.abs_diff_eq(after.max, slack),
         "the shell is not where the object is: {before:?} -> {after:?}"
     );
+}
+
+/// The volume a closed mesh holds.
+fn volume(model: &ModelData) -> f64 {
+    model
+        .indices
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|corners| {
+            let [a, b, c] =
+                corners.map(|corner| model.vertices[corner as usize].position.as_dvec3());
+            a.dot(b.cross(c)) / 6.0
+        })
+        .sum()
+}
+
+/// A solid object comes back as solid as it was: one skin around the outside,
+/// holding what the object held. Round and of several thousand triangles, so that
+/// what is inside is read from the whole far side of it at once.
+#[test]
+fn a_solid_object_comes_back_solid() {
+    for (label, radii) in [
+        ("ball", Vec3::ONE),
+        ("pebble", Vec3::new(1.0, 0.35, 0.8)),
+        ("plate", Vec3::new(3.0, 0.35, 3.0)),
+    ] {
+        let model = shapes::model(
+            label,
+            &[shapes::Object {
+                name: "Solid",
+                radii,
+                rotation: Quat::IDENTITY,
+                center: Vec3::new(4.0, 1.0, -2.0),
+                rings: 32,
+                segments: 64,
+                materials: [0, 0],
+            }],
+            1,
+        );
+        let result = run(&model, &wrap_stack(ShrinkwrapParams::default()));
+        assert!(result.warnings.is_empty(), "{label}: {:?}", result.warnings);
+        let level = &result.lod(0).expect("the stack produced a level").model;
+        assert_closed_per_node(level, label);
+        let (before, after) = (volume(&model), volume(level));
+        assert!(
+            (0.97..1.01).contains(&(after / before)),
+            "{label}: it held {before:.3} cubic meters and holds {after:.3}"
+        );
+    }
+}
+
+/// `model` without the triangles lying wholly at `height` or above: boxes with
+/// their tops taken off.
+fn without_tops(model: &ModelData, height: f32) -> ModelData {
+    let mut model = model.clone();
+    let tops: Vec<usize> = (0..model.indices.len() / 3)
+        .filter(|&triangle| {
+            model.indices[triangle * 3..][..3]
+                .iter()
+                .all(|&corner| model.vertices[corner as usize].position.y >= height)
+        })
+        .collect();
+    for &top in tops.iter().rev() {
+        model.indices.drain(top * 3..top * 3 + 3);
+        model.triangles.node.remove(top);
+        model.triangles.material.remove(top);
+        model.triangles.to_face.remove(top);
+    }
+    model
+}
+
+/// Parts that are each open at the same end add up over their mouth: a box in a
+/// box, both facing out and both without a top, or the same box twice. The skin
+/// still closes, and goes no higher than the rim.
+#[test]
+fn openings_that_add_up_are_closed_at_the_rim() {
+    let outer = (Vec3::ZERO, Vec3::ONE);
+    let inner = (Vec3::splat(0.2), Vec3::new(0.8, 1.0, 0.8));
+    for (label, parts) in [
+        ("one open box", vec![outer]),
+        ("a box in a box", vec![outer, inner]),
+        ("the same box twice", vec![outer, outer]),
+        ("four in one", vec![outer, inner, outer, inner]),
+    ] {
+        let model = without_tops(&one_object_of(&parts), 1.0);
+        assert_eq!(model.indices.len(), parts.len() * 10 * 3, "{label}");
+        let result = run(&model, &wrap_stack(ShrinkwrapParams::default()));
+        assert!(result.warnings.is_empty(), "{label}: {:?}", result.warnings);
+        let level = &result.lod(0).expect("the stack produced a level").model;
+        assert_closed_per_node(level, label);
+        let top = level
+            .vertices
+            .iter()
+            .map(|vertex| vertex.position.y)
+            .fold(f32::MIN, f32::max);
+        assert!(top < 1.0 + 1.0 / 64.0, "{label}: the skin rises to {top}");
+    }
+}
+
+/// A part modelled inside out is as solid as the rest: on its own, and where it
+/// runs into another. The inside of a cup faces in too, and is not one: it is
+/// open, and the cup stays a cup.
+#[test]
+fn a_part_turned_inside_out_is_as_solid_as_the_rest() {
+    let turned = |model: &ModelData, from: usize, to: usize| -> ModelData {
+        let mut model = model.clone();
+        for triangle in &mut model.indices.as_chunks_mut::<3>().0[from..to] {
+            triangle.swap(1, 2);
+        }
+        for vertex in &mut model.vertices[from * 2..to * 2] {
+            vertex.normal = -vertex.normal;
+        }
+        model
+    };
+    let wrapped = |model: &ModelData| {
+        let result = run(model, &wrap_stack(ShrinkwrapParams::default()));
+        assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+        let level = result.lods.into_iter().next().expect("a level").model;
+        assert_closed_per_node(&level, "the wrap");
+        volume(&level)
+    };
+    let two = one_object_of(&[
+        (Vec3::ZERO, Vec3::new(1.0, 0.6, 0.8)),
+        (Vec3::new(0.7, 0.3, 0.2), Vec3::new(1.5, 1.4, 0.7)),
+    ]);
+    let solid = wrapped(&two);
+    for (label, from, to) in [("one part", 12, 24), ("the whole object", 0, 24)] {
+        let held = wrapped(&turned(&two, from, to));
+        assert!(
+            (held / solid - 1.0).abs() < 0.001,
+            "{label} inside out: {held:.4} of {solid:.4} cubic meters"
+        );
+    }
+
+    // A square cup: an outer box and an inner one, both without their top, the
+    // inner facing into the cup, and a gap between their rims.
+    let cup = one_object_of(&[
+        (Vec3::ZERO, Vec3::ONE),
+        (Vec3::splat(0.2), Vec3::new(0.8, 1.001, 0.8)),
+    ]);
+    let cup = without_tops(&turned(&cup, 12, 24), 1.0);
+    let held = wrapped(&cup);
+    assert!(
+        (0.69..0.73).contains(&held),
+        "a cup of 0.71 cubic meters of wall holds {held:.3}"
+    );
+}
+
+/// Every chunk of a real wall comes back closed: 94 irregular pieces with faces
+/// flat to the axes, standing up to a few meters from the origin.
+#[test]
+fn every_chunk_of_a_broken_wall_comes_back_closed() {
+    let Some(model) = fixture(KITBASH) else {
+        return;
+    };
+    let result = run(
+        &model,
+        &wrap_stack(ShrinkwrapParams {
+            // Coarse only for time; the default takes a second or two more.
+            resolution: 24,
+            ..ShrinkwrapParams::default()
+        }),
+    );
+    let level = result.lod(0).expect("the stack produced a level");
+    assert!(level.model.stats.triangle_count > 0);
+    assert_closed_per_node(&level.model, "wrapped wall");
+}
+
+/// The same wall, each chunk reduced to as many triangles as it had before the
+/// wrap. The simplifier may pinch a chunk that small at an edge, but it opens
+/// none.
+#[test]
+fn a_wall_wrapped_to_its_own_triangle_count_is_not_opened() {
+    let Some(model) = fixture(KITBASH) else {
+        return;
+    };
+    let result = run(
+        &model,
+        &wrap_stack(ShrinkwrapParams {
+            resolution: 24,
+            winding_target: ShellTarget::Ratio,
+            ..ShrinkwrapParams::default()
+        }),
+    );
+    let level = result.lod(0).expect("the stack produced a level");
+    let (before, after) = (model.stats.triangle_count, level.model.stats.triangle_count);
+    assert!(
+        (before / 2..=before * 11 / 10).contains(&after),
+        "about the source's size: {after} vs {before}"
+    );
+    assert_balanced_per_node(&level.model, "reduced wall");
+}
+
+/// A shell is closed wherever its object stands, not only at the origin. A
+/// crate's faces lie on the lattice's own planes, so whole faces of its shell
+/// cross right beside a lattice point, and those crossings are told apart by a
+/// distance smaller than any voxel. Away from the origin floats are farther
+/// apart, and a distance they cannot hold leaves edges used twice the same way.
+#[test]
+fn a_shell_is_closed_wherever_the_object_stands() {
+    for centre in [
+        Vec3::ZERO,
+        Vec3::new(20.0, 3.0, 15.0),
+        Vec3::new(-900.0, 40.0, 3000.0),
+    ] {
+        let half = Vec3::splat(0.15);
+        let model = one_object_of(&[(centre - half, centre + half)]);
+        let result = run(&model, &wrap_stack(ShrinkwrapParams::default()));
+        let level = result.lod(0).expect("the stack produced a level");
+        assert!(level.model.stats.triangle_count > 0, "at {centre}");
+        assert_closed_per_node(&level.model, &format!("a box at {centre}"));
+    }
 }
 
 #[test]
@@ -462,7 +547,7 @@ fn two_voxel_wraps_of_the_same_object_produce_the_same_mesh() {
         return;
     };
     let stack = wrap_stack(ShrinkwrapParams {
-        voxel_target: VoxelTarget::Keep,
+        voxel_target: ShellTarget::Keep,
         ..voxel(64)
     });
     let first = run(&model, &stack);

@@ -32,6 +32,9 @@ pub enum OptWarning {
     OperationFailed { operation: OpKind, detail: String },
     /// Bake AO sits above a simplifier, so it baked the pre-simplified geometry.
     BakeBeforeSimplify,
+    /// Bake Edge Wear sits above a simplifier, so it measured the edges of the
+    /// pre-simplified geometry.
+    WearBeforeSimplify,
     /// A simplifier below Remesh rebuilt the quads Remesh produced as triangles.
     QuadsLostToSimplify,
     /// Shrinkwrap sits below an operation that changes the shape, whose work it
@@ -82,6 +85,9 @@ pub enum OptWarning {
         requested: u32,
         resolution: u32,
     },
+    /// Shrinkwrap is about to make a scene too big to work with: this many
+    /// objects, and about this many million triangles between them.
+    ShrinkwrapHeavyScene { objects: usize, millions: u32 },
     /// Remesh skipped a skinned or blend-shaped object.
     RemeshKeptDeforming { object: String },
     /// Remesh skipped an object too small to rebuild.
@@ -128,6 +134,11 @@ impl fmt::Display for OptWarning {
             Self::BakeBeforeSimplify => f.write_str(
                 "Bake AO runs before a simplifier, so the baked occlusion describes the \
                  pre-simplified geometry. Move the bake below the simplifier — or below \
+                 Generate LODs to bake every level.",
+            ),
+            Self::WearBeforeSimplify => f.write_str(
+                "Bake Edge Wear runs before a simplifier, so the baked wear follows the edges \
+                 of the pre-simplified geometry. Move the bake below the simplifier — or below \
                  Generate LODs to bake every level.",
             ),
             Self::QuadsLostToSimplify => f.write_str(
@@ -229,6 +240,12 @@ impl fmt::Display for OptWarning {
                 f,
                 "Shrinkwrap: '{object}' would need more memory than a wrap is worth at \
                  resolution {requested}, so it ran at {resolution} instead."
+            ),
+            Self::ShrinkwrapHeavyScene { objects, millions } => write!(
+                f,
+                "Shrinkwrap makes about {millions} million triangles from these {objects} \
+                 objects, which takes long and a lot of memory. Lower its detail, or give it a \
+                 triangle target."
             ),
             Self::RemeshKeptDeforming { object } => write!(
                 f,

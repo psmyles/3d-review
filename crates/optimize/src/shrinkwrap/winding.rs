@@ -29,8 +29,12 @@
 //! from the surface costs a handful of dipole evaluations and a point near it
 //! costs the exact sum over its own neighbourhood.
 
-use glam::Vec3;
-use review_model::exact;
+use std::collections::HashMap;
+
+use glam::{DVec3, Vec3};
+use review_model::{Bounds, exact};
+
+use crate::remesh::union_find::UnionFind;
 
 /// How many times its own radius a cluster must be away before its dipole
 /// approximation is used instead of descending into it.
@@ -70,6 +74,8 @@ pub(super) struct Tree {
     nodes: Vec<Node>,
     /// Permutation of `0..triangles.len()`, grouped so each leaf owns a run.
     order: Vec<u32>,
+    /// The box the triangles fill.
+    bounds: Bounds,
 }
 
 impl Tree {
@@ -88,6 +94,7 @@ impl Tree {
             };
             triangles.push([at(corners[0]), at(corners[1]), at(corners[2])]);
         }
+        turn_parts_outward(&mut triangles, indices, positions.len() / 3);
 
         let count = triangles.len();
         if count == 0 {
@@ -95,7 +102,12 @@ impl Tree {
                 triangles,
                 nodes: Vec::new(),
                 order: Vec::new(),
+                bounds: Bounds::EMPTY,
             };
+        }
+        let mut bounds = Bounds::EMPTY;
+        for corner in triangles.iter().flatten() {
+            bounds.include_point(*corner);
         }
         let centroids: Vec<Vec3> = triangles
             .iter()
@@ -115,6 +127,7 @@ impl Tree {
             triangles,
             nodes,
             order,
+            bounds,
         }
     }
 
@@ -136,10 +149,11 @@ impl Tree {
         while sp > 0 {
             sp -= 1;
             let node = self.nodes[stack[sp] as usize];
-            let offset = query - node.centroid;
+            let offset = node.centroid - query;
             let distance = offset.length();
             if node.count == 0 && distance > node.radius * FAR_FIELD_RATIO && distance > 0.0 {
-                // Far field: one dipole stands in for the whole cluster.
+                // Far field: one dipole stands in for the whole cluster. From inside
+                // the surface it points away from the query, and counts for it.
                 total += INVERSE_SOLID_ANGLE * node.moment.dot(offset)
                     / (distance * distance * distance);
                 continue;
@@ -166,8 +180,76 @@ impl Tree {
     /// asks: it is exactly ½ *on* a closed surface, so the test is the same one
     /// a signed distance's sign would make, and stays meaningful where a closed
     /// surface's would not exist.
+    ///
+    /// Nothing outside the surface's own box is inside it, whatever the number
+    /// says there. Over the mouth of one open shape it falls below a half at the
+    /// rim, but two that share a mouth add up, and pass a half some way above it.
+    /// Holding the solid to the box closes it at the rim, and keeps it off the
+    /// lattice's edge, where there is no next cell to close it in.
     pub(super) fn is_inside(&self, query: Vec3) -> bool {
-        self.winding(query) > 0.5
+        let Bounds { min, max } = self.bounds;
+        query.cmpge(min).all() && query.cmple(max).all() && self.winding(query) > 0.5
+    }
+}
+
+/// One connected part of the surface, measured for which way it faces.
+struct Part {
+    /// Where the volume is measured from: a corner of the part, so that what it
+    /// holds is not lost in how far it stands from the origin.
+    origin: DVec3,
+    /// Six times the volume it holds, negative when it faces in.
+    volume: f64,
+    /// Twice the sum of its triangles' area vectors: what the volume changes by
+    /// when it is measured from a unit further away.
+    area: DVec3,
+    min: DVec3,
+    max: DVec3,
+}
+
+impl Part {
+    /// Whether the part is a closed one turned inside out. A closed part holds the
+    /// same measured from anywhere, so one that would hold a hundredth more or less
+    /// from across its box is open, and is left as it is: the inside of a cup,
+    /// modelled as a part of its own, faces in as it should.
+    fn is_inside_out(&self) -> bool {
+        let spread = self.area.abs().dot(self.max - self.min);
+        self.volume < -100.0 * spread
+    }
+}
+
+/// Turn the closed parts of the surface that are inside out the right way out.
+///
+/// A part counts towards the solid where it faces out and against it where it
+/// faces in, so one turned inside out would be nothing on its own, and a bite out
+/// of whatever it overlaps.
+fn turn_parts_outward(triangles: &mut [[Vec3; 3]], indices: &[u32], vertex_count: usize) {
+    let mut sets = UnionFind::new(vertex_count);
+    for corners in indices.as_chunks::<3>().0 {
+        sets.union(corners[0], corners[1]);
+        sets.union(corners[0], corners[2]);
+    }
+    let mut parts: HashMap<u32, Part> = HashMap::new();
+    for (corners, triangle) in indices.as_chunks::<3>().0.iter().zip(triangles.iter()) {
+        let points = triangle.map(|corner| corner.as_dvec3());
+        let part = parts.entry(sets.find(corners[0])).or_insert(Part {
+            origin: points[0],
+            volume: 0.0,
+            area: DVec3::ZERO,
+            min: points[0],
+            max: points[0],
+        });
+        let [a, b, c] = points.map(|point| point - part.origin);
+        part.volume += a.dot(b.cross(c));
+        part.area += (b - a).cross(c - a);
+        for point in points {
+            part.min = part.min.min(point);
+            part.max = part.max.max(point);
+        }
+    }
+    for (corners, triangle) in indices.as_chunks::<3>().0.iter().zip(triangles) {
+        if parts[&sets.find(corners[0])].is_inside_out() {
+            triangle.swap(1, 2);
+        }
     }
 }
 
@@ -344,6 +426,58 @@ mod tests {
                 tree.winding(outside)
             );
         }
+    }
+
+    /// The cube is few enough triangles to be summed one by one. A ball of 1,500
+    /// is mostly read as clusters, which have to say what their triangles do.
+    #[test]
+    fn a_cluster_seen_from_afar_counts_as_its_triangles_do() {
+        use std::f32::consts::{PI, TAU};
+        const RINGS: u32 = 20;
+        const SEGMENTS: u32 = 40;
+        let mut positions = Vec::new();
+        for ring in 0..=RINGS {
+            let (across, up) = (PI * ring as f32 / RINGS as f32).sin_cos();
+            for segment in 0..SEGMENTS {
+                let (sin, cos) = (TAU * segment as f32 / SEGMENTS as f32).sin_cos();
+                positions.extend([across * cos, up, across * sin]);
+            }
+        }
+        let mut indices = Vec::new();
+        for ring in 0..RINGS {
+            for segment in 0..SEGMENTS {
+                let at = |ring: u32, segment: u32| ring * SEGMENTS + segment % SEGMENTS;
+                let (a, b) = (at(ring, segment), at(ring, segment + 1));
+                let (c, d) = (at(ring + 1, segment + 1), at(ring + 1, segment));
+                indices.extend([a, b, c, a, c, d]);
+            }
+        }
+        let tree = Tree::build(&positions, &indices);
+
+        let (mut inside, mut outside, mut worst) = (0, 0, 0.0f32);
+        for x in -7..=7 {
+            for y in -7..=7 {
+                for z in -7..=7 {
+                    let query = Vec3::new(x as f32, y as f32, z as f32) * 0.21;
+                    let each: f32 = tree
+                        .triangles
+                        .iter()
+                        .map(|&[a, b, c]| INVERSE_SOLID_ANGLE * solid_angle(query, a, b, c))
+                        .sum();
+                    let read = tree.winding(query);
+                    worst = worst.max((read - each).abs());
+                    if query.length() < 0.95 {
+                        inside += 1;
+                        assert!(tree.is_inside(query), "{query} reads {read}");
+                    } else if query.length() > 1.05 {
+                        outside += 1;
+                        assert!(!tree.is_inside(query), "{query} reads {read}");
+                    }
+                }
+            }
+        }
+        assert!(inside > 300 && outside > 1000, "{inside} in, {outside} out");
+        assert!(worst < 0.05, "off its triangles' own sum by {worst}");
     }
 
     #[test]

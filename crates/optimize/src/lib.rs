@@ -85,8 +85,8 @@ pub use stack::{
     ExportFileType, ExportOptions, FbxFormat, GlbTangents, HierarchyMode, HullParams, LodLevel,
     LodPackaging, LodParams, NodeOverride, NormalMode, NormalParams, NormalWeighting, OpInstance,
     OpKind, OptStack, RebindReport, ReduceParams, RemeshDensity, RemeshParams, RemeshTopology,
-    ShrinkwrapMethod, ShrinkwrapParams, SimplifyAlgorithm, SimplifyFlags, SimplifySettings,
-    StackRepairs, TargetMode, VoxelTarget, WeldParams,
+    ShellTarget, ShrinkwrapMethod, ShrinkwrapParams, SimplifyAlgorithm, SimplifyFlags,
+    SimplifySettings, StackRepairs, TargetMode, WeldParams,
 };
 pub use stack::{ExistingSeams, Flattening, SeamSource, UnwrapParams, UvLayout};
 
