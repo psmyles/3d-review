@@ -18,6 +18,7 @@ mod frame;
 mod gate;
 mod imported_textures;
 mod input;
+mod jobs;
 mod last_used;
 mod latest_run;
 mod loading;
@@ -58,7 +59,6 @@ static GLOBAL: review_import::TracyAllocator<std::alloc::System> =
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::AtomicU64;
 use std::time::Instant;
 
 use anyhow::Context;
@@ -303,6 +303,8 @@ struct App {
     /// file `n` of a `review_model::ClipId`). What a rig taking over from a
     /// stand-in skeleton opens again, and what the notices name.
     scene_files: Vec<PathBuf>,
+    /// The jobs with a Working card up (`jobs.rs`).
+    jobs: jobs::Jobs,
     /// The open requests waiting their turn, and the one being parsed
     /// (`loading/mod.rs`).
     loads: loading::LoadQueue,
@@ -322,24 +324,6 @@ struct App {
     /// renderer caches mesh buffers by revision alone: two different meshes that
     /// ever drew the same number would leave one of them stale on screen.
     model_revision_counter: u64,
-    /// Generation of the newest model-load request (imports run on a worker
-    /// thread — see `loading/`). A finished import carrying an older
-    /// generation was superseded by a newer open or a Ctrl+N and is dropped,
-    /// so a slow parse can never overwrite what the user asked for since.
-    ///
-    /// Shared with the workers rather than kept as a plain `u64`, so each one can
-    /// also *read* it: dropping a stale result keeps the wrong model off screen,
-    /// but the parse behind it runs to completion either way, and on a large FBX
-    /// that is several seconds of work for something nobody will see. A worker
-    /// whose generation has moved on stops instead.
-    model_load_generation: Arc<AtomicU64>,
-    /// Generation of the model on screen, which its measuring worker (`loading/
-    /// measure.rs`) is cancelled through and its measurements are matched
-    /// against. Separate from [`Self::model_load_generation`] because a request
-    /// supersedes the parses in flight the moment it is made, but the model on
-    /// screen only when the request has produced one to replace it: a request
-    /// that fails leaves that model where it was, and it has to stay measured.
-    measure_generation: Arc<AtomicU64>,
     /// The Opt workspace's processing state. `None` until the user first opens
     /// the workspace — a session that never does pays nothing for it.
     opt: Option<opt::OptSubsystem>,
@@ -541,14 +525,13 @@ impl Default for App {
             file_materials: FileMaterials::default(),
             scene_extras: None,
             scene_files: Vec::new(),
+            jobs: jobs::Jobs::default(),
             loads: loading::LoadQueue::default(),
             reload_due: None,
             model_written: None,
             colliders: colliders::ColliderCache::default(),
             scene_revision: 0,
             model_revision_counter: 0,
-            model_load_generation: Arc::new(AtomicU64::new(0)),
-            measure_generation: Arc::new(AtomicU64::new(0)),
             opt: None,
             last_stack: last_used::LastUsed::default(),
             audit: audit::AuditSubsystem::default(),
@@ -927,45 +910,8 @@ impl ApplicationHandler<UserEvent> for App {
         self.suggest_cli_install();
     }
 
-    /// Handle a message a worker thread posted back through the event loop
-    /// (`events.rs`): the texture watcher and decoder, the model import, the Opt
-    /// runs and export, native dialogs, macOS open-file and menu events, the
-    /// update check, and the logger. Each is dispatched to the handler that owns
-    /// its concern.
     fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: UserEvent) {
-        match event {
-            UserEvent::FileChanged(path) => {
-                self.reload_texture_file(&path);
-                self.model_file_changed(&path);
-            }
-            UserEvent::TextureDecoded(decode) => self.handle_texture_decoded(decode),
-            UserEvent::OptProcessed(message) => self.handle_opt_processed(*message),
-            UserEvent::OptProgressed(message) => self.handle_opt_progressed(message),
-            UserEvent::OptPreviewed(message) => self.handle_opt_previewed(*message),
-            UserEvent::OptExported(outcome) => self.handle_opt_exported(*outcome),
-            UserEvent::AuditDone(done) => self.handle_audit_done(*done),
-            UserEvent::FilesParsed(message) => self.handle_files_parsed(*message),
-            UserEvent::ModelLoadProgress(message) => self.handle_model_load_progress(message),
-            UserEvent::ModelMeasured(message) => self.handle_model_measured(*message),
-            UserEvent::SourceExtrasReady(message) => self.handle_source_extras_ready(*message),
-            UserEvent::ImportedTexturesLoaded(message) => {
-                self.handle_imported_textures_loaded(*message);
-            }
-            UserEvent::DialogDone(answer) => self.handle_dialog_done(answer),
-            UserEvent::OpenPath(path) => {
-                self.loads.gather(path, loading::OpenIntent::NewSession);
-            }
-            UserEvent::MenuCommand(command) => self.handle_menu_command(command),
-            UserEvent::UpdateChecked(result) => self.handle_update_checked(result),
-            UserEvent::CliInstalled(result) => self.handle_cli_installed(result),
-            // Only an open Log window asks for these, but one can close between
-            // the line being logged and this arriving.
-            UserEvent::LogUpdated => {
-                if self.ui.log.open {
-                    self.request_redraw();
-                }
-            }
-        }
+        self.handle_event(event);
     }
 
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {

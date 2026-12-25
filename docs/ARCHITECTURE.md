@@ -69,7 +69,8 @@ One `impl App` block per concern, one file each:
 | File | Concern |
 | --- | --- |
 | `main.rs` | `fn main`, the `App` struct, the `ApplicationHandler` impl, window + GPU startup — and nothing else |
-| `events.rs` | `UserEvent`: the cross-module message bus every worker posts back through |
+| `events.rs` | `UserEvent`: the cross-module message bus every worker posts back through, and `App::handle_event`, which hands each to whatever owns its concern |
+| `jobs.rs` | The work with a Working card: starting it, its card, its Cancel |
 | `redraw.rs` | Redraw pacing — `RedrawScheduler` and the `about_to_wait` body that drives it |
 | `frame.rs` | One frame, start to finish: the egui pass, when the next one is due, and `paint` - what the scene is drawn from (`SceneInputs`), what the workspace fills the viewport with (`ViewportContents`), and handing both to the renderer. Also the camera-animation tick and the GPU fault reports |
 | `input.rs` | Pointer / scroll / resize / pinch routing, the drag mode, the zoom sensitivities, the framing area (`sync_framing_area`, every frame from the chrome just laid out) |
@@ -146,32 +147,37 @@ one's. The decisions (`AuditSubsystem::wants_run`, all of `LatestRun`) are plain
 methods, so they are unit-tested without an `App`. The gate waits for the audit to
 go idle before its memory hold, and stamps its time and resident report size.
 
-**Background work** starts through `thread::Builder::spawn`, and a failure to
-spawn is a notice, never a panic. Each job that shows progress owns its own
-activity card: `ui`'s `begin_activity` returns an `ActivityId` that the job's
-messages carry and `update_activity` / `end_activity` take, so two jobs running
-at once (a load and an Opt rebuild, say) never write into each other's card.
+**Background work with a Working card is a job** (`jobs.rs`). `App::spawn_job`
+starts it, on a thread of its own or on a texture decode thread, and every job ends
+in one event whatever happens to it: a thread that could not be started and work
+that panicked end in the event the failed work would have ended in, with the
+reason in it. So one handler per job takes the card down, says what went wrong and
+starts what was waiting. Every message of a job carries what it belongs to, its
+card or its `CancelToken`, so two jobs running at once (a load and an Opt rebuild,
+say) never write into each other's card, and one that was stopped is dropped when
+it lands. Without an event loop, in a test, the work is done in place.
 
-**Every activity card can be cancelled.** Its **Cancel** sits where the other
+**Every Working card can be cancelled.** Its **Cancel** sits where the other
 cards' ✕ does, and a click is an intent (invariant 2): `ui` queues the
-`ActivityId`, and `ui_intents.rs`'s `cancel_activity` drains
-`take_cancel_requests` after the egui pass, asks each job owner in turn whether
-the card is its own (`cancel_load`, `cancel_opt_run`, `cancel_opt_export`,
-`cancel_audit`, `cancel_imported_textures`, `cancel_texture_decode`), and takes
-the card down whoever claims it. What stopping means is each owner's call:
+`ActivityId`, and `App::cancel_job`, called for each after the egui pass, stops
+that card's job, takes the card down and says so. `App::begin_job` is the one way
+to put a card up and asks for a `JobKind`, which `cancel_job` matches exhaustively:
+a job added later has an answer to its Cancel or does not compile. What stopping
+means differs:
 
 | Job | Cancel stops it by | What the user is left with |
 |---|---|---|
-| Model load, reading | superseding it, as a newer open would; the requests waiting behind it go too | the model that was on screen |
-| Model load, measuring | a counter of the job's own, checked before the clip envelopes and the draw-group table | the model with its capture and pick index (always made first); no clip envelopes or `GPU Verts` |
-| Opt run | bumping the generation, as an edit does, but owing no rerun | the last finished result; nothing reruns until the stack changes |
-| Opt export | `export_cancellable`, checked before each file and before the first replace | no file replaced (staging files drop); a run that had already replaced everything lands as a success |
-| Audit | bumping the generation, owing no rerun | no new report until the model or profile changes |
+| Model load, reading | stopping the parse, as a newer open does; the requests waiting behind it go too | the model that was on screen |
+| Model load, measuring | the same token, checked before the clip envelopes and the draw-group table | the model with its capture and pick index (always made first); no clip envelopes or `GPU Verts` |
+| Opt run | stopping the run, as an edit does, but owing no other | the last finished result; nothing reruns until the stack changes |
+| Opt export | `export_cancellable`, checked before each file and before the first replace | no file replaced (staging files drop); a run that had already replaced everything lands as a success. Which it was is said when it lands |
+| Audit | stopping the run, owing no other | no new report until the model or profile changes |
 | The model's textures | `imported_textures::load_cancellable` starts no further decode | the materials untextured, as if not found; after a reload, still in the previous version's |
 | A texture decode or reload | forgetting it; a decode is one call, so its result is dropped on landing | the pool as it was; the file can be asked for again at once |
 
-A job that was cancelled must not raise its card again: the Opt run and the audit
-clear `started_at`, since their worker is still `in_flight` until it notices.
+A job that was cancelled must not put its card up again: an Opt run or an audit
+only gets one once it is slow, and its worker goes on until it notices
+(`LatestRun::is_slow`).
 
 ### `model` — `review-model`
 
@@ -332,12 +338,12 @@ which are handed a stream rather than a path.
 
 #### Cancelling a load
 
-A superseded load stops rather than parsing to completion: `app` shares its
-load-generation counter with the import worker as a `CancelToken`, the bridge's
-progress callback answers ufbx's continue/cancel, and the worker checks the same
-token before each post-publish measuring stage. Dropping the result on arrival
-was never enough on its own — the parse and the measuring ran either way, which
-on a large file is several seconds of work for something nobody will see.
+A superseded load stops rather than parsing to completion: the import worker
+holds its job's `CancelToken`, the bridge's progress callback answers ufbx's
+continue/cancel, and the worker checks before each post-publish measuring stage
+whether the model is still on screen. Dropping the result on arrival was never
+enough on its own — the parse and the measuring ran either way, which on a large
+file is several seconds of work for something nobody will see.
 
 **ufbx reports a cancelled parse two different ways, and only one of them says
 "cancelled".** Stopping the plain read path fails with `UFBX_ERROR_CANCELLED`,

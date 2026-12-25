@@ -1744,13 +1744,13 @@ finds the model's file still exactly so is dropped (`App::reload_if_due`).
 - The event can come first, so a change waits while an export that writes the
   model is still running (`App::exporting_over`).
 
-### Two load generations, not one
+### Opening a file does not stop the measuring of the model on screen
 
-`model_load_generation` cancels parses and is bumped the moment a request is
-made. `measure_generation` cancels the on-screen model's measuring and is bumped
-only when a model actually replaces it. One counter for both left a model
-unmeasured for the rest of the session — no pick BVH, no capture, no audit, no
-clip envelopes — whenever an open failed.
+A request stops the parse before it the moment it is made, but the measuring of
+the model on screen only when it has a model to put in its place
+(`LoadQueue::model_token`). Stopped together, whenever an open failed the model
+that stayed was left unmeasured for the rest of the session — no pick BVH, no
+capture, no audit, no clip envelopes.
 
 ### An Opt preview has its own revision
 

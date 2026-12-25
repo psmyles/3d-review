@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use review_import::{ImportWarning, StagedImport};
 use review_labels::import::explain_import_warning;
 use review_model::{AttachedAnimation, Binding, ModelData};
-use review_ui::{ActivityId, NoticeKind};
+use review_ui::NoticeKind;
 
 use super::classify::{FileShape, LeftOut, Matcher, Plan, Rig, Session, classify};
 use super::measure::MeasureJob;
@@ -66,7 +66,6 @@ impl App {
         intent: OpenIntent,
         parsed: Vec<(PathBuf, StagedImport)>,
         started: Instant,
-        activity: ActivityId,
     ) -> Option<MeasureJob> {
         if parsed.is_empty() {
             return None;
@@ -116,9 +115,8 @@ impl App {
                     "{} takes over from the skeleton standing in",
                     paths[0].display()
                 );
-                // Supersedes parses only: the stand-in goes on being measured,
-                // since it is what stays on screen should the re-parse fail.
-                self.supersede_loads();
+                // The stand-in goes on being measured, since it is what stays on
+                // screen should the re-parse fail.
                 self.start_request_now(LoadRequest {
                     paths,
                     intent: OpenIntent::NewSession,
@@ -134,10 +132,7 @@ impl App {
                 let warnings = extras.warnings().to_vec();
                 let reload = intent == OpenIntent::Reload;
                 let model = Arc::new(model);
-                // Replacing the model is what supersedes the old one's measuring,
-                // here rather than when the request was made.
-                let generation =
-                    self.apply_new_model(&rig_path, Arc::clone(&model), started.elapsed(), reload);
+                self.apply_new_model(&rig_path, Arc::clone(&model), started.elapsed(), reload);
                 self.report_import_warnings(&rig_path, &warnings, intent);
                 let attached =
                     self.attach_parsed(&model, attach.into_iter().filter_map(&mut take), intent);
@@ -151,8 +146,7 @@ impl App {
                     .collect();
                 self.report_left_out(left_out);
                 Some(MeasureJob {
-                    generation,
-                    activity,
+                    wanted: self.loads.model_token(),
                     model,
                     new_model: Some(extras),
                     attached,
@@ -169,8 +163,7 @@ impl App {
                     .collect();
                 self.report_left_out(left_out);
                 (!attached.is_empty()).then(|| MeasureJob {
-                    generation: self.measure_generation(),
-                    activity,
+                    wanted: self.loads.model_token(),
                     model,
                     new_model: None,
                     attached,
@@ -181,17 +174,16 @@ impl App {
     }
 
     /// Show `model` as the session's model, and re-point every piece of
-    /// dependent state (framing, stats, materials, undo) at it. Returns the
-    /// generation it is measured under. A `reload` of the file on screen keeps
-    /// the view where it was rather than framing the model again, and everything
-    /// the user did to it.
+    /// dependent state (framing, stats, materials, undo) at it. A `reload` of the
+    /// file on screen keeps the view where it was rather than framing the model
+    /// again, and everything the user did to it.
     fn apply_new_model(
         &mut self,
         path: &Path,
         model: Arc<ModelData>,
         elapsed: Duration,
         reload: bool,
-    ) -> u64 {
+    ) {
         // Loading into the empty viewport (first load, or after Ctrl+N) shows
         // the model already framed — a fly-in from the home view would only
         // delay it. Replacing an already-loaded model keeps the animated
@@ -219,7 +211,7 @@ impl App {
             frame_camera_to_model(renderer, &model, animate_framing);
             renderer.reset_uv_camera();
         }
-        let generation = self.replace_scene_model(model, vec![path.to_path_buf()], reload);
+        self.replace_scene_model(model, vec![path.to_path_buf()], reload);
         let label = file_label(path);
         self.set_window_title(Some(&label));
         let seconds = format_load_time(elapsed);
@@ -241,7 +233,6 @@ impl App {
         // A gate run starts measuring from here — the first present with the
         // model actually on screen (`gate.rs`); no-op otherwise.
         self.gate_model_ready(path);
-        generation
     }
 
     /// Attach each of `files` to `model`, the session's model, and say so.
