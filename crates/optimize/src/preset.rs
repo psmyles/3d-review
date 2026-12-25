@@ -190,7 +190,7 @@ mod tests {
     use super::*;
     use crate::stack::{
         AoQuality, AoTarget, BakeAoParams, LodParams, NormalMode, NormalParams, OpKind,
-        ReduceParams, ShellTarget, SimplifyAlgorithm, TargetMode, WeldParams,
+        ReduceParams, SeamSource, ShellTarget, SimplifyAlgorithm, TargetMode, WeldParams,
     };
 
     #[test]
@@ -601,6 +601,78 @@ mod tests {
             panic!("the weld came back as something else");
         };
         assert_eq!(weld.attribute_tolerance, WELD_TOLERANCE_MIN);
+    }
+
+    /// The same for every number of every operation, however far out: none comes
+    /// back as it was written.
+    #[test]
+    fn no_setting_of_any_operation_keeps_a_number_out_of_range() {
+        fn numbers(value: &mut Value, path: &str, each: &mut impl FnMut(&str, &mut Value)) {
+            match value {
+                Value::Number(_) => each(path, value),
+                Value::Array(items) => {
+                    for item in items {
+                        numbers(item, path, each);
+                    }
+                }
+                Value::Object(fields) => {
+                    for (name, field) in fields {
+                        numbers(field, &format!("{path}.{name}"), each);
+                    }
+                }
+                Value::Null | Value::Bool(_) | Value::String(_) => {}
+            }
+        }
+
+        let mut stack = OptStack::default();
+        for make in OpKind::ALL {
+            stack.push_op(make());
+        }
+        for op in &mut stack.ops {
+            match &mut op.kind {
+                OpKind::Reduce(ReduceParams { simplify, .. })
+                | OpKind::SimplifyLod(LodParams { simplify, .. }) => {
+                    simplify.limits.max_volume_change = Some(0.1);
+                    simplify.limits.max_distance = Some(0.1);
+                }
+                OpKind::Unwrap(params) => {
+                    params.reference_set = Some(0);
+                    params.seams = SeamSource::UvSetU(0);
+                }
+                _ => {}
+            }
+        }
+        let preset: Value = serde_json::from_str(&to_json(&stack).expect("serializes"))
+            .expect("what it writes is JSON");
+
+        for far in [1.0e30, -1.0e30] {
+            let mut written = preset.clone();
+            let mut changed = 0;
+            for op in written["stack"]["ops"].as_array_mut().expect("a list") {
+                numbers(&mut op["kind"], "", &mut |_, number| {
+                    *number = if number.is_f64() {
+                        json!(far)
+                    } else {
+                        json!(u32::MAX)
+                    };
+                    changed += 1;
+                });
+            }
+            assert!(changed > 40, "only {changed} numbers were found");
+
+            let loaded = from_json(&written.to_string()).expect("a preset loads");
+            let mut read: Value =
+                serde_json::from_str(&to_json(&loaded).expect("serializes")).expect("JSON");
+            for op in read["stack"]["ops"].as_array_mut().expect("a list") {
+                numbers(&mut op["kind"], "", &mut |path, number| {
+                    let value = number.as_f64().expect("a number");
+                    assert!(
+                        value.abs() < 1.0e9,
+                        "{path} came back as {value}, which the Inspector cannot set"
+                    );
+                });
+            }
+        }
     }
 
     /// Edited by hand: an override that holds a Weld in the slot of a vertex
