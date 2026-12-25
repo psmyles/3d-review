@@ -757,6 +757,24 @@ and skip the triangle as a unit. `export` additionally consults the same check
 from its per-face material loop, since skipping in one loop and not the other
 mis-assigns every subsequent material.
 
+### In glTF a vertex is not a point
+
+`corner_to_logical` is the file's own numbering, and the two formats number
+different things. An FBX control point is a place on the surface, with normals and
+UVs kept apart from it. A glTF vertex is a place *and* what is on it, so the same
+place is there again for every normal, UV or colour the faces around it disagree
+on. Two faces that meet at a hard edge or a UV seam share a control point in FBX
+and nothing at all in glTF. Asked of the file's numbers, a glTF cube is six
+sheets: no hard edges, no seams, only open borders.
+
+So whatever asks where faces *meet* goes through `topology::logical_ids`, which
+welds a glTF model's corners by exact position per object, and whatever asks about
+the file's own vertices (the skin, an export, the numbers in a report) uses
+`corner_to_logical`. The weld has one blind spot the FBX numbering does not: two
+closed shells that touch along an edge look joined there, and so do the two sides
+of a leaf. The non-manifold check lets an edge through in glTF when its faces pair
+up, one walking it each way, because nothing in the file can tell the two apart.
+
 ### One bad key, shape or binding must not cost the artist the model
 
 The bridge copies animation keys, blend-shape values, bind matrices and stack

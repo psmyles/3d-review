@@ -286,6 +286,7 @@ impl<'a> Reader<'a> {
             let mut gltf_node = GltfNode {
                 extras: raw(node.extras()),
                 matrix,
+                skinned: node.skin().is_some(),
                 ..GltfNode::default()
             };
             if node.extension_value("EXT_mesh_gpu_instancing").is_some() {

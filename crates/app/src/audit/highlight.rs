@@ -68,14 +68,16 @@ impl AuditHighlight {
             }
             (ElementSet::Triangles(set), _) => self.fills[s].extend(set.iter()),
             (ElementSet::Edges(edges), _) => self.edges[s].extend_from_slice(edges),
-            (ElementSet::Vertices(corners), _) => self.corner_dots[s].extend_from_slice(corners),
+            (ElementSet::Vertices(corners), _) if !marks_object(rule, offender) => {
+                self.corner_dots[s].extend_from_slice(corners);
+            }
             (ElementSet::Points(points), _) => {
                 let node = offender.node.unwrap_or(0);
                 self.point_dots[s].extend(points.iter().map(|(position, _)| (*position, node)));
             }
-            (ElementSet::None, _) => {
-                // An object-level finding: the whole object, or a dot at its
-                // pivot when it draws nothing of its own.
+            (ElementSet::None | ElementSet::Vertices(_), _) => {
+                // The whole object, or a dot at its pivot when it draws nothing of
+                // its own.
                 let Some(node) = offender.node else {
                     return;
                 };
@@ -123,6 +125,16 @@ impl AuditHighlight {
             bounds.include_point(point);
         }
         self.bounds = (!bounds.is_empty()).then_some(bounds);
+    }
+}
+
+/// Whether `offender` tints its whole object: the finding is about the object, or
+/// about points with no place to put a dot.
+fn marks_object(rule: RuleId, offender: &Offender) -> bool {
+    match offender.elements {
+        ElementSet::None => true,
+        ElementSet::Vertices(_) => rule.marker() == Marker::Object,
+        _ => false,
     }
 }
 
@@ -210,7 +222,7 @@ pub(crate) fn offender_near(
                 }
                 budget = budget.saturating_sub(edges.len());
             }
-            (ElementSet::Vertices(corners), _) => {
+            (ElementSet::Vertices(corners), _) if !marks_object(rule, offender) => {
                 for &corner in corners.iter().take(budget) {
                     if let Some(at) = screen(corner) {
                         consider(pointer.distance(at), rule, node);
@@ -238,7 +250,7 @@ pub(crate) fn offender_near(
                 }
                 budget = budget.saturating_sub(points.len());
             }
-            (ElementSet::None, _) => {
+            (ElementSet::None | ElementSet::Vertices(_), _) => {
                 // An object drawing nothing of its own is marked at its pivot.
                 if !owns(node)
                     && let Some(scene_node) = model.nodes.get(node as usize)
@@ -452,7 +464,7 @@ impl App {
                 ElementSet::Triangles(set) => {
                     rule.marker() != Marker::Dot && set.contains(triangle)
                 }
-                ElementSet::None => {
+                _ if marks_object(*rule, offender) => {
                     let owner = self.scene_model.triangles.node.get(triangle as usize);
                     offender.node.is_some() && owner.copied() == offender.node
                 }
@@ -474,7 +486,7 @@ mod tests {
     };
     use review_ui::AuditFocus;
 
-    use super::offender_near;
+    use super::{AuditHighlight, offender_near};
 
     fn failing(rule: RuleId, offenders: Vec<Offender>) -> RuleResult {
         RuleResult {
@@ -546,5 +558,33 @@ mod tests {
             pick(object, Vec2::new(20.0, 3.0)),
             Some(AuditFocus::Offender(RuleId::NonManifoldEdges, 0)),
         );
+    }
+
+    /// A point that is not a number has nowhere to draw a dot, so its whole object
+    /// is tinted, and framed by the points it still has.
+    #[test]
+    fn a_broken_point_tints_its_object() {
+        let mut model = review_model::demo_cube_model();
+        model.vertices[0].position.x = f32::NAN;
+        let offender = Offender::elements(Some(0), ElementSet::Vertices(vec![0]));
+        let mut highlight = AuditHighlight::default();
+        highlight.add(&model, RuleId::InvalidPositions, Severity::Error, &offender);
+        let error = Severity::Error.index();
+        assert_eq!(highlight.fills[error].len(), model.indices.len() / 3);
+        assert!(highlight.corner_dots[error].is_empty());
+        highlight.measure(&model);
+        let bounds = highlight.bounds.expect("the rest of the cube is there");
+        assert!(bounds.min.is_finite() && bounds.max.is_finite());
+
+        // Points that do have a place keep their dots.
+        let mut dots = AuditHighlight::default();
+        dots.add(
+            &model,
+            RuleId::DuplicateVertices,
+            Severity::Error,
+            &offender,
+        );
+        assert_eq!(dots.corner_dots[error], [0]);
+        assert!(dots.fills[error].is_empty());
     }
 }

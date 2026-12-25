@@ -137,39 +137,86 @@ pub enum LodRole {
 /// chain is generated from its most detailed *mesh*, and a chain with no mesh
 /// at all is nothing to replace.
 pub fn lod_roles(model: &ModelData) -> Vec<LodRole> {
-    let tags: Vec<Option<LodTag>> = (0..model.nodes.len())
-        .map(|node| lod_tag(model, node as u32))
-        .collect();
-    let chain_of = |tag: LodTag| -> (Option<usize>, &str) {
-        let node = &model.nodes[tag.node];
-        match lod_base(&node.name) {
-            Some(base) if !base.is_empty() => (None, base),
-            _ => (node.parent, ""),
-        }
-    };
-
-    let mut source_level: HashMap<(Option<usize>, &str), u32> = HashMap::new();
-    for (node, tag) in model.nodes.iter().zip(&tags) {
-        if let (Some(tag), Some(_)) = (tag, node.mesh_part) {
-            source_level
-                .entry(chain_of(*tag))
-                .and_modify(|level| *level = (*level).min(tag.level))
-                .or_insert(tag.level);
-        }
-    }
-
-    tags.iter()
-        .map(|tag| {
-            let Some(tag) = *tag else {
-                return LodRole::Plain;
-            };
-            match source_level.get(&chain_of(tag)) {
-                Some(&source) if tag.level > source => LodRole::Replaced,
-                Some(_) => LodRole::Source { root: tag.node },
-                None => LodRole::Plain,
+    let chains = LodChains::new(model);
+    chains
+        .per_node(|tag, levels| {
+            if tag.level > levels.first {
+                LodRole::Replaced
+            } else {
+                LodRole::Source { root: tag.node }
             }
         })
+        .map(|role| role.unwrap_or(LodRole::Plain))
         .collect()
+}
+
+/// Per node, whether a less detailed level of its chain follows it: the part
+/// already has a LOD to switch to. Chains are [`lod_roles`]' chains, and again a
+/// level is one that carries geometry.
+pub fn followed_by_lod(model: &ModelData) -> Vec<bool> {
+    let chains = LodChains::new(model);
+    chains
+        .per_node(|tag, levels| tag.level < levels.last)
+        .map(|followed| followed.unwrap_or(false))
+        .collect()
+}
+
+/// The most and least detailed level of a chain that carry geometry.
+#[derive(Debug, Clone, Copy)]
+struct LodSpan {
+    first: u32,
+    last: u32,
+}
+
+/// What the levels of one chain share: their base name, or, for bare `LOD<n>`
+/// names, their parent.
+type LodChainKey<'a> = (Option<usize>, &'a str);
+
+/// The LOD chains a file authors.
+struct LodChains<'a> {
+    model: &'a ModelData,
+    tags: Vec<Option<LodTag>>,
+    spans: HashMap<LodChainKey<'a>, LodSpan>,
+}
+
+impl<'a> LodChains<'a> {
+    fn new(model: &'a ModelData) -> Self {
+        let tags: Vec<Option<LodTag>> = (0..model.nodes.len())
+            .map(|node| lod_tag(model, node as u32))
+            .collect();
+        let mut spans: HashMap<LodChainKey<'_>, LodSpan> = HashMap::new();
+        for (node, tag) in model.nodes.iter().zip(&tags) {
+            if let (Some(tag), Some(_)) = (tag, node.mesh_part) {
+                let span = spans.entry(chain_of(model, *tag)).or_insert(LodSpan {
+                    first: tag.level,
+                    last: tag.level,
+                });
+                span.first = span.first.min(tag.level);
+                span.last = span.last.max(tag.level);
+            }
+        }
+        Self { model, tags, spans }
+    }
+
+    /// `answer` for every node that belongs to a chain, `None` for the rest.
+    fn per_node<T>(
+        &self,
+        answer: impl Fn(LodTag, LodSpan) -> T,
+    ) -> impl Iterator<Item = Option<T>> {
+        self.tags.iter().map(move |tag| {
+            let tag = (*tag)?;
+            let span = *self.spans.get(&chain_of(self.model, tag))?;
+            Some(answer(tag, span))
+        })
+    }
+}
+
+fn chain_of(model: &ModelData, tag: LodTag) -> LodChainKey<'_> {
+    let node = &model.nodes[tag.node];
+    match lod_base(&node.name) {
+        Some(base) if !base.is_empty() => (None, base),
+        _ => (node.parent, ""),
+    }
 }
 
 #[cfg(test)]
@@ -299,6 +346,22 @@ mod tests {
                 LodRole::Source { root: 4 },
                 LodRole::Replaced,
             ]
+        );
+    }
+
+    #[test]
+    fn a_level_is_followed_while_a_less_detailed_mesh_remains() {
+        let model = model(vec![
+            node("Wall_LOD0", None, true),
+            node("Wall_LOD1", None, false),
+            node("Body", Some(1), true),
+            node("Wall_LOD2", None, false),
+            node("Prop", None, true),
+        ]);
+        assert_eq!(
+            followed_by_lod(&model),
+            [true, false, false, false, false],
+            "LOD2 has no mesh, so LOD1 is the last level"
         );
     }
 

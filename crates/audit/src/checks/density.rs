@@ -93,11 +93,11 @@ pub(crate) fn triangle_density(
 /// each should switch to a LOD.
 #[derive(Clone, Copy)]
 pub(super) enum LodScope {
-    /// The LOD rule: `min_screen_size ≤ S ≤ 1`.
+    /// The LOD rule: `min_screen_size ≤ S ≤ 1`, and no LOD to switch to yet.
     Lod,
-    /// The LOD rule while the reduce rule is off: `S ≥ min_screen_size`, so
-    /// an object too dense even at full screen is not a pass for want of the
-    /// rule that would have reported it.
+    /// The LOD rule while the reduce rule is off: with `S > 1` too, so an object
+    /// too dense even at full screen is not a pass for want of the rule that would
+    /// have reported it.
     LodAndReduce,
     /// The reduce rule: `S > 1`.
     Reduce,
@@ -124,10 +124,12 @@ pub(super) fn triangle_lod(ctx: &Context<'_>, config: &RuleConfig, scope: LodSco
             let density =
                 triangle_density(&measure, triangles, diameter, min_pixel_area, screen_height)?;
             let size = density.lod_screen_size;
+            let too_dense = size > 1.0;
+            let needs_lod = !too_dense && size >= min_screen_size && !ctx.has_next_lod(node);
             let offends = match scope {
-                LodScope::Lod => (min_screen_size..=1.0).contains(&size),
-                LodScope::LodAndReduce => size >= min_screen_size,
-                LodScope::Reduce => size > 1.0,
+                LodScope::Lod => needs_lod,
+                LodScope::LodAndReduce => needs_lod || too_dense,
+                LodScope::Reduce => too_dense,
             };
             offends.then(|| {
                 let mut offender = Offender::node(node, Some(Measured::ScreenSize(size)));

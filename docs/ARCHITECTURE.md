@@ -221,7 +221,8 @@ pure-Rust sine and power behind `exact`, which round the same on every OS - D27.
   (logical and welded vertex ids, `EdgeUse` with the direction each face walks
   an edge, `group_edge_uses`), `uv_islands.rs`, `measure.rs` (triangle world and
   signed UV area, `SurfaceMeasure::texel_density`, per-node bounds and
-  triangles), `naming.rs` (`_LOD<n>` suffixes), `hierarchy.rs` (`is_synthetic`,
+  triangles), `naming.rs` (`_LOD<n>` suffixes and the chains they make, the names
+  that mark a collision mesh), `hierarchy.rs` (`is_synthetic`,
   the authored parent and roots that see through ufbx's helper nodes) and
   `cancel.rs` (`CancelToken`, re-exported by `import` and `optimize`). `render`,
   `optimize` and `audit` all call these rather than keeping copies.
@@ -758,7 +759,8 @@ catalog's.
   format), is the one description of every rule: id, category, the release it
   came in, its parameters (kind, limits, label), its defaults in each engine's
   set, its texts (name, what, why per engine, how), and in `[rule.app]` the
-  audit's own facts (element kind, marker, views). `build.rs` has asset-rules
+  audit's own facts (which parts it looks at, element kind, marker, views).
+  `build.rs` has asset-rules
   check it and generate `RuleId` (in catalog order) from it, and adds those facts
   and the parameter specs. A rule added to the catalog fails the build until its
   check exists in `checks/`. `review3d-cli rules catalog` prints it.
@@ -766,6 +768,13 @@ catalog's.
   pinned by a test, because saved profiles and reports key on it), category,
   element kind, viewport marker, `related_view` and `see_also`; `Severity`;
   `DiagnosticView`.
+- `roles.rs` — what each part is to the asset: a collision mesh, a level of a LOD
+  chain, or neither. `context.rs` holds a run's shared tables and hands each check
+  a `Context` that lists only the parts its rule looks at (`RuleId::parts`: `all`,
+  or `rendered`, which leaves collision meshes out), so no check asks for itself.
+  It also answers what a file really holds for a part (`authored`: from the FBX
+  capture, or the vertices a glTF model keeps) and which corners are one point
+  (`logical`) as against one vertex of the file (`source_vertex`).
 - `finding.rs` — `Status`, `Measured`, `Threshold`, `Offender` (a node, an exact
   count and the elements as triangles / edges / vertices / points, capped at
   `ELEMENT_CAP` with `truncated` set), `RuleResult`, `AuditSummary`,

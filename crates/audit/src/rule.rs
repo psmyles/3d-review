@@ -95,6 +95,16 @@ pub enum Marker {
     None,
 }
 
+/// Which of a file's parts a rule looks at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Parts {
+    /// Every part.
+    All,
+    /// The parts the game draws: not the collision meshes, which need no UVs,
+    /// materials or shading.
+    Rendered,
+}
+
 /// A diagnostic view a finding is best looked at through.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -212,6 +222,7 @@ mod tests {
                 "hierarchy.required_extras",
                 "geometry.collider_vertices",
                 "density.lod_budget",
+                "geometry.invalid_positions",
             ]
         );
     }

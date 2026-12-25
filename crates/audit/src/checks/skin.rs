@@ -8,39 +8,18 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use review_model::NodeKind;
 
-use super::{Outcome, count_param, group_by_node, largest};
+use super::{Outcome, count_param, largest, vertex_offenders};
 use crate::context::Context;
-use crate::finding::{ElementSet, Measured, Offender, Skip, Threshold};
+use crate::finding::{ElementSet, Measured, Offender, Threshold};
 use crate::profile::RuleConfig;
 
 /// Influences lighter than this do not count toward the influence limit — an
 /// engine's import drops them.
 const INFLUENCE_EPSILON: f32 = 1.0e-4;
 
-/// Per offending logical vertex, its owning node and representative corner,
-/// in node order, for every vertex `offends` accepts.
-fn vertex_offenders(ctx: &Context<'_>, offends: impl Fn(usize) -> bool) -> Vec<Offender> {
-    let representative = ctx.logical_corner();
-    let corner_node = ctx.corner_node();
-    let mut items: Vec<(u32, u32)> = representative
-        .iter()
-        .enumerate()
-        .filter(|&(logical, &corner)| corner != u32::MAX && offends(logical))
-        .map(|(_, &corner)| {
-            let node = corner_node
-                .get(corner as usize)
-                .copied()
-                .unwrap_or(u32::MAX);
-            (node, corner)
-        })
-        .collect();
-    items.sort_unstable();
-    group_by_node(items, ElementSet::Vertices)
-}
-
 pub(super) fn influences(ctx: &Context<'_>, config: &RuleConfig) -> Outcome {
     let Some(skin) = &ctx.model.skin else {
-        return Outcome::skip(Skip::NoSkin);
+        return Outcome::skip(ctx.no_skin());
     };
     let max = count_param(config, "max", 4) as usize;
     let count = |logical: usize| {
@@ -50,12 +29,12 @@ pub(super) fn influences(ctx: &Context<'_>, config: &RuleConfig) -> Outcome {
             .count()
     };
     let mut offenders = vertex_offenders(ctx, |logical| count(logical) > max);
-    let logical = ctx.logical();
+    let source = ctx.source_vertex();
     for offender in &mut offenders {
         if let ElementSet::Vertices(corners) = &offender.elements {
             let worst = corners
                 .iter()
-                .filter_map(|&corner| logical.get(corner as usize))
+                .filter_map(|&corner| source.get(corner as usize))
                 .map(|&id| count(id as usize))
                 .max()
                 .unwrap_or(0);
@@ -71,7 +50,7 @@ pub(super) fn influences(ctx: &Context<'_>, config: &RuleConfig) -> Outcome {
 
 pub(super) fn unnormalized_weights(ctx: &Context<'_>, config: &RuleConfig) -> Outcome {
     let Some(skin) = &ctx.model.skin else {
-        return Outcome::skip(Skip::NoSkin);
+        return Outcome::skip(ctx.no_skin());
     };
     let tolerance = config.number("tolerance").unwrap_or(0.01) as f32;
     let offenders = vertex_offenders(ctx, |logical| {
@@ -110,7 +89,7 @@ fn bones_by_mesh(ctx: &Context<'_>) -> BTreeMap<u32, BTreeSet<u32>> {
 
 pub(super) fn bones_per_mesh(ctx: &Context<'_>, config: &RuleConfig) -> Outcome {
     if ctx.model.skin.is_none() {
-        return Outcome::skip(Skip::NoSkin);
+        return Outcome::skip(ctx.no_skin());
     }
     let max = count_param(config, "max", 256);
     let offenders: Vec<Offender> = bones_by_mesh(ctx)
@@ -131,7 +110,7 @@ pub(super) fn bones_per_mesh(ctx: &Context<'_>, config: &RuleConfig) -> Outcome 
 /// joints an engine still has to evaluate every frame.
 pub(super) fn unused_bones(ctx: &Context<'_>) -> Outcome {
     if ctx.model.skin.is_none() {
-        return Outcome::skip(Skip::NoSkin);
+        return Outcome::skip(ctx.no_skin());
     }
     let model = ctx.model;
     let used: BTreeSet<u32> = bones_by_mesh(ctx).into_values().flatten().collect();
@@ -167,7 +146,7 @@ pub(super) fn unused_bones(ctx: &Context<'_>) -> Outcome {
 /// the skeleton then deform the mesh on import.
 pub(super) fn bind_pose_mismatch(ctx: &Context<'_>) -> Outcome {
     let Some(skin) = &ctx.model.skin else {
-        return Outcome::skip(Skip::NoSkin);
+        return Outcome::skip(ctx.no_skin());
     };
     let model = ctx.model;
     let size = model

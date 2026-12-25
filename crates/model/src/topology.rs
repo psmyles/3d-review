@@ -42,30 +42,39 @@ impl EdgeUse {
 }
 
 /// The identity two render corners meet on: [`ModelData::corner_to_logical`]
-/// when import supplied it, otherwise [`welded_logical_ids`].
+/// when the file keeps its points apart from what is on them, otherwise
+/// [`welded_logical_ids`].
+///
+/// glTF does not. It stores a vertex again wherever a normal, a UV or a color
+/// changes, so across a hard edge or a UV seam its two faces share no vertex at
+/// all, and asked of those ids a mesh has no hard edges and no seams, only open
+/// borders.
 pub fn logical_ids(model: &ModelData) -> Cow<'_, [u32]> {
-    if model.corner_to_logical.len() == model.vertices.len() {
+    if model.gltf.is_none() && model.corner_to_logical.len() == model.vertices.len() {
         Cow::Borrowed(&model.corner_to_logical)
     } else {
         Cow::Owned(welded_logical_ids(model))
     }
 }
 
-/// A stand-in for [`ModelData::corner_to_logical`] on a mesh that carries none —
-/// the Opt workspace's processed levels, whose rebuilt vertex buffer has no
-/// source vertices left to map back to. Two corners get the same id when they
-/// sit at the **same position on the same object**.
+/// A stand-in for [`ModelData::corner_to_logical`] on a mesh whose own numbering
+/// does not say which corners meet: a glTF model's, and the Opt workspace's
+/// processed levels, whose rebuilt vertex buffer has no source vertices left to
+/// map back to. Two corners get the same id when they sit at the **same position
+/// on the same object**.
 ///
-/// This is exact rather than tolerant, and that is not a simplification. What
-/// it needs is not that every position is one the source had — Remesh and
-/// Shrinkwrap rebuild whole objects, and the attribute-preserving simplify
-/// refits the vertices it keeps — but that the copies of one processed point
-/// agree bit for bit, and they do. The refit moves a vertex together with every
-/// vertex at its position, writing the same bits to each; every corner of a
-/// rebuilt object reads its output vertex's one position, so the corners a seam
-/// keeps apart still agree on it; every other operation drops vertices or copies
-/// whole ones through a remap. Welding within a tolerance instead would risk
-/// merging genuinely separate surfaces that pass close by.
+/// This is exact rather than tolerant, and that is not a simplification. A glTF
+/// writer copies one point into each of its vertices and import moves them all by
+/// the same transform, so the copies agree bit for bit. On a processed level it is
+/// not that every position is one the source had — Remesh and Shrinkwrap rebuild
+/// whole objects, and the attribute-preserving simplify refits the vertices it
+/// keeps — but that the copies of one processed point agree bit for bit, and they
+/// do. The refit moves a vertex together with every vertex at its position,
+/// writing the same bits to each; every corner of a rebuilt object reads its
+/// output vertex's one position, so the corners a seam keeps apart still agree on
+/// it; every other operation drops vertices or copies whole ones through a remap.
+/// Welding within a tolerance instead would risk merging genuinely separate
+/// surfaces that pass close by.
 ///
 /// The owning node is part of the key because a weld is otherwise happy to join
 /// two objects that touch, which would hide the border each of them really has
@@ -349,6 +358,48 @@ mod tests {
             .map(<[EdgeUse]>::len)
             .collect();
         assert_eq!(shared, vec![3], "edge 1-2 is used by all three faces");
+    }
+
+    /// Two triangles on one edge, as glTF stores them when the edge is hard: the
+    /// vertices along it are there twice, once with each face's normal.
+    #[test]
+    fn gltf_faces_meet_at_a_hard_edge_though_they_share_no_vertex() {
+        let at = |x: f32, y: f32| Vec3::new(x, y, 0.0);
+        let positions = [
+            at(0.0, 0.0),
+            at(1.0, 0.0),
+            at(0.0, 1.0),
+            at(1.0, 0.0),
+            at(1.0, 1.0),
+            at(0.0, 1.0),
+        ];
+        let mut model = ModelData {
+            vertices: positions
+                .iter()
+                .map(|&position| Vertex {
+                    position,
+                    ..Default::default()
+                })
+                .collect(),
+            corner_to_logical: (0..6).collect(),
+            indices: (0..6).collect(),
+            triangles: TriangleData {
+                to_face: Vec::new(),
+                material: vec![0; 2],
+                node: vec![0; 2],
+            },
+            ..Default::default()
+        };
+        let shared = |model: &ModelData| {
+            let mut edges = edge_uses(model, &logical_ids(model), |_| false);
+            group_edge_uses(&mut edges)
+                .filter(|group| group.len() == 2)
+                .count()
+        };
+        // In FBX, points of their own are what those are: the mesh is not joined.
+        assert_eq!(shared(&model), 0);
+        model.gltf = Some(Box::default());
+        assert_eq!(shared(&model), 1);
     }
 
     #[test]

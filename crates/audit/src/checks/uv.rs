@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use glam::Vec2;
 use review_model::extras::UvSetExtras;
 use review_model::mirrors;
+use review_model::naming::node_lod;
 use review_model::uv_islands::{UvIslands, uv_islands};
 
 use super::{Outcome, count_param, offenders_from_flags};
@@ -120,9 +121,9 @@ fn mark_overlaps(
 
 pub(super) fn missing(ctx: &Context<'_>) -> Outcome {
     let model = ctx.model;
-    let Some(extras) = ctx.extras else {
-        // Without the capture, the one tell is a mesh whose UVs are all zero —
-        // what import fills a missing set with.
+    let Some(parts) = ctx.authored() else {
+        // With nothing kept from the file, the one tell is a mesh whose UVs are all
+        // zero — what import fills a missing set with.
         let offenders = ctx
             .node_triangles()
             .iter()
@@ -139,18 +140,13 @@ pub(super) fn missing(ctx: &Context<'_>) -> Outcome {
             .collect();
         return Outcome::judged(offenders, Threshold::None);
     };
-    let layouts: Vec<&[UvSetExtras]> = extras
-        .meshes
-        .iter()
-        .map(|mesh| mesh.uv_sets.as_slice())
-        .collect();
+    let layouts: Vec<&[UvSetExtras]> = parts.iter().map(|part| part.uv_sets.as_ref()).collect();
     let offenders = parts_missing_uvs(&layouts)
         .into_iter()
         .map(|part| {
-            let mesh = &extras.meshes[part];
             Offender::node(
-                mesh.node as usize,
-                Some(Measured::Count(filled_channels(&mesh.uv_sets).len() as u64)),
+                parts[part].node,
+                Some(Measured::Count(filled_channels(layouts[part]).len() as u64)),
             )
         })
         .collect();
@@ -266,25 +262,32 @@ pub(super) fn out_of_range(ctx: &Context<'_>, channel: usize) -> Outcome {
 
 /// UV0 overlaps within one material: two parts of the surface reading the
 /// same texels of the same texture. (Different materials read different
-/// textures, so overlap across them is fine.)
+/// textures, so overlap across them is fine. So it is between the levels of a LOD
+/// chain, which share their texture on purpose and are never drawn together.)
 pub(super) fn overlap_per_material(ctx: &Context<'_>, config: &RuleConfig) -> Outcome {
     if !has_channel(ctx, 0) {
         return Outcome::skip(Skip::NoUvSet);
     }
     let resolution = count_param(config, "resolution", 1024).clamp(16, 4096) as u32;
     let model = ctx.model;
-    let triangle_count = model.indices.len() / 3;
-    let mut by_material: std::collections::BTreeMap<u32, Vec<u32>> = Default::default();
-    for triangle in 0..triangle_count {
-        let material = model.triangles.material.get(triangle).copied().unwrap_or(0);
-        by_material
-            .entry(material)
-            .or_default()
-            .push(triangle as u32);
+    let mut drawn_together: BTreeMap<(u32, u32), Vec<u32>> = BTreeMap::new();
+    for (node, triangles) in ctx.node_triangles().iter().enumerate() {
+        let level = if ctx.at_full_detail(node) {
+            0
+        } else {
+            node_lod(model, node as u32).unwrap_or(0)
+        };
+        for &triangle in triangles {
+            let material = model.triangles.material.get(triangle as usize);
+            drawn_together
+                .entry((material.copied().unwrap_or(0), level))
+                .or_default()
+                .push(triangle);
+        }
     }
-    let mut flagged = vec![false; triangle_count];
+    let mut flagged = vec![false; model.indices.len() / 3];
     let mut owner = Vec::new();
-    for triangles in by_material.values() {
+    for triangles in drawn_together.values() {
         if ctx.cancelled() {
             return Outcome::skip(Skip::Cancelled);
         }
@@ -348,12 +351,11 @@ fn lightmap_channel(config: &RuleConfig) -> usize {
 
 pub(super) fn lightmap_missing(ctx: &Context<'_>, config: &RuleConfig) -> Outcome {
     let channel = lightmap_channel(config);
-    let offenders = match ctx.extras {
-        Some(extras) => extras
-            .meshes
+    let offenders = match ctx.authored() {
+        Some(parts) => parts
             .iter()
-            .filter(|mesh| mesh.uv_sets.iter().filter(|set| set.has_values).count() <= channel)
-            .map(|mesh| Offender::node(mesh.node as usize, None))
+            .filter(|part| part.uv_sets.iter().filter(|set| set.has_values).count() <= channel)
+            .map(|part| Offender::node(part.node, None))
             .collect(),
         None if ctx.model.stats.uv_set_count <= channel => ctx
             .node_triangles()
@@ -506,18 +508,15 @@ pub(super) fn stretch(ctx: &Context<'_>, config: &RuleConfig) -> Outcome {
     }
     let limit = config.number("limit").unwrap_or(2.0).max(1.0) as f32;
     let model = ctx.model;
-    let triangle_count = model.indices.len() / 3;
     let mut worst = 1.0f32;
-    let flagged: Vec<bool> = (0..triangle_count)
-        .map(|triangle| {
-            let stretch = review_model::measure::triangle_uv_stretch(model, triangle, 0);
-            let over = stretch.is_some_and(|value| value > limit);
-            if over {
-                worst = worst.max(stretch.unwrap_or(1.0));
-            }
-            over
-        })
-        .collect();
+    let mut flagged = vec![false; model.indices.len() / 3];
+    for &triangle in ctx.node_triangles().iter().flatten() {
+        let stretch = review_model::measure::triangle_uv_stretch(model, triangle as usize, 0);
+        if let Some(stretch) = stretch.filter(|stretch| *stretch > limit) {
+            worst = worst.max(stretch);
+            flagged[triangle as usize] = true;
+        }
+    }
     let offenders = offenders_from_flags(ctx, &flagged);
     let measured = (!offenders.is_empty()).then(|| Measured::Ratio(f64::from(worst)));
     Outcome::judged(offenders, Threshold::Max(Measured::Ratio(f64::from(limit))))
