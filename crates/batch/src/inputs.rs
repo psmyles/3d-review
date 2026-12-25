@@ -237,9 +237,18 @@ fn walk(folder: &Path, relative: &Path, recurse: bool, inputs: &mut Inputs) {
 
 /// Whether `path` names a model `review-import` reads: FBX, glTF or glb.
 pub fn is_model(path: &Path) -> bool {
+    has_extension(path, review_import::is_supported_extension)
+}
+
+/// Whether `path` names a glTF, in its text form or the binary one.
+pub fn is_gltf(path: &Path) -> bool {
+    has_extension(path, review_import::is_gltf_extension)
+}
+
+fn has_extension(path: &Path, wanted: fn(&str) -> bool) -> bool {
     path.extension()
         .and_then(|extension| extension.to_str())
-        .is_some_and(review_import::is_supported_extension)
+        .is_some_and(wanted)
 }
 
 /// The one spelling of `path` two spellings of a file are told apart by -

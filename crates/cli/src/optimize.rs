@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
 
 use review_audit::report::figure;
-use review_batch::inputs::{self, Model};
+use review_batch::inputs::{self, Model, is_gltf};
 use review_batch::outputs::{Claims, IfExists};
 use review_batch::report::Status;
 use review_batch::run::{Job, Run, Stopped, Turn, file_size};
@@ -216,29 +216,30 @@ impl Optimize {
             None => Vec::new(),
         };
         let mut models: Vec<(Model, OptStack, PathBuf)> = Vec::new();
+        let mut take = |model: Model, options: &EachModel, stack: &OptStack| {
+            let stack = stack_for(&model, options, stack);
+            let destination = destination(&model, options, stack.export.file_type);
+            models.push((model, stack, destination));
+        };
         if !common.inputs.is_empty() || common.files_from.is_some() {
             let stack = build_stack(&self.each)?;
             for model in run.models(common) {
-                let destination = destination(&model, &self.each, stack.export.file_type);
-                models.push((model, stack.clone(), destination));
+                take(model, &self.each, &stack);
             }
         } else if listed.is_empty() {
             // A job list with no jobs in it: said as a folder with no models is.
             run.models(common);
         }
-        run.expect(models.len() + run.count(Status::Failed) + listed.len());
         for (path, own) in listed {
             let made = inputs::single(&path)
                 .and_then(|model| model.ok_or_else(|| tr(k::JOBS_ONE_MODEL).into_owned()))
                 .and_then(|model| build_stack(&own).map(|stack| (model, stack)));
             match made {
-                Ok((model, stack)) => {
-                    let destination = destination(&model, &own, stack.export.file_type);
-                    models.push((model, stack, destination));
-                }
+                Ok((model, stack)) => take(model, &own, &stack),
                 Err(problem) => run.unusable(&path.display().to_string(), problem),
             }
         }
+        run.expect(models.len() + run.count(Status::Failed));
         if models.is_empty() {
             return Ok(());
         }
@@ -292,6 +293,16 @@ impl Optimize {
         run.total("outputs", json!(outputs));
         Ok(())
     }
+}
+
+/// `stack` as `model` is run with it: a glTF is written as glTF whatever a preset
+/// saved from another model writes, unless `--format` says what to write.
+fn stack_for(model: &Model, options: &EachModel, stack: &OptStack) -> OptStack {
+    let mut stack = stack.clone();
+    if options.format.is_none() && is_gltf(&model.path) {
+        stack.export.file_type = ExportFileType::Glb;
+    }
+    stack
 }
 
 /// Where `model`'s file goes under `options`' `--out` and `--suffix`, keeping its
@@ -670,14 +681,38 @@ mod tests {
         let stack = build_stack(&glb).expect("a stack");
         assert_eq!(stack.export.file_type, ExportFileType::Glb);
         assert!(stack.export.strip_custom_attributes);
-        let model = Model {
-            relative: PathBuf::from("props/Rock.GLTF"),
-            path: PathBuf::from("in/props/Rock.GLTF"),
+    }
+
+    /// What a model is written as follows from what it was read from, so a folder of
+    /// both kinds keeps both; a preset saved with another model open does not turn a
+    /// glTF into an FBX, and `--format` decides for every model.
+    #[test]
+    fn a_gltf_is_written_as_gltf_unless_the_line_says_what_to_write() {
+        let written = |model: &str, line: &str, preset: ExportFileType| {
+            let options = each(&format!("--reduce 0.5 {line}"));
+            let mut stack = build_stack(&options).expect("a stack");
+            if options.format.is_none() {
+                stack.export.file_type = preset;
+            }
+            let model = Model {
+                relative: PathBuf::from(model),
+                path: Path::new("in").join(model),
+            };
+            let stack = stack_for(&model, &options, &stack);
+            destination(&model, &options, stack.export.file_type)
         };
-        assert_eq!(
-            destination(&model, &glb, stack.export.file_type),
-            Path::new("out").join("props").join("Rock.glb")
-        );
+        use ExportFileType::{Fbx, Glb};
+        let out = |file: &str| Path::new("out").join("props").join(file);
+        for (model, line, preset, file) in [
+            ("props/Rock.GLTF", "", Fbx, "Rock.glb"),
+            ("props/Rock.glb", "", Fbx, "Rock.glb"),
+            ("props/Rock.fbx", "", Fbx, "Rock.fbx"),
+            ("props/Rock.fbx", "", Glb, "Rock.glb"),
+            ("props/Rock.glb", "--format ascii", Fbx, "Rock.fbx"),
+            ("props/Rock.FBX", "--format glb", Fbx, "Rock.glb"),
+        ] {
+            assert_eq!(written(model, line, preset), out(file), "{model} {line}");
+        }
     }
 
     /// `--target-error`, `--simplifier` and `--simplify-flags` set the Reduce's and

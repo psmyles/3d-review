@@ -146,7 +146,7 @@ as the Opt workspace's Export does.
 | `--max-distance <share>\|none` | The farthest any object's surface may move from the model as it came, as a share of the object's size (`0.01`, `1%`). The same way. |
 | `--packaging single-file\|file-per-lod` | `single-file` writes one FBX holding `Name_LOD0`...`Name_LODn`. `file-per-lod` writes `name_LOD0.fbx`, `name_LOD1.fbx`... A run with no chain writes `name.fbx` either way. |
 | `--hierarchy rebuild\|flat` | `rebuild` keeps the model's hierarchy; `flat` writes every mesh at the top level, in world space. |
-| `--format binary\|ascii\|glb` | What to write: binary FBX (the default), ASCII FBX, or glb (binary glTF). A glb keeps a glTF model's extras, materials and custom attributes; see [glb output](#glb-output). |
+| `--format binary\|ascii\|glb` | What to write: binary FBX, ASCII FBX, or glb (binary glTF). Without it a glTF model is written as glb, which keeps its extras, materials and custom attributes (see [glb output](#glb-output)), and any other model as the preset says, or as binary FBX. |
 | `--tangents source\|mikktspace\|none` | What a glb writes as `TANGENT`: the source's own where it had them (the default), MikkTSpace tangents worked out from the written positions, normals and first UV set on every primitive with UVs, or none. |
 | `--strip-custom-attributes` | Leave the custom vertex attributes (glTF names starting with `_`, such as `_CAD_FACE`) out of a glb, for the files a game loads. |
 | `--suffix <text>` | Added to each file name, before the extension and any `_LOD<n>`. |
@@ -225,7 +225,7 @@ an AO bake, exclude it in the preset.
 
 ### glb output
 
-`--format glb` writes binary glTF 2.0, from a glTF model or any other:
+A glTF model is written as binary glTF 2.0, and with `--format glb` any other is:
 
 - The scene graph as it was: every node, with its own translation, rotation and
   scale (or matrix) and its `extras`; each mesh's name and `extras`. A LOD chain
