@@ -228,7 +228,7 @@ parts, where a rebuilt surface that rounds off a 90-degree corner is useless;
 leave it off for organic shapes, where it only breaks up the flow. **Sharp
 above** is how sharp a fold has to be before it counts.
 
-**Follow open borders** is on by default and holds the new edges against any open
+**Follow borders** is on by default and holds the new edges against any open
 edge, so a border comes back as one clean loop rather than a ragged fringe.
 Leave it on unless you have a reason not to: it is what keeps a leaf, a sheet of
 cloth or a wall with no thickness looking like itself.

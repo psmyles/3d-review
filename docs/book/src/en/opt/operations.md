@@ -3,7 +3,8 @@
 An operation is one step that changes the model. You build a list of them, and
 they run from top to bottom. You can drag them into a different order, and you
 can switch one off without removing it, which is handy for comparing the result
-with and without it.
+with and without it. Click one to change its settings in the Inspector; **Reset
+all** below them puts every setting back to its starting value.
 
 - **Weld Vertices** - joins points that sit in the same place. Every run
   already joins points that match in every way; this operation goes further, by

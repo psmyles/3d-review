@@ -319,8 +319,8 @@ pub struct UiState {
     /// the AO status-bar button toggles `gtao.enabled`. Default is on (see
     /// [`GtaoSettings`]).
     pub gtao: GtaoSettings,
-    /// Tone-mapping settings, edited by the Tonemapper panel; the status-bar
-    /// tonemapper button toggles `tonemap.enabled`. Default is on with Khronos PBR
+    /// Tone-mapping settings, edited by the Tone Mapping panel; the status-bar
+    /// tone mapping button toggles `tonemap.enabled`. Default is on with Khronos PBR
     /// Neutral (see [`TonemapSettings`]).
     pub tonemap: TonemapSettings,
     /// Viewport background fill preset. The status-bar Background button

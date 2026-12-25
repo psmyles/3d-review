@@ -393,6 +393,16 @@ pub(crate) fn flattening(flattening: Flattening) -> Key {
     }
 }
 
+/// A UV set as every dropdown lists it: its number, and its name in the file. One
+/// with no name yet is the one an unwrap would add.
+pub(crate) fn uv_set(set: u32, name: Option<&str>) -> String {
+    let index = f64::from(set);
+    match name {
+        Some(name) => keys::common::UvSet { index, name }.text(),
+        None => keys::common::uv_set_new(index),
+    }
+}
+
 /// A seam source, as the Unwrap Inspector lists it: an attribute by its own
 /// name, a UV set by its number.
 pub(crate) fn seam_source(seams: &SeamSource) -> String {
