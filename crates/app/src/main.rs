@@ -18,6 +18,7 @@ mod gate;
 mod imported_textures;
 mod input;
 mod last_used;
+mod latest_run;
 mod loading;
 mod logging;
 mod opt;

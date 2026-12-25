@@ -91,11 +91,12 @@ One `impl App` block per concern, one file each:
 | `logging.rs` | The log from `app`'s side: where the day's file lives, the session header, the handover into the Log window |
 | `docs_dir.rs` | Where the manual's images live on this install |
 | `paths.rs` | Whether two paths name one file, and whether anybody has written one since (`FileStamp`). Where the viewer's own files live (settings, window placement, what was used last), and writing one whole; a test gets no folder, so none reaches the user's |
+| `latest_run.rs` | Background runs of which only the newest counts, the Opt workspace's and the audit's: one worker at a time, stopped by the next request, and one more run owed for however many requests it missed |
 | `last_used.rs` | The documents the next launch starts with, saved or not: the audit profile and the Opt stack, each whole in a file of the config dir, written once an edit has settled and on exit |
 | `undo.rs` | The unified undo/redo snapshot stack, bounded in steps and in the memory they keep beside the state on screen. `undo/carry.rs`: what the user did, carried over to the next version of the file — a changed model, its textures landing, or a texture saved again — in every step of the history, and the card naming what had nowhere to go |
 | `rematch.rs` | Which part and which material of a model opened again is which, by path in the hierarchy and by name |
-| `opt/` | The Opt workspace: `mod.rs` (`OptSubsystem`, its state and the latest-request-wins rules), `process.rs` (scheduling runs, the worker, folding progress / previews / results back), `export.rs`, `preset.rs` (Save / Load preset, the stack used last) |
-| `audit/` | The Aud workspace: `mod.rs` (`AuditSubsystem` — when a run starts, coalescing, the `model-audit` worker, folding the report back), `highlight.rs` (the focused finding resolved into the triangle / edge / dot lists the renderer draws, framing-if-off-screen, offender picking, the density and overdraw views' parameters), `profile.rs` (Save / Load profile, the profile used last), `report.rs` (Save report) |
+| `opt/` | The Opt workspace: `mod.rs` (`OptSubsystem`, its state and when a run is needed), `process.rs` (scheduling runs, the worker, folding progress / previews / results back), `export.rs`, `preset.rs` (Save / Load preset, the stack used last) |
+| `audit/` | The Aud workspace: `mod.rs` (`AuditSubsystem` — when a run starts, the `model-audit` worker, folding the report back), `highlight.rs` (the focused finding resolved into the triangle / edge / dot lists the renderer draws, framing-if-off-screen, offender picking, the density and overdraw views' parameters), `profile.rs` (Save / Load profile, the profile used last), `report.rs` (Save report) |
 
 **GPU bring-up.** `Gpu::start` runs on the *first line of main*, on its own
 thread — device creation needs no window and is the longest single item on the
@@ -127,25 +128,22 @@ made while a dialog is already open is dropped with a notice rather than silentl
 as its own event. See [The staged import](#the-staged-import) below.
 
 **Opt.** `OptSubsystem` is created only on first entry into the workspace, so a
-session that never opens it pays nothing. One run is ever in flight: edits
-arriving mid-run mark it dirty and it respawns once with the latest stack, so
-dragging a slider coalesces without a debounce timer, and a result whose
-generation has been superseded is dropped rather than shown. Export runs on its
-own worker the same way.
+session that never opens it pays nothing. Only the newest run counts
+(`latest_run.rs`): one worker runs at a time, an edit arriving mid-run tells it to
+stop and is run once when it has, with the latest stack, so dragging a slider
+needs no debounce timer, and what a run that was told to stop still sends is
+dropped rather than shown. Export runs on a worker of its own.
 
 **Aud.** `AuditSubsystem` is always present — it is a handful of counters until a
 model is up. A run starts once the model is on screen *and* its source-property
 capture has settled (several checks read the capture), so startup and the time to
 a drawn model are untouched; the worker leaves two cores to the main thread and
-the import worker. It follows Opt's latest-request-wins shape: a profile edit
-bumps a generation that also cancels the run in flight through its
-`CancelToken`, edits during a run coalesce into one respawn, and a re-run hands
+the import worker. Its runs are a `LatestRun` as Opt's are, and a re-run hands
 the previous report back as `reuse`, so editing one threshold re-measures one
-check. A new model's run waits for its own capture rather than being respawned.
-The decisions are plain methods on the subsystem (`wants_run`, `request`,
-`start`, `finish`) so they are unit-tested without an `App`. The gate waits for
-the audit to go idle before its memory hold, and stamps its time and resident
-report size.
+check. A new model's run waits for its own capture rather than following the old
+one's. The decisions (`AuditSubsystem::wants_run`, all of `LatestRun`) are plain
+methods, so they are unit-tested without an `App`. The gate waits for the audit to
+go idle before its memory hold, and stamps its time and resident report size.
 
 **Background work** starts through `thread::Builder::spawn`, and a failure to
 spawn is a notice, never a panic. Each job that shows progress owns its own
