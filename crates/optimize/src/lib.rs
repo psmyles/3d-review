@@ -87,7 +87,7 @@ pub use stack::{
     LodPackaging, LodParams, NodeOverride, NormalMode, NormalParams, NormalWeighting, OpInstance,
     OpKind, OptStack, RebindReport, ReduceParams, RemeshDensity, RemeshParams, RemeshTopology,
     ShellTarget, ShrinkwrapMethod, ShrinkwrapParams, SimplifyAlgorithm, SimplifyFlags,
-    SimplifySettings, StackRepairs, TargetMode, WeldParams,
+    SimplifySettings, StackRepairs, TargetMode, UnknownSetting, WeldParams,
 };
 pub use stack::{ExistingSeams, Flattening, SeamSource, UnwrapParams, UvLayout};
 
