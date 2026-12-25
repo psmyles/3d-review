@@ -89,7 +89,9 @@ crate::shaders::assert_same_layout!(TexUniforms => generated::TexParams, {
 /// gone are not kept by having been looked at.
 struct CachedTex {
     image: Weak<DecodedImage>,
-    texture: Texture,
+    /// `None` when the device refused the upload: remembered for as long as the
+    /// image is, so it is neither tried again nor reported again.
+    texture: Option<Texture>,
     last_used: u64,
 }
 
@@ -109,6 +111,8 @@ pub(crate) struct TexGpu {
     /// Monotonic access counter stamped onto a `CachedTex` on each touch; the
     /// smallest is the LRU.
     tick: u64,
+    /// Textures the device refused, not yet handed over by [`Self::take_refused`].
+    refused: Vec<PathBuf>,
 }
 
 impl std::fmt::Debug for TexGpu {
@@ -149,18 +153,20 @@ impl TexGpu {
             )?,
             cache: HashMap::new(),
             tick: 0,
+            refused: Vec::new(),
         })
     }
 
     /// Record the Tex viewport into `frame`: the background fill, then the viewed
     /// image (when present) channel-isolated and alpha-blended over it. The egui
-    /// chrome is painted on top afterwards, in the same pass.
+    /// chrome is painted on top afterwards, in the same pass. An image the device has
+    /// no room for leaves the background alone ([`Self::take_refused`]).
     pub(crate) fn render(
         &mut self,
         frame: &mut Frame<'_>,
         image: Option<TexImage>,
         background: TexBackground,
-    ) -> GpuResult<()> {
+    ) {
         // A solid background *is* the pass's clear — there is nothing to draw behind
         // the image. The checker clears to its dark cell and draws the pattern over
         // it, so a frame that somehow skipped the draw reads as a dark backdrop
@@ -185,14 +191,18 @@ impl TexGpu {
         self.cache
             .retain(|_, cached| cached.image.strong_count() > 0);
         let Some(image) = image else {
-            return Ok(());
+            return;
         };
-        self.ensure_texture(&image.path, &image.image)?;
-        let Some(cached) = self.cache.get(&image.path) else {
-            return Ok(());
+        self.ensure_texture(&image.path, &image.image);
+        let Some(texture) = self
+            .cache
+            .get(&image.path)
+            .and_then(|cached| cached.texture.as_ref())
+        else {
+            return;
         };
         let mut bindings = Bindings::new();
-        bindings.texture(generated::VIEW_TEX, &cached.texture);
+        bindings.texture(generated::VIEW_TEX, texture);
         bindings.sampler(generated::SMP_SAMP, &self.sampler);
         frame.queue(
             SwapchainJob::new(
@@ -211,30 +221,39 @@ impl TexGpu {
             )
             .with_bindings(&bindings),
         );
-        Ok(())
     }
 
     /// Drop every uploaded texture (invariant 3). The pipelines and sampler stay —
     /// they are a few hundred bytes, and rebuilding them would cost a shader-object
     /// creation on re-entry, while the cache is the VRAM: up to [`TEX_CACHE_CAP`]
-    /// mipped uploads, ~90 MB apiece at 4K.
+    /// mipped uploads, ~90 MB apiece at 4K. What was refused holds none, and is still
+    /// not news on the next visit.
     pub(crate) fn release_cache(&mut self) {
-        self.cache.clear();
+        self.cache.retain(|_, cached| cached.texture.is_none());
+    }
+
+    /// The textures the device has refused since this was last asked.
+    pub(crate) fn take_refused(&mut self) -> Vec<PathBuf> {
+        std::mem::take(&mut self.refused)
     }
 
     /// Upload `image` into a mip-mapped GPU texture (keyed by `path`) if it isn't
     /// already cached for this exact decoded image, marking `path` most-recently-used.
     /// A disk reload swaps the `Arc`, so the identity check rebuilds it; an unchanged
-    /// image is a touch-only no-op. A genuine insert past [`TEX_CACHE_CAP`] evicts the
-    /// least-recently-used entry.
-    fn ensure_texture(&mut self, path: &Path, image: &Arc<DecodedImage>) -> GpuResult<()> {
+    /// image is a touch-only no-op. An insert past [`TEX_CACHE_CAP`] evicts the
+    /// least-recently-used upload.
+    ///
+    /// One the device refuses costs that picture and nothing else, as it does in the
+    /// material table: the frame is drawn without it, [`Self::take_refused`] names it
+    /// once, and only another decode of the file is tried.
+    fn ensure_texture(&mut self, path: &Path, image: &Arc<DecodedImage>) {
         self.tick += 1;
         let now = self.tick;
         if let Some(cached) = self.cache.get_mut(path)
             && same_decode(&cached.image, image)
         {
             cached.last_used = now;
-            return Ok(());
+            return;
         }
         // Raw upload (`Rgba8`, no sRGB decode) so the displayed texel equals the
         // stored texel; a degenerate buffer falls back to a white texel. A float
@@ -247,19 +266,15 @@ impl TexGpu {
             image.mips(Upload::Shown),
             false,
             c"tex image",
-        )?;
-        // Cap only on genuine inserts: replacing a path's stale upload (a disk
-        // reload) doesn't grow the set, so it must not evict another entry.
-        if !self.cache.contains_key(path)
-            && self.cache.len() >= TEX_CACHE_CAP
-            && let Some(lru) = self
-                .cache
-                .iter()
-                .min_by_key(|(_, cached)| cached.last_used)
-                .map(|(lru_path, _)| lru_path.clone())
-        {
-            self.cache.remove(&lru);
-        }
+        )
+        .inspect_err(|error| {
+            log::warn!(
+                "{} could not be uploaded to be shown: {error}",
+                path.display()
+            );
+            self.refused.push(path.to_path_buf());
+        })
+        .ok();
         self.cache.insert(
             path.to_path_buf(),
             CachedTex {
@@ -268,6 +283,15 @@ impl TexGpu {
                 last_used: now,
             },
         );
-        Ok(())
+        // This one is the most recently used, so it is never the one that goes.
+        let cache = &self.cache;
+        let uploads = || cache.iter().filter(|(_, cached)| cached.texture.is_some());
+        if uploads().count() > TEX_CACHE_CAP
+            && let Some(lru) = uploads()
+                .min_by_key(|(_, cached)| cached.last_used)
+                .map(|(lru_path, _)| lru_path.clone())
+        {
+            self.cache.remove(&lru);
+        }
     }
 }

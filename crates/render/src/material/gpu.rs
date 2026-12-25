@@ -10,7 +10,7 @@
 //! assembles one bindings value per draw.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 
 use crate::config::MaterialMode;
@@ -329,6 +329,14 @@ impl MaterialTable {
         self.cutout_revision
     }
 
+    /// Put `path` with the textures the device has refused.
+    pub(crate) fn refuse(&mut self, path: &Path) {
+        // Refused as colour and again as data, it is still one file.
+        if !self.refused.iter().any(|named| named == path) {
+            self.refused.push(path.to_owned());
+        }
+    }
+
     /// The textures the device has refused since this was last asked, each named
     /// once however many materials use it.
     pub(crate) fn take_refused(&mut self) -> Vec<PathBuf> {
@@ -342,12 +350,12 @@ impl MaterialTable {
         let srgb = slot.is_srgb();
         let upload = Upload::for_slot(slot);
         let key = (binding.path.clone(), srgb);
-        let fallback = &self.fallback_textures[slot.index()];
+        let fallback = Arc::clone(&self.fallback_textures[slot.index()]);
         if let Some(cached) = self.cache.get_mut(&key)
             && cached.is_of(&binding.image)
         {
             cached.last_used = tick;
-            return Arc::clone(cached.texture.as_ref().unwrap_or(fallback));
+            return cached.texture.clone().unwrap_or(fallback);
         }
         let texture = match Texture::rgba8_mipped_or_white(
             binding.image.width,
@@ -365,14 +373,11 @@ impl MaterialTable {
                     binding.path.display(),
                     slot.label(),
                 );
-                // Refused as colour and again as data, it is still one file.
-                if !self.refused.contains(&binding.path) {
-                    self.refused.push(binding.path.clone());
-                }
+                self.refuse(&binding.path);
                 None
             }
         };
-        let drawn = Arc::clone(texture.as_ref().unwrap_or(fallback));
+        let drawn = texture.clone().unwrap_or(fallback);
         self.cache.insert(
             key,
             CachedTexture {

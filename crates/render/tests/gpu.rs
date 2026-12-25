@@ -22,6 +22,7 @@ use review_render::{
     MaterialEdit, MsaaSamples, OptSceneFrame, OptView, OrbitCamera, OverdrawView,
     ProcessedModelRef, Renderer, RendererConfig, SceneFrame, SceneLook, SceneViewport, Selection,
     SelectionView, ShadingMode, TexBackground, TexImage, TextureSlot, UvFrame, UvShadingMode,
+    UvTexture,
 };
 use sokol::gfx as sg;
 
@@ -728,6 +729,55 @@ fn the_tex_viewport_keeps_no_texture_past_its_use() {
         assert_eq!(Arc::strong_count(&image), 1);
         drop(image);
         assert_eq!(stage.visit(Workspace::Tex(None), &wall, 1), without);
+    }
+}
+
+/// A picture the device refuses is missing from the UV and Tex viewports and nothing
+/// else is: the frame is drawn, the file is named once however often the view is come
+/// back to, and only another decode of it is tried.
+#[test]
+fn a_refused_picture_costs_only_itself() {
+    const RED: [u8; 3] = [200, 40, 40];
+    let Some(mut stage) = Stage::new(64, 64) else {
+        return;
+    };
+    let wall = tiled_wall(1);
+    let path = Path::new("viewed.png");
+    stage.visit(Workspace::ThreeD(Selection::None), &wall, 1);
+    let mut draw = |tex: bool, image: &Arc<DecodedImage>| {
+        let before = Held::now().images;
+        let picture = if tex {
+            let shown = Workspace::Tex(Some((path, image)));
+            stage.visit(shown, &wall, 1);
+            stage.gpu.read_back().map(Picture)
+        } else {
+            stage.draw(|renderer, frame, _| {
+                let uv = UvFrame {
+                    shading_mode: UvShadingMode::Wire,
+                    texture: Some(UvTexture { path, image }),
+                    ..uv_frame(&wall, 1)
+                };
+                renderer.render_uv_scene(frame, &uv)
+            })
+        };
+        let shown = picture.expect("the view draws").pixels_of(RED) > 0;
+        // Leaving the view lets go of the picture.
+        let after = stage.visit(Workspace::ThreeD(Selection::None), &wall, 1);
+        assert_eq!(after.images, before, "tex: {tex}");
+        (shown, stage.renderer.take_refused_textures())
+    };
+    for tex in [false, true] {
+        let image = flat_image(RED);
+        // Once with room for it, so that only the picture is new after that.
+        assert_eq!(draw(tex, &image), (true, Vec::new()), "tex: {tex}");
+
+        let image = flat_image(RED);
+        let taken = take_image_slots(0);
+        assert_eq!(draw(tex, &image), (false, vec![path.to_owned()]));
+        taken.into_iter().for_each(sg::dealloc_image);
+        assert_eq!(draw(tex, &image), (false, Vec::new()), "tex: {tex}");
+
+        assert_eq!(draw(tex, &flat_image(RED)), (true, Vec::new()));
     }
 }
 

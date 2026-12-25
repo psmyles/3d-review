@@ -80,7 +80,8 @@ enum GpuFault {
     Scene(GpuError),
     /// The chrome's images or its geometry.
     Ui(GpuError),
-    /// Textures of the model the device refused, whose materials draw without them.
+    /// Textures the device refused, which the materials and the UV and Tex viewports
+    /// draw without.
     Textures(Vec<PathBuf>),
     /// The device went away; `reason` is its own code for why.
     DeviceLost { reason: i32 },
