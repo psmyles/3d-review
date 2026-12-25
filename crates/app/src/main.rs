@@ -80,8 +80,8 @@ use texture_manager::TextureSubsystem;
 use undo::{FileMaterials, UndoStack};
 use window_state::PlacementTracker;
 use window_state::{
-    FirstShow, WindowBounds, default_windowed_placement, monitor_refresh_interval,
-    placement_fills_monitor, placement_is_visible, reveal_startup_window,
+    FirstShow, WindowBounds, monitor_refresh_interval, placement_fills_monitor,
+    placement_is_visible, reveal_startup_window, with_first_bounds,
 };
 
 fn main() -> anyhow::Result<()> {
@@ -493,10 +493,6 @@ const FALLBACK_REFRESH_HZ: f64 = 60.0;
 /// and the `.app` bundle cannot disagree about what this program is called.
 pub(crate) const APP_NAME: &str = env!("REVIEW_PRODUCT");
 
-/// Minimum window inner size (logical points), so the chrome never collapses.
-const MIN_WINDOW_WIDTH: f64 = 960.0;
-const MIN_WINDOW_HEIGHT: f64 = 640.0;
-
 impl Default for App {
     fn default() -> Self {
         let scene_model = Arc::new(ModelData::default());
@@ -698,14 +694,11 @@ impl App {
         // (pre-maximize) bounds, used as the un-maximize target. Pre-fix builds could
         // instead record the maximized geometry itself; applying that as the restore
         // target leaves un-maximize landing on a full-screen rect. When the saved
-        // bounds fill a monitor, substitute a sane centered window so un-maximize and
-        // the re-saved placement describe a real window (not the full screen).
-        let restore_bounds = saved.map(|placement| {
-            if placement.maximized && placement_fills_monitor(event_loop, &placement) {
-                default_windowed_placement(event_loop, &placement)
-            } else {
-                placement
-            }
+        // bounds fill a monitor, the window gets a first launch's instead, so
+        // un-maximize and the re-saved placement describe a real window (not the full
+        // screen).
+        let restore_bounds = saved.filter(|placement| {
+            !(placement.maximized && placement_fills_monitor(event_loop, placement))
         });
 
         // Visible and maximized from creation only where that shows the window once,
@@ -713,10 +706,7 @@ impl App {
         let mut attributes = WindowAttributes::default()
             .with_title(APP_NAME)
             .with_window_icon(load_window_icon())
-            .with_min_inner_size(winit::dpi::LogicalSize::new(
-                MIN_WINDOW_WIDTH,
-                MIN_WINDOW_HEIGHT,
-            ))
+            .with_min_inner_size(window_state::MIN_SIZE)
             .with_visible(FirstShow::CREATE_VISIBLE)
             .with_maximized(first.create_maximized());
         // A Linux desktop finds a window's icon, and groups its windows, by this name
@@ -749,6 +739,8 @@ impl App {
                 width: placement.width,
                 height: placement.height,
             });
+        } else if self.gate.is_none() {
+            attributes = with_first_bounds(attributes, event_loop);
         }
 
         let window = Arc::new(
@@ -958,7 +950,9 @@ impl ApplicationHandler<UserEvent> for App {
                 self.handle_imported_textures_loaded(*message);
             }
             UserEvent::DialogDone(answer) => self.handle_dialog_done(answer),
-            UserEvent::OpenPath(path) => self.open_model_from_path(&path),
+            UserEvent::OpenPath(path) => {
+                self.loads.gather(path, loading::OpenIntent::NewSession);
+            }
             UserEvent::MenuCommand(command) => self.handle_menu_command(command),
             UserEvent::UpdateChecked(result) => self.handle_update_checked(result),
             UserEvent::CliInstalled(result) => self.handle_cli_installed(result),
@@ -1088,8 +1082,9 @@ impl ApplicationHandler<UserEvent> for App {
             event_loop.exit();
             return;
         }
-        // Every file of a drop has been delivered by now, one event each.
-        self.flush_dropped_files();
+        // Every file of a drop, or of an open from Finder, has been delivered by now,
+        // one event each.
+        self.open_gathered_files();
         self.sync_menu_bar();
         self.pace_next_frame(event_loop);
     }
