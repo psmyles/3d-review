@@ -31,11 +31,8 @@ under.
 clippy (the workspace, and `review-render` with its `bake` feature, which nothing
 else compiles), the tests with `REVIEW_REQUIRE_FIXTURES=1` — so a suite that
 cannot find its fixture or vendored tree *fails* rather than printing "skipping"
-— and the shader bytecode check. **A real GPU is required for render checks.**
-How a picture looks stays a manual check; what only a device can answer — how many
-textures fit, what is freed, what a refused upload costs — is `render/tests/gpu.rs`,
-which draws on a windowless GPU and, without one, skips or fails as a fixture suite
-does.
+— and the shader bytecode check. **A real GPU is required for render checks**,
+which stay manual.
 
 **`crates/optimize` carries two integration suites over the real fixtures** in
 `assets/test_models`, both of which have already caught bugs the synthetic demo

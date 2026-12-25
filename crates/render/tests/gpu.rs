@@ -2,12 +2,12 @@
 //! costs when the device refuses something.
 //!
 //! Every frame here is drawn by a windowless [`Gpu`], so nothing appears on screen.
-//! A machine without a graphics device skips these tests, as the fixture tests skip
-//! a missing fixture, unless `REVIEW_REQUIRE_FIXTURES` says this run may not
-//! (`scripts/check`).
+//! `REVIEW_GPU_TESTS` decides what happens on a machine that cannot draw
+//! ([`Drawing`]).
 
 #![cfg(feature = "headless")]
 
+use std::ffi::OsStr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -23,6 +23,33 @@ use review_render::{
 };
 use sokol::gfx as sg;
 
+/// What this run does about the tests that draw, as `REVIEW_GPU_TESTS` says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Drawing {
+    /// `require`, which the gate sets: no graphics device is a failure, so a green run
+    /// cannot mean that nothing was drawn.
+    Required,
+    /// `skip`, for a machine whose device is not fit to test on: it is not even
+    /// brought up.
+    Skipped,
+    /// Unset, as in a plain `cargo test`: drawn where there is a device.
+    IfPossible,
+}
+
+impl Drawing {
+    fn asked_for(value: Option<&OsStr>) -> Self {
+        let Some(value) = value else {
+            return Self::IfPossible;
+        };
+        match value.to_str() {
+            Some("require") => Self::Required,
+            Some("skip") => Self::Skipped,
+            // Read as unset, a typo in the gate would leave these tests out unnoticed.
+            _ => panic!("REVIEW_GPU_TESTS is {value:?}; it takes `require` or `skip`"),
+        }
+    }
+}
+
 /// sokol_gfx is one per process, so the tests take turns with it.
 static DEVICE: Mutex<()> = Mutex::new(());
 
@@ -35,8 +62,14 @@ struct Stage {
 }
 
 impl Stage {
-    /// `None` on a machine with no graphics device, which is a skipped test.
+    /// `None` when this run is not to draw, or has nothing to draw with: a skipped
+    /// test. Every test here that needs a device starts with this.
     fn new(width: u32, height: u32) -> Option<Self> {
+        let drawing = Drawing::asked_for(std::env::var_os("REVIEW_GPU_TESTS").as_deref());
+        if drawing == Drawing::Skipped {
+            eprintln!("skipped: REVIEW_GPU_TESTS says so");
+            return None;
+        }
         // A test that failed while it held the device poisons the lock; the device
         // itself went down with that test's `Gpu`.
         let turn = DEVICE.lock().unwrap_or_else(PoisonError::into_inner);
@@ -48,9 +81,10 @@ impl Stage {
                 _turn: turn,
             }),
             Err(error) => {
-                assert!(
-                    std::env::var_os("REVIEW_REQUIRE_FIXTURES").is_none_or(|value| value == "0"),
-                    "REVIEW_REQUIRE_FIXTURES is set, so this run may not skip: {error}"
+                assert_ne!(
+                    drawing,
+                    Drawing::Required,
+                    "REVIEW_GPU_TESTS requires a graphics device, and there is none: {error}"
                 );
                 eprintln!("skipped, no graphics device: {error}");
                 None
@@ -434,4 +468,20 @@ fn a_refused_interface_image_costs_only_itself() {
     prepared.expect("there is room again");
     assert_eq!(shown(&picture, PATCH), 5_000);
     assert_eq!(shown(&picture, ICON), 5_000);
+}
+
+#[test]
+fn the_gate_requires_a_device_or_leaves_these_tests_out() {
+    assert_eq!(
+        Drawing::asked_for(Some("require".as_ref())),
+        Drawing::Required
+    );
+    assert_eq!(Drawing::asked_for(Some("skip".as_ref())), Drawing::Skipped);
+    assert_eq!(Drawing::asked_for(None), Drawing::IfPossible);
+}
+
+#[test]
+#[should_panic(expected = "it takes `require` or `skip`")]
+fn a_misspelt_answer_about_the_device_is_refused() {
+    Drawing::asked_for(Some("required".as_ref()));
 }
