@@ -647,12 +647,12 @@ impl OpKind {
                     SHRINKWRAP_VOXEL_RESOLUTION_MAX,
                 );
                 fit(
-                    &mut params.voxel_ratio,
+                    &mut params.target_ratio,
                     SHRINKWRAP_TARGET_RATIO_MIN,
                     SHRINKWRAP_TARGET_RATIO_MAX,
-                    default.voxel_ratio,
+                    default.target_ratio,
                 );
-                params.voxel_triangles = params.voxel_triangles.clamp(
+                params.target_triangles = params.target_triangles.clamp(
                     SHRINKWRAP_TARGET_TRIANGLES_MIN,
                     SHRINKWRAP_TARGET_TRIANGLES_MAX,
                 );

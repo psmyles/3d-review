@@ -10,6 +10,7 @@
 //! batch can never write one model over another - or over a model it is
 //! reading, but for a model replacing itself under `--replace-models`.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -475,7 +476,14 @@ impl Batch<'_> {
             .filter(|op| op.enabled)
             .map(|op| &op.kind)
             .collect();
+        // What a run says before its work is printed then, while it can still be
+        // stopped; the rest of its warnings come with the result.
+        let said_early = RefCell::new(Vec::new());
         let on_progress = |update: OptProgress<'_>| {
+            if let Some(warning) = update.warning {
+                print_warning(&explain_opt_warning(warning));
+                said_early.borrow_mut().push(warning.clone());
+            }
             progress(LOADED + (PROCESSED - LOADED) * run_fraction(&enabled, update));
         };
         let result = process_with_progress(
@@ -502,7 +510,11 @@ impl Batch<'_> {
             }
         };
         for warning in &result.warnings {
-            warn(&mut entry, explain_opt_warning(warning));
+            let text = explain_opt_warning(warning);
+            if !said_early.borrow().contains(warning) {
+                print_warning(&text);
+            }
+            entry.notice(text);
         }
         record_levels(&mut entry, &result);
 
@@ -625,8 +637,13 @@ impl Batch<'_> {
 
 /// Say a warning under the model's name, and keep it in its entry.
 fn warn(entry: &mut Entry, text: String) {
-    console::warn(&format!("  {}", k::warning(text.clone())));
+    print_warning(&text);
     entry.notice(text);
+}
+
+/// Say a warning under the model's name.
+fn print_warning(text: &str) {
+    console::warn(&format!("  {}", k::warning(text.to_owned())));
 }
 
 /// How far through the stack a run is, `0.0..=1.0`, pieced together from the

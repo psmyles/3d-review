@@ -301,7 +301,8 @@ mod tests {
         let desc = GridDesc::cover(bounds, 64, 0.0);
 
         let field = build(desc, &model, &bvh, &winding, 0.0, 4, None).expect("nothing cancels it");
-        let surface = super::super::mc::extract(&field, None).expect("nothing cancels it");
+        let surface =
+            super::super::mc::extract(&field, usize::MAX, None).expect("nothing stops it");
 
         assert!(surface.triangle_count() > 0);
         assert_closed(&surface);
@@ -330,7 +331,8 @@ mod tests {
             field.allocated_blocks(),
             blocks_near_the_geometry(&desc, &model)
         );
-        let surface = super::super::mc::extract(&field, None).expect("nothing cancels it");
+        let surface =
+            super::super::mc::extract(&field, usize::MAX, None).expect("nothing stops it");
         assert_closed(&surface);
     }
 

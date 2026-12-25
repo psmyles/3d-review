@@ -13,9 +13,9 @@ use review_optimize::{
     AoQuality, AoTarget, AttributeWeights, BakeAoParams, BakeSource, BakeWearParams, ExistingSeams,
     ExportFileType, ExportOptions, FbxFormat, Flattening, GlbTangents, HierarchyMode, HullParams,
     LodLevel, LodPackaging, LodParams, NormalMode, NormalParams, NormalWeighting, OpKind,
-    ReduceParams, RemeshDensity, RemeshParams, RemeshTopology, SeamSource, ShrinkwrapMethod,
-    ShrinkwrapParams, SimplifyAlgorithm, SimplifyFlags, SimplifySettings, TargetMode, UnwrapParams,
-    UvLayout, VoxelTarget, WeldParams,
+    ReduceParams, RemeshDensity, RemeshParams, RemeshTopology, SeamSource, ShellTarget,
+    ShrinkwrapMethod, ShrinkwrapParams, SimplifyAlgorithm, SimplifyFlags, SimplifySettings,
+    TargetMode, UnwrapParams, UvLayout, WeldParams,
 };
 use review_render::Selection;
 
@@ -337,6 +337,7 @@ fn shrinkwrap_params(ui: &mut egui::Ui, params: ShrinkwrapParams) -> Option<Shri
             }
             ShrinkwrapMethod::Voxel => voxel_rows(ui, &mut edited),
         }
+        shell_target_rows(ui, &mut edited);
         labeled_checkbox(
             ui,
             Tip::new(keys::ui_opt::SHRINKWRAP_LARGEST_SHELL)
@@ -358,8 +359,7 @@ fn shrinkwrap_params(ui: &mut egui::Ui, params: ShrinkwrapParams) -> Option<Shri
     (edited != params).then_some(edited)
 }
 
-/// The voxel method's own rows, inside the Shrinkwrap grid. The target's
-/// amount row shows a ratio *or* a count, never both, as Remesh's density does.
+/// The voxel method's own rows, inside the Shrinkwrap grid.
 fn voxel_rows(ui: &mut egui::Ui, edited: &mut ShrinkwrapParams) {
     labeled_slider_with_value(
         ui,
@@ -384,57 +384,58 @@ fn voxel_rows(ui: &mut egui::Ui, edited: &mut ShrinkwrapParams) {
             .page(Page::OptShrinkwrap),
         &mut edited.voxel_shell,
     );
+}
+
+/// How far the current method's shell is reduced, inside the Shrinkwrap grid.
+/// The amount row shows a ratio *or* a count, never both, as Remesh's density
+/// does.
+fn shell_target_rows(ui: &mut egui::Ui, edited: &mut ShrinkwrapParams) {
+    let target = edited.target_mut();
     labeled_combo(
         ui,
         Tip::new(keys::ui_opt::SHRINKWRAP_TARGET)
             .describe(keys::ui_opt::SHRINKWRAP_TARGET_DESCRIPTION)
             .page(Page::OptShrinkwrap),
         "opt_shrinkwrap_target",
-        labels::voxel_target(edited.voxel_target),
+        labels::shell_target(*target),
         |ui| {
-            for target in VoxelTarget::ALL {
-                ui.selectable_value(
-                    &mut edited.voxel_target,
-                    target,
-                    labels::voxel_target(target),
-                );
+            for option in ShellTarget::ALL {
+                ui.selectable_value(target, option, labels::shell_target(option));
             }
         },
     );
-    match edited.voxel_target {
-        VoxelTarget::Keep => {}
-        VoxelTarget::Ratio => {
+    match edited.target() {
+        ShellTarget::Keep => return,
+        ShellTarget::Ratio => {
             labeled_slider_with_value(
                 ui,
                 Tip::new(keys::ui_opt::SHRINKWRAP_TARGET_RATIO)
                     .describe(keys::ui_opt::SHRINKWRAP_TARGET_RATIO_DESCRIPTION)
                     .page(Page::OptShrinkwrap),
-                &mut edited.voxel_ratio,
+                &mut edited.target_ratio,
                 SHRINKWRAP_TARGET_RATIO_MIN..=SHRINKWRAP_TARGET_RATIO_MAX,
                 2,
             );
         }
-        VoxelTarget::Triangles => {
+        ShellTarget::Triangles => {
             labeled_slider_with_value(
                 ui,
                 Tip::new(keys::ui_opt::SHRINKWRAP_TARGET_TRIANGLES)
                     .describe(keys::ui_opt::SHRINKWRAP_TARGET_TRIANGLES_DESCRIPTION)
                     .page(Page::OptShrinkwrap),
-                &mut edited.voxel_triangles,
+                &mut edited.target_triangles,
                 SHRINKWRAP_TARGET_TRIANGLES_MIN..=SHRINKWRAP_TARGET_TRIANGLES_MAX,
                 0,
             );
         }
     }
-    if edited.voxel_target != VoxelTarget::Keep {
-        labeled_checkbox(
-            ui,
-            Tip::new(keys::ui_opt::SHRINKWRAP_EVEN_TRIANGLES)
-                .describe(keys::ui_opt::SHRINKWRAP_EVEN_TRIANGLES_DESCRIPTION)
-                .page(Page::OptShrinkwrap),
-            &mut edited.voxel_regularize,
-        );
-    }
+    labeled_checkbox(
+        ui,
+        Tip::new(keys::ui_opt::SHRINKWRAP_EVEN_TRIANGLES)
+            .describe(keys::ui_opt::SHRINKWRAP_EVEN_TRIANGLES_DESCRIPTION)
+            .page(Page::OptShrinkwrap),
+        &mut edited.regularize,
+    );
 }
 
 /// Returns the edited parameters only when they actually changed.

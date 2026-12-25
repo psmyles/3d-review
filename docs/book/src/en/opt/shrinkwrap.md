@@ -59,14 +59,6 @@ correctly as long as back faces are hidden, which is the viewer's default; with
 - **Two-sided skin** - wraps every surface in its own thin skin instead of
   filling the object solid, which keeps inside surfaces. It doubles the
   triangles and the skin can pass through itself, so it is off by default.
-- **Triangles** - the voxel method simplifies its own skin before the materials,
-  texture layout and colors are copied back. That order matters: once the
-  texture seams are copied onto the skin they hold a simplifier back, which is
-  why a Reduce placed below a wrap does worse. By default it keeps as many
-  triangles as the object had (**Share** 1.0); **Count** asks for a number per
-  object, and **Keep all** skips it. Simplifying keeps the folded rims of thin
-  sheets (see [Preserve folds](simplify.md)). **Even triangles** trades a little
-  accuracy for better-shaped triangles.
 
 Voxel starts with its normals **worked out fresh** rather than read off the
 original: where a thin sheet's two sides lie a hair apart, reading the original
@@ -91,9 +83,31 @@ at 48 is about 170,000 triangles, at 64 about 300,000, and at 128 about 1.3
 throw away again, which is the pairing failing rather than improving.
 
 Wrapping is not the finished result, which is why the count matters less than it
-sounds: the step below it replaces every triangle the wrap emits. If a wrap needs
-more memory than a run is worth, it quietly drops to a coarser setting and tells
-you.
+sounds: the step below it replaces every triangle the wrap emits.
+
+Two things keep it from getting out of hand. An object's skin never has more than
+4 million triangles: one that would, or that needs more memory than a run is
+worth, is made at a coarser setting, and a note says which. And when a model has
+so many objects that their skins come to more than that between them, a warning
+says about how many triangles it will be as soon as the wrap starts. Cancel it
+there, and lower **Detail** or set **Triangles**.
+
+## Triangles
+
+**Triangles** is how far to simplify the skin before the materials, texture
+layout and colors are copied back. That order matters: once the texture seams are
+copied onto the skin they hold a simplifier back, which is why a Reduce placed
+below a wrap does worse.
+
+- **Keep all** leaves the skin as it came. The distance field starts with this,
+  because its skin is usually there for a Remesh below it, which wants all of it.
+- **Share of original** keeps a share of the triangles the object had before the
+  wrap - as many as it had, at 1.0. The voxel method starts with this.
+- **Triangle count** asks for a number, for each object.
+
+Simplifying keeps the folded rims of thin sheets (see
+[Preserve folds](simplify.md)). **Even triangles** trades a little accuracy for
+better-shaped triangles.
 
 ## Offset
 

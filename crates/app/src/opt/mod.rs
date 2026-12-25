@@ -127,7 +127,8 @@ pub(crate) struct OptSubsystem {
     /// the card that finally appears is the one with a blank stage line under it
     /// for the whole of the step the user is actually waiting on.
     last_progress: Option<(String, Option<f32>)>,
-    /// The warnings the last accepted run reported, so a condition that persists
+    /// The warnings the last accepted run reported, and any a run since has
+    /// given early ([`Self::note_early_warning`]), so a condition that persists
     /// across runs is announced once rather than once per run.
     announced_warnings: Vec<OptWarning>,
     /// The Outliner-hidden node set most recently seen (sorted). Visibility is
@@ -261,6 +262,24 @@ impl OptSubsystem {
             || (self.processed.is_none() && self.covers_revision != stack_revision)
     }
 
+    /// Take note of a warning a run gives before its work, and answer whether it
+    /// is news.
+    ///
+    /// It replaces the last of its kind rather than joining it: every step of a
+    /// slider drag starts a run with a figure of its own, and dragging back to a
+    /// figure already told is news again. Noting it here is also what keeps the
+    /// run's own list, which holds the warning too, from repeating it at the end.
+    fn note_early_warning(&mut self, warning: &OptWarning) -> bool {
+        if self.announced_warnings.contains(warning) {
+            return false;
+        }
+        let kind = std::mem::discriminant(warning);
+        self.announced_warnings
+            .retain(|known| std::mem::discriminant(known) != kind);
+        self.announced_warnings.push(warning.clone());
+        true
+    }
+
     /// Whether an export of [`Self::processed`] should be handed the source
     /// capture: only when the run that produced it had it. A chain processed
     /// before the capture landed carries none of the polygons the capture
@@ -339,7 +358,31 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    use review_optimize::OptWarning;
+
     use super::OptSubsystem;
+
+    /// A figure that follows a slider is told whenever it differs from the last
+    /// one told, and only then - and it leaves every other kind of warning noted.
+    #[test]
+    fn an_early_warning_is_news_only_when_its_figure_changes() {
+        let heavy = |millions| OptWarning::ShrinkwrapHeavyScene {
+            objects: 94,
+            millions,
+        };
+        let mut opt = OptSubsystem {
+            announced_warnings: vec![OptWarning::QuadsLostToSimplify],
+            ..Default::default()
+        };
+        assert!(opt.note_early_warning(&heavy(9)));
+        assert!(!opt.note_early_warning(&heavy(9)), "the same run again");
+        assert!(opt.note_early_warning(&heavy(12)));
+        assert!(opt.note_early_warning(&heavy(9)), "dragged back");
+        assert_eq!(
+            opt.announced_warnings,
+            [OptWarning::QuadsLostToSimplify, heavy(9)]
+        );
+    }
 
     /// A run that is merely *in flight* must leave the revision covered.
     ///

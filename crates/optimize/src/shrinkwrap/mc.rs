@@ -81,7 +81,16 @@ impl Surface {
     }
 }
 
-/// Extract the zero crossing of `field`, or `None` when the run was cancelled.
+/// Why an extraction handed back no surface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Stopped {
+    Cancelled,
+    /// The surface went past the most triangles it was allowed.
+    TooDense,
+}
+
+/// Extract the zero crossing of `field`, giving up once it comes to more than
+/// `max_triangles`.
 ///
 /// Only cells whose eight corners all carry a sampled value are visited. That is
 /// not a restriction: the field allocates every block the surface reaches -
@@ -89,8 +98,12 @@ impl Surface {
 /// [`super::sdf`]) - so a skipped cell is one the surface does not pass through.
 ///
 /// The walk is over the dense lattice, up to [`super::grid::MAX_POINTS`] cells,
-/// so it looks for a cancel once per slice.
-pub(super) fn extract(field: &Field, cancel: Option<&CancelToken>) -> Option<Surface> {
+/// so it looks for a cancel, and at how much it has made, once per slice.
+pub(super) fn extract(
+    field: &Field,
+    max_triangles: usize,
+    cancel: Option<&CancelToken>,
+) -> Result<Surface, Stopped> {
     let _z = crate::prof::zone!("Shrinkwrap Extract");
 
     let desc = field.desc;
@@ -103,7 +116,7 @@ pub(super) fn extract(field: &Field, cancel: Option<&CancelToken>) -> Option<Sur
     let cells = desc.dims - IVec3::ONE;
     for z in 0..cells.z {
         if cancelled(cancel) {
-            return None;
+            return Err(Stopped::Cancelled);
         }
         for y in 0..cells.y {
             for x in 0..cells.x {
@@ -148,8 +161,11 @@ pub(super) fn extract(field: &Field, cancel: Option<&CancelToken>) -> Option<Sur
                 }
             }
         }
+        if surface.triangle_count() > max_triangles {
+            return Err(Stopped::TooDense);
+        }
     }
-    Some(surface)
+    Ok(surface)
 }
 
 /// One tetrahedron's contribution.
@@ -509,7 +525,7 @@ mod tests {
 
     #[test]
     fn marching_tetrahedra_of_a_sphere_sdf_is_closed_and_manifold() {
-        let surface = extract(&sphere_field(24), None).expect("nothing cancels it");
+        let surface = extract(&sphere_field(24), usize::MAX, None).expect("nothing stops it");
         assert!(surface.triangle_count() > 100, "the sphere has a surface");
 
         // Every *directed* edge appears exactly once, which is the strongest
@@ -542,7 +558,7 @@ mod tests {
 
     #[test]
     fn the_extracted_sphere_sits_where_the_field_says_it_does() {
-        let surface = extract(&sphere_field(32), None).expect("nothing cancels it");
+        let surface = extract(&sphere_field(32), usize::MAX, None).expect("nothing stops it");
         for position in &surface.positions {
             let radius = position.length();
             assert!(
@@ -583,7 +599,7 @@ mod tests {
                 (bounds.min - point).max(point - bounds.max).max_element()
             });
 
-            let surface = extract(&field, None).expect("nothing cancels it");
+            let surface = extract(&field, usize::MAX, None).expect("nothing stops it");
 
             let distinct: HashSet<[u32; 3]> = surface
                 .positions

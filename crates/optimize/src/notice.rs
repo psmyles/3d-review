@@ -82,6 +82,9 @@ pub enum OptWarning {
         requested: u32,
         resolution: u32,
     },
+    /// Shrinkwrap is about to make a scene too big to work with: this many
+    /// objects, and about this many million triangles between them.
+    ShrinkwrapHeavyScene { objects: usize, millions: u32 },
     /// Remesh skipped a skinned or blend-shaped object.
     RemeshKeptDeforming { object: String },
     /// Remesh skipped an object too small to rebuild.
@@ -229,6 +232,12 @@ impl fmt::Display for OptWarning {
                 f,
                 "Shrinkwrap: '{object}' would need more memory than a wrap is worth at \
                  resolution {requested}, so it ran at {resolution} instead."
+            ),
+            Self::ShrinkwrapHeavyScene { objects, millions } => write!(
+                f,
+                "Shrinkwrap makes about {millions} million triangles from these {objects} \
+                 objects, which takes long and a lot of memory. Lower its detail, or give it a \
+                 triangle target."
             ),
             Self::RemeshKeptDeforming { object } => write!(
                 f,

@@ -156,6 +156,10 @@ labels-opt-warning-hull-bad-pattern =
 labels-opt-warning-shrinkwrap-resolution-lowered =
     Shrinkwrap: '{ $object }' would need more memory than a wrap is worth at resolution
     { $requested }, so it ran at { $resolution } instead.
+labels-opt-warning-shrinkwrap-heavy-scene =
+    Shrinkwrap makes about { $millions } million triangles from these { $objects } objects.
+    That takes a while and a lot of memory. Lower Detail, or set Triangles to a share or a
+    count.
 labels-opt-warning-remesh-kept-deforming =
     Remesh: '{ $object }' is skinned or has blend shapes, so it was left as it is.
     Remeshing rebuilds the surface from scratch, and no skin weight authored against the

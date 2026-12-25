@@ -10,8 +10,8 @@
 use glam::Vec3;
 use review_model::ModelData;
 use review_optimize::{
-    OpKind, OptStack, OptWarning, RemeshDensity, RemeshParams, ShrinkwrapMethod, ShrinkwrapParams,
-    VoxelTarget,
+    OpKind, OptStack, OptWarning, RemeshDensity, RemeshParams, ShellTarget, ShrinkwrapMethod,
+    ShrinkwrapParams,
 };
 
 mod common;
@@ -308,6 +308,31 @@ fn every_chunk_of_a_broken_wall_comes_back_closed() {
     assert_closed_per_node(&level.model, "wrapped wall");
 }
 
+/// The same wall, each chunk reduced to as many triangles as it had before the
+/// wrap. The simplifier may pinch a chunk that small at an edge, but it opens
+/// none.
+#[test]
+fn a_wall_wrapped_to_its_own_triangle_count_is_not_opened() {
+    let Some(model) = fixture(KITBASH) else {
+        return;
+    };
+    let result = run(
+        &model,
+        &wrap_stack(ShrinkwrapParams {
+            resolution: 24,
+            winding_target: ShellTarget::Ratio,
+            ..ShrinkwrapParams::default()
+        }),
+    );
+    let level = result.lod(0).expect("the stack produced a level");
+    let (before, after) = (model.stats.triangle_count, level.model.stats.triangle_count);
+    assert!(
+        (before / 2..=before * 11 / 10).contains(&after),
+        "about the source's size: {after} vs {before}"
+    );
+    assert_balanced_per_node(&level.model, "reduced wall");
+}
+
 /// A shell is closed wherever its object stands, not only at the origin. A
 /// crate's faces lie on the lattice's own planes, so whole faces of its shell
 /// cross right beside a lattice point, and those crossings are told apart by a
@@ -500,7 +525,7 @@ fn two_voxel_wraps_of_the_same_object_produce_the_same_mesh() {
         return;
     };
     let stack = wrap_stack(ShrinkwrapParams {
-        voxel_target: VoxelTarget::Keep,
+        voxel_target: ShellTarget::Keep,
         ..voxel(64)
     });
     let first = run(&model, &stack);

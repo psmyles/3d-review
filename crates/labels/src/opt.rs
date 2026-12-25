@@ -183,6 +183,11 @@ pub fn explain_opt_warning(warning: &OptWarning) -> String {
             resolution: f64::from(*resolution),
         }
         .text(),
+        OptWarning::ShrinkwrapHeavyScene { objects, millions } => k::WarningShrinkwrapHeavyScene {
+            millions: f64::from(*millions),
+            objects: count(*objects),
+        }
+        .text(),
         OptWarning::RemeshKeptDeforming { object } => {
             k::warning_remesh_kept_deforming(object.clone())
         }
@@ -379,6 +384,14 @@ mod tests {
         assert!(
             quads.contains("only 40 of 'Barrel' came back as quads (100 faces)"),
             "{quads}"
+        );
+        let heavy = explain_opt_warning(&OptWarning::ShrinkwrapHeavyScene {
+            objects: 94,
+            millions: 9,
+        });
+        assert!(
+            heavy.contains("about 9 million triangles from these 94 objects"),
+            "{heavy}"
         );
         let failed = explain_opt_warning(&OptWarning::RemeshFailed {
             object: "Barrel".to_owned(),

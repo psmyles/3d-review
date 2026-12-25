@@ -62,7 +62,13 @@ pub(crate) struct OptProgressed {
     pub(crate) message: String,
     /// How far through that step, when it can be known - the card's bar.
     pub(crate) fraction: Option<f32>,
+    /// What the run has to say before it starts on that step.
+    pub(crate) warning: Option<OptWarning>,
 }
+
+/// The card a run's early warning goes into, so one that follows a slider is
+/// rewritten in place.
+const EARLY_WARNING_NOTICE: &str = "opt-early-warning";
 
 /// The stage line under the optimizing card's title.
 ///
@@ -399,7 +405,7 @@ impl App {
                 let last_line = std::cell::RefCell::new(String::new());
                 let report = |progress: OptProgress<'_>| {
                     let message = progress_message(progress);
-                    if *last_line.borrow() == message {
+                    if progress.warning.is_none() && *last_line.borrow() == message {
                         return;
                     }
                     last_line.replace(message.clone());
@@ -407,6 +413,7 @@ impl App {
                         generation,
                         message,
                         fraction: progress.fraction(),
+                        warning: progress.warning.cloned(),
                     }));
                 };
                 // Self-throttled: a preview costs an assemble of the whole level,
@@ -596,6 +603,17 @@ impl App {
         };
         if message.generation != opt.generation.load(Ordering::Relaxed) {
             return;
+        }
+        // Now, while the run is still worth cancelling, rather than with the
+        // rest of its warnings when it lands.
+        if let Some(warning) = &message.warning
+            && opt.note_early_warning(warning)
+        {
+            log::warn!("optimization: {warning}");
+            self.notifications.warning_keyed(
+                EARLY_WARNING_NOTICE,
+                review_labels::opt::explain_opt_warning(warning),
+            );
         }
         opt.last_progress = Some((message.message.clone(), message.fraction));
         // Only rewrites this run's own card, and only once it is up: below
