@@ -126,7 +126,7 @@ impl App {
         }
         // Advance the animation clock and re-evaluate the pose when the clip or
         // time moved (the palette upload is keyed by its revision).
-        self.tick_animation();
+        self.tick_animation(Instant::now());
         // Record any edit the UI committed last frame (selection / hide / material /
         // texture) into the undo history before this frame's egui pass.
         self.observe_edit_state();
@@ -964,6 +964,7 @@ mod tests {
     use review_ui::{AuditFocus, OptLayout, WorkspaceMode};
     use std::path::PathBuf;
     use std::sync::Arc;
+    use std::time::Instant;
 
     /// The words of every notice on screen.
     fn notices(app: &mut App) -> Vec<String> {
@@ -1080,7 +1081,7 @@ mod tests {
             scene: Scene::showing(model),
             ..App::default()
         };
-        app.tick_animation();
+        app.tick_animation(Instant::now());
         let inputs = app.scene_inputs(1.0);
         assert_eq!(scene(&app, &inputs).pose, Some(&rest));
     }
