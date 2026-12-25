@@ -12,7 +12,7 @@ findings as more serious than the other does.
 Click the **Profile** row at the top of the Issues list to open the profile in
 the Inspector. Every change you make there re-checks the model at once; a check
 whose settings did not change is not run again. Changes can be undone with
-`Ctrl+Z`.
+`Ctrl+Z` (`Cmd+Z` on a Mac).
 
 **Target engine** picks which of the three the profile starts from, and loads that
 engine's values. If you have changed any settings, the viewer first asks what to do

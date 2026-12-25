@@ -10,13 +10,13 @@ If you have used tools like F3D or Autodesk FBX Review, this will feel familiar.
 If you have not, that is fine too. This manual assumes you are new to 3D and
 explains things as it goes.
 
-3D Review runs on Windows and macOS. It is built to be quick: quick to start,
-quick to open a file, and quick to show you the result of a change.
+3D Review runs on Windows, macOS and Linux. It is built to be quick: quick to
+start, quick to open a file, and quick to show you the result of a change.
 
 ## Where to start
 
 - [Getting a model in](getting-a-model-in.md) - the four ways to open a file.
-- [Workspaces](workspaces.md) - the four views and what each one is for.
+- [Workspaces](workspaces.md) - the five views and what each one is for.
 - [The 3D viewport](viewport.md) - how to move the camera and frame the model.
 - [Keyboard and mouse](keyboard.md) - every shortcut in one place.
 
