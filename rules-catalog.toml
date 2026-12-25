@@ -120,7 +120,7 @@ title = "Unwelded points"
 description = "Separate points in one part sit at the same place without being welded."
 what = "Separate points in one part that sit at the same place."
 why = "The surface looks joined but is not: it can split open when it bends, shade with a seam, and leak light in a lightmap."
-how = "Merge vertices by distance. In the Opt workspace, Weld Vertices joins the ones at exactly the same place."
+how = "Merge vertices by distance in your modelling program. In the Opt workspace, Weld Vertices joins the ones at exactly the same place that also have the same normal, UVs and color; two sides of a hard edge or a UV seam stay apart."
 
 [rules.default]
 on = true
