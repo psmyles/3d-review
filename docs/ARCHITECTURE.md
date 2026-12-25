@@ -1264,6 +1264,16 @@ as the extensions do — a thumbnail, then a preview loaded, orbited, zoomed and
 reframed — and writes every step as a PNG. `scripts/dev-app.sh` bundles, signs
 (ad hoc) and registers the extensions so `qlmanage -t` / `qlmanage -p` reach them.
 
+### `log` — `review-log`
+
+The viewer's log: one `log::Log` that `app` installs on the first line of `main`,
+and that hands every record to the Log window's buffer, today's file, stderr in a
+debug build and Tracy while it is connected. Our crates are heard from Debug up,
+everyone else's from Warning up. `install_aborting` is what a release viewer
+installs: a panic goes in the log and ends the process, except one inside a texture
+decode or a model reader, which is an error there (D24). The file browser extensions
+install it too, and write to the same file. `#![forbid(unsafe_code)]`.
+
 ### `prof` — `review-prof`
 
 The guarded Tracy helpers every instrumented crate shares: `zone!`, `plot!`,
@@ -1422,7 +1432,8 @@ line and a terminal's, not the viewer's chrome.
 | `third_party/ufbx` | `ufbx.c` / `ufbx.h` — FBX reading |
 | `third_party/meshoptimizer` | The Opt operations |
 | `third_party/ufbx-write` | `ufbx_write.c` / `.h` — the Opt FBX export. **Patched** (`review.patch`, listed in `NOTICE.txt`): property flags + explicit values, the `Null` attribute, topology layers, LOD groups + layered textures, curve nodes with only the curves asked for |
-| `vendor/sokol-rust` | The graphics API bindings |
+| `third_party/xatlas` | Unwrap's chart packer (D30). **Patched** (`review.patch`, listed in `NOTICE.txt`) |
+| `vendor/sokol-rust` | The graphics API bindings, with a Vulkan backend added (D28) |
 
 The first three are compiled only if present, and the workspace still builds
 without them; the dependent features report themselves unavailable.
@@ -1693,8 +1704,8 @@ instead: a single newline is the source's wrapping and becomes a space, a blank
 line is a deliberate paragraph break and survives. Text reaches a widget as one
 run and the widget breaks it where it actually runs out of room.
 
-**Errors are the one deliberate exception.** `ImportError`, `OptError`,
-`GpuError` and `PsdError` keep their English `Display`: they are diagnostics, they
+**Errors are the one deliberate exception.** `ImportError`, `OptError`
+and `GpuError` keep their English `Display`: they are diagnostics, they
 are what a bug report quotes, and their crates must not learn about catalogs to
 say them. `app` localizes the *lead* line and passes the diagnostic through as
 `{ $detail }`; the optimizer and audit errors a user can act on get their own

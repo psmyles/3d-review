@@ -290,7 +290,7 @@ defaults, its mode when it's Enforce, and the later types it also meets.
 ```json
 {
   "version": 2,
-  "generator": "3D Review audit v0.11.0",
+  "generator": "3D Review audit v0.12.0",
   "name": "Prop",
   "set": "unity",
   "defaults": {
@@ -389,7 +389,7 @@ index a hook reads is the one git itself is committing.
 {
   "schema": "asset-check.results",
   "version": 2,
-  "tool": { "name": "review3d-cli", "version": "0.11.0" },
+  "tool": { "name": "review3d-cli", "version": "0.12.0" },
   "rules": { "commit": "1a2b3c4", "digest": "sha256:..." },
   "context": { "branch": "main" },
   "findings": [],

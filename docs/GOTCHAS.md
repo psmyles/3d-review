@@ -357,6 +357,24 @@ slot empty fails validation, a bound slot the shader does not declare is ignored
 and applying a uniform block it does not declare fails. That is why the clip
 passes can bind the whole material set where the program reads only its opacity.
 
+### Lines draw after the MSAA pass, and their depth is a redraw
+
+At 2x and up every line view goes in `record_line_pass`, a single-sample pass over
+the *resolved* colour and ambient, opened after the mesh, the hover and selection
+fills and the x-ray ghost. At 1x there is no such pass, so the same lines are drawn
+**last** in the scene pass; drawn between the fills there, the two would layer
+differently and the picture would change with the anti-aliasing level. What has to
+lie *under* a later draw cannot be in the line pass: the UV view's 0..1 grid, under
+the texture and the island fill, is drawn in the MSAA pass through
+`ScenePipelineSet::underlay_line`, and it is the only one.
+
+sokol resolves no depth, and a multisampled depth buffer cannot be sampled
+portably, so `draw_depth_prepass` draws the mesh again, depth only, with the draw
+list, the culling, the alpha cut-out and the depth bias of the shaded mesh. Give one
+of the two something the other does not have and lines show through a surface or
+vanish into it. It draws into `TargetSet::scratch_depth`, which the GTAO G-buffer
+pass clears and uses as well: the line pass closes before that one opens.
+
 ### A GTAO depth chain cannot live in one image's mips
 
 sokol refuses to bind an image as a texture in the same pass that attaches it
@@ -1540,6 +1558,12 @@ width the user dragged it to; `the_inspector_is_one_width_in_every_workspace`
 pins it. Long text that would overflow should still be made to fit —
 `labeled_combo` truncates its selected text, which was the export settings'
 29pt — because what overflows the pinned body is cut off at the panel's edge.
+
+### A floating card goes at the top of the viewport
+
+The bottom centre is where notifications come up, so a legend or a key anchored
+there is covered by the next one. The Opt overlay's legend and the Aud views' keys
+are `StatsCardSide::TopCenter` for that reason.
 
 ### A view setting the view on screen ignores must never be shown lit
 
