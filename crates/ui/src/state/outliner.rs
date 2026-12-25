@@ -185,17 +185,10 @@ impl OutlinerState {
         }
     }
 
-    /// Drop the cached scene-tree adjacency so the next Outliner frame rebuilds
-    /// it. Called from [`UiState::reset_skeletal_state`], which `app` runs on
-    /// model load — where the cached node indices stop meaning anything.
-    pub(crate) fn invalidate_tree(&mut self) {
-        self.children.clear();
-        self.roots.clear();
-    }
-
     /// Build the scene-tree adjacency if it isn't current for `model`. The scan is
     /// O(nodes) and rigs run to hundreds of nodes, so it must not happen per frame
-    /// — the cache is rebuilt only after [`OutlinerState::invalidate_tree`].
+    /// — the cache is rebuilt only once [`UiState::reset_skeletal_state`] has
+    /// emptied it for a new model.
     ///
     /// A node whose `parent` doesn't resolve (out of range, or itself) is treated as
     /// a root rather than dropped, so a malformed hierarchy still lists every node.

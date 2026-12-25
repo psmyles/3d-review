@@ -93,6 +93,7 @@ One `impl App` block per concern, one file each:
 | `cli_command.rs` | Copy review3d-cli command: the command that runs the Opt stack, or checks against the audit profile, on the model on screen, quoted for the system's shells. One no file holds as it stands is saved first |
 | `last_used.rs` | The documents the next launch starts with, saved or not: the audit profile and the Opt stack, each whole in a file of the config dir, written once an edit has settled and on exit |
 | `undo.rs` | The unified undo/redo snapshot stack, bounded in steps and in the memory they keep beside the state on screen. `undo/carry.rs`: what the user did, carried over to the next version of the file — a changed model, its textures landing, or a texture saved again — in every step of the history, and the card naming what had nowhere to go |
+| `state_rules.rs` | Tests only: what undoing an edit and opening another model do to each value of `UiState`, decided in one place |
 | `rematch.rs` | Which part and which material of a model opened again is which, by path in the hierarchy and by name |
 | `opt/` | The Opt workspace: `mod.rs` (`OptSubsystem`, its state and the latest-request-wins rules), `process.rs` (scheduling runs, the worker, folding progress / previews / results back), `export.rs`, `preset.rs` (Save / Load preset, the stack used last) |
 | `audit/` | The Aud workspace: `mod.rs` (`AuditSubsystem` — when a run starts, coalescing, the `model-audit` worker, folding the report back), `highlight.rs` (the focused finding resolved into the triangle / edge / dot lists the renderer draws, framing-if-off-screen, offender picking, the density and overdraw views' parameters), `profile.rs` (Save / Load profile, the profile used last), `report.rs` (Save report) |
@@ -757,6 +758,13 @@ job; `update_activity` rewrites the stage line and the bar in place. The Working
 card's header carries a small egui `Button` reading **Cancel** in place of the ✕,
 sized to the heading row as the ✕ is; see **Background work** above for what a
 click does.
+
+**A new value in `UiState`** has three questions to answer, and a test that takes
+the state apart without a `..` asks each, so it does not compile until it has:
+whether an edit to it can be undone and whether another model starts it over
+(`crates/app/src/state_rules.rs`), and whether **Remember settings** keeps it
+(`state/remembered.rs`). The tests then change every value and hold the undo
+snapshot, the resets a load runs and the settings file to the answers.
 
 **Aud state.** `aud_state.rs` holds the active `AuditProfile` (behind an `Arc`,
 bumped through `edit_profile` so undo and `app` see one revision), the last

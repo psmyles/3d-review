@@ -517,6 +517,7 @@ impl App {
         self.textures.generation = self.textures.generation.wrapping_add(1);
         self.textures.forget_in_flight();
         self.ui.texture_pool = Vec::new();
+        self.ui.texture_view.selected = 0;
         self.ui.uv_texture = None;
         self.textures.watched_dirs.clear();
         self.textures.embedded.clear();

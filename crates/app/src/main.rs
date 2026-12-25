@@ -32,6 +32,8 @@ mod rematch;
 mod settings;
 mod shortcuts;
 #[cfg(test)]
+mod state_rules;
+#[cfg(test)]
 mod test_scene;
 mod texture_manager;
 mod ui_intents;
