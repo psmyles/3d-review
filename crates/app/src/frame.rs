@@ -19,8 +19,9 @@ use std::time::{Duration, Instant};
 
 use review_model::ModelData;
 use review_render::{
-    ActiveMaterial, CameraProjection, OptSceneFrame, OptView, ProcessedModelRef, Renderer,
-    SceneFrame, SceneViewport, TexBackground, TexImage, TrajectoryOverlay, UvFrame, UvTexture,
+    ActiveMaterial, CameraProjection, GpuError, OptSceneFrame, OptView, ProcessedModelRef,
+    Renderer, SceneFrame, SceneViewport, TexBackground, TexImage, TrajectoryOverlay, UvFrame,
+    UvTexture,
 };
 use review_ui::{
     ComparisonSide, OptLayout, OptOverlayLevel, OptOverlayView, TextureBackground, UiOutput,
@@ -30,10 +31,6 @@ use review_ui::{
 use crate::App;
 use crate::keys;
 use crate::prof;
-
-/// The notice slot every GPU fault report shares, so a device that faults over
-/// and over rewrites one card instead of stacking a new one per frame.
-const GPU_FAULT_NOTICE: &str = "gpu-fault";
 
 /// egui's texture changes that have not reached the renderer yet.
 ///
@@ -66,6 +63,40 @@ impl Drop for UndeliveredTextures {
     /// last frame is not a bug, so the leftovers are discarded explicitly.
     fn drop(&mut self) {
         self.0.clear();
+    }
+}
+
+/// What failed on the GPU while a frame was drawn.
+#[derive(Debug)]
+enum GpuFault {
+    /// The scene's offscreen passes or its composite.
+    Scene(GpuError),
+    /// The chrome's images or its geometry.
+    Ui(GpuError),
+    /// The device went away; `reason` is its own code for why.
+    DeviceLost { reason: i32 },
+}
+
+impl GpuFault {
+    /// What the notice says.
+    fn message(&self) -> String {
+        match self {
+            GpuFault::Scene(error) => keys::app_notifications::gpu_scene_failed(error.to_string()),
+            GpuFault::Ui(error) => keys::app_notifications::gpu_ui_failed(error.to_string()),
+            GpuFault::DeviceLost { reason } => {
+                keys::app_notifications::gpu_device_lost(format!("{reason:#x}"))
+            }
+        }
+    }
+
+    /// The notice slot this kind of fault is told in, so a device that fails in a
+    /// new way each frame rewrites one card rather than filling the column.
+    fn notice_slot(&self) -> &'static str {
+        match self {
+            GpuFault::Scene(_) => "gpu-scene",
+            GpuFault::Ui(_) => "gpu-ui",
+            GpuFault::DeviceLost { .. } => "gpu-device",
+        }
     }
 }
 
@@ -593,7 +624,7 @@ impl App {
         // `gpu` and `egui_renderer` are borrowed out of `self` for the whole block,
         // so the reporter — which needs all of `self` — runs once it closes. An
         // empty `Vec` allocates nothing, so a clean frame pays for none of this.
-        let mut faults: Vec<(GpuFault, String)> = Vec::new();
+        let mut faults: Vec<GpuFault> = Vec::new();
         let before_present: Option<Instant>;
         {
             let _z = prof::zone!("Paint + Present");
@@ -733,7 +764,7 @@ impl App {
                 }
             };
             if let Err(err) = render_result {
-                faults.push((GpuFault::Scene, err.to_string()));
+                faults.push(GpuFault::Scene(err));
             }
 
             // Ambient occlusion averages frames whenever the view holds still, and
@@ -759,7 +790,7 @@ impl App {
                 full_output.pixels_per_point,
                 frame.size(),
             ) {
-                faults.push((GpuFault::Ui, err.to_string()));
+                faults.push(GpuFault::Ui(err));
             }
 
             // The one swapchain pass: it owns the clear, replays whatever the
@@ -770,38 +801,32 @@ impl App {
             // this is the present itself.
             before_present = gate_active.then(Instant::now);
             if let review_render::PresentStatus::DeviceLost { reason } = frame.finish(vsync) {
-                faults.push((GpuFault::DeviceLost, format!("{reason:#x}")));
+                faults.push(GpuFault::DeviceLost { reason });
             }
             // After the frame: a texture egui freed may still have been drawn from it.
             egui_renderer.free_textures();
         }
-        for (fault, detail) in faults {
-            self.report_gpu_fault(fault, detail);
+        for fault in faults {
+            self.report_gpu_fault(&fault);
         }
         Some(before_present)
     }
 
-    /// Report a GPU fault: on screen and in the log the first time one happens
-    /// this session, down the prof channel every time after. A wedged device
-    /// fails again on every frame, so the `gpu_fault_notified` latch reports the
-    /// *first* fault and lets the rest pass — which is the one that says what
-    /// went wrong, the later ones being its consequences. The notice is keyed as
-    /// well, so even if that latch is ever relaxed the viewport gets one card
-    /// rather than a column of them. The first fault reaches the log through its
-    /// card, which logs itself; a line a frame after it would fill the day's log
-    /// file with the same sentence.
-    pub(crate) fn report_gpu_fault(&mut self, fault: GpuFault, detail: String) {
-        let message = match fault {
-            GpuFault::Scene => keys::app_notifications::gpu_scene_failed(detail),
-            GpuFault::Ui => keys::app_notifications::gpu_ui_failed(detail),
-            GpuFault::DeviceLost => keys::app_notifications::gpu_device_lost(detail),
-        };
-        if self.gpu_fault_notified {
+    /// Report a GPU fault: on screen and in the log the first time it is said, down
+    /// the prof channel every time after. A wedged device fails again on every
+    /// frame, and a line a frame would fill the day's log with one sentence. A
+    /// fault that says something else is news of its own, though: an icon the
+    /// device refused must not hide that the scene stopped drawing an hour later.
+    /// The card logs itself, which is how the report reaches the log.
+    fn report_gpu_fault(&mut self, fault: &GpuFault) {
+        let message = fault.message();
+        if self.gpu_faults.contains(&message) {
             prof::msg(&message);
-        } else {
-            self.gpu_fault_notified = true;
-            self.notifications.error_keyed(GPU_FAULT_NOTICE, message);
+            return;
         }
+        self.notifications
+            .error_keyed(fault.notice_slot(), message.clone());
+        self.gpu_faults.insert(message);
     }
 
     /// Resolve the Tex viewport's draw inputs from the live UI state: the
@@ -930,9 +955,61 @@ impl App {
         }
     }
 }
+
 #[cfg(test)]
 mod tests {
-    use super::{UndeliveredTextures, scene_viewport_px};
+    use super::{GpuFault, UndeliveredTextures, scene_viewport_px};
+    use crate::App;
+    use review_render::GpuError;
+
+    /// The words of every notice on screen.
+    fn notices(app: &mut App) -> Vec<String> {
+        fn collect(shape: &egui::Shape, words: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| collect(shape, words)),
+                egui::Shape::Text(text) => words.push(text.galley.text().to_owned()),
+                _ => {}
+            }
+        }
+        let ctx = egui::Context::default();
+        review_ui::init_style(&ctx);
+        let mut words = Vec::new();
+        // The first pass sizes the column and draws nothing yet.
+        for _ in 0..2 {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                app.notifications.show(ui.ctx(), Default::default());
+            });
+            output.textures_delta.clear();
+            words.clear();
+            for clipped in &output.shapes {
+                collect(&clipped.shape, &mut words);
+            }
+        }
+        words
+    }
+
+    /// A fault that repeats is one notice, and a different one after it is
+    /// another: the first must not hide the second.
+    #[test]
+    fn each_different_gpu_fault_is_reported_once() {
+        let scene = |detail: &str| GpuFault::Scene(GpuError::Backend(detail.to_owned()));
+        let mut app = App::default();
+        for _ in 0..3 {
+            app.report_gpu_fault(&GpuFault::Ui(GpuError::Backend(
+                "no room for an icon".into(),
+            )));
+        }
+        app.report_gpu_fault(&scene("no room for the targets"));
+        let shown = notices(&mut app);
+        let naming = |detail: &str| shown.iter().filter(|text| text.contains(detail)).count();
+        assert_eq!(naming("no room for an icon"), 1, "{shown:?}");
+        assert_eq!(naming("no room for the targets"), 1, "{shown:?}");
+
+        // A fault told already is not told again, whatever came between.
+        app.notifications = Default::default();
+        app.report_gpu_fault(&scene("no room for the targets"));
+        assert_eq!(notices(&mut app), Vec::<String>::new());
+    }
 
     /// A refused frame's texture changes reach the renderer with the next
     /// frame's, merged, rather than being dropped.
@@ -995,16 +1072,4 @@ mod tests {
         assert_eq!((view.x, view.y), (0, 0));
         assert_eq!((view.width, view.height), (1280, 720));
     }
-}
-
-/// Which part of a frame failed on the GPU: what the error notice leads with.
-/// The detail that follows it is the renderer's own diagnostic.
-#[derive(Clone, Copy)]
-pub(crate) enum GpuFault {
-    /// The scene's offscreen passes or its composite.
-    Scene,
-    /// The chrome's tessellation upload.
-    Ui,
-    /// The device went away; the detail is its reason code.
-    DeviceLost,
 }
