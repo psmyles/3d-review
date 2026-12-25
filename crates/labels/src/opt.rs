@@ -103,6 +103,7 @@ pub fn explain_opt_warning(warning: &OptWarning) -> String {
         }
         .text(),
         OptWarning::BakeBeforeSimplify => tr(k::WARNING_BAKE_BEFORE_SIMPLIFY).into_owned(),
+        OptWarning::WearBeforeSimplify => tr(k::WARNING_WEAR_BEFORE_SIMPLIFY).into_owned(),
         OptWarning::QuadsLostToSimplify => tr(k::WARNING_QUADS_LOST).into_owned(),
         OptWarning::ShrinkwrapBelowShapeChange => {
             tr(k::WARNING_SHRINKWRAP_BELOW_SHAPE_CHANGE).into_owned()

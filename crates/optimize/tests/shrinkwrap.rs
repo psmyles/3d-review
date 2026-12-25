@@ -99,147 +99,21 @@ fn every_fixture_the_suite_loads_exists() {
     }
 }
 
+/// One object made of axis-aligned boxes, each given by its two corners.
+fn one_object_of(parts: &[(Vec3, Vec3)]) -> ModelData {
+    common::boxes(&[("Kitbash", parts)])
+}
+
 /// A kitbash built in code: one object of four boxes pushed into one another,
 /// plus a fifth standing clear of the pile.
 fn interpenetrating_boxes() -> ModelData {
-    boxes(&[
+    one_object_of(&[
         (Vec3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 0.6, 0.8)),
         (Vec3::new(0.7, 0.3, 0.2), Vec3::new(1.5, 1.4, 0.7)),
         (Vec3::new(-0.3, 0.4, 0.5), Vec3::new(0.4, 0.9, 1.3)),
         (Vec3::new(0.2, -0.2, -0.3), Vec3::new(0.9, 0.2, 0.3)),
         (Vec3::new(2.0, 0.0, 0.0), Vec3::new(2.4, 0.4, 0.4)),
     ])
-}
-
-/// One object made of axis-aligned boxes, each given by its two corners, every
-/// face corner its own vertex as import lays a mesh out.
-fn boxes(boxes: &[(Vec3, Vec3)]) -> ModelData {
-    use glam::{Mat4, Vec2, Vec4};
-    use review_model::{
-        LocalTransform, ModelStats, NodeKind, SceneNode, TopologyFace, TriangleData, Vertex,
-    };
-
-    let mut model = ModelData {
-        name: "Kitbash".to_owned(),
-        nodes: vec![SceneNode {
-            name: "Kitbash".to_owned(),
-            parent: None,
-            mesh_part: Some(0),
-            source_vertex_count: boxes.len() * 8,
-            transform: Mat4::IDENTITY,
-            rest_local: LocalTransform::IDENTITY,
-            kind: NodeKind::Mesh,
-            bone: None,
-        }],
-        triangles: TriangleData::default(),
-        ..ModelData::default()
-    };
-    for &(min, max) in boxes {
-        let corner = |x: bool, y: bool, z: bool| {
-            Vec3::new(
-                if x { max.x } else { min.x },
-                if y { max.y } else { min.y },
-                if z { max.z } else { min.z },
-            )
-        };
-        // Each face as four corners wound counter-clockwise seen from outside.
-        let faces = [
-            (
-                Vec3::X,
-                [
-                    (true, false, false),
-                    (true, true, false),
-                    (true, true, true),
-                    (true, false, true),
-                ],
-            ),
-            (
-                Vec3::NEG_X,
-                [
-                    (false, false, false),
-                    (false, false, true),
-                    (false, true, true),
-                    (false, true, false),
-                ],
-            ),
-            (
-                Vec3::Y,
-                [
-                    (false, true, false),
-                    (false, true, true),
-                    (true, true, true),
-                    (true, true, false),
-                ],
-            ),
-            (
-                Vec3::NEG_Y,
-                [
-                    (false, false, false),
-                    (true, false, false),
-                    (true, false, true),
-                    (false, false, true),
-                ],
-            ),
-            (
-                Vec3::Z,
-                [
-                    (false, false, true),
-                    (true, false, true),
-                    (true, true, true),
-                    (false, true, true),
-                ],
-            ),
-            (
-                Vec3::NEG_Z,
-                [
-                    (false, false, false),
-                    (false, true, false),
-                    (true, true, false),
-                    (true, false, false),
-                ],
-            ),
-        ];
-        for (normal, corners) in faces {
-            let base = model.vertices.len() as u32;
-            for (index, (x, y, z)) in corners.into_iter().enumerate() {
-                model.vertices.push(Vertex {
-                    position: corner(x, y, z),
-                    normal,
-                    uv: Vec2::new(
-                        f32::from(u8::from(index == 1 || index == 2)),
-                        f32::from(u8::from(index >= 2)),
-                    ),
-                    tangent: Vec4::new(1.0, 0.0, 0.0, 1.0),
-                    vertex_color: Vec4::ONE,
-                });
-            }
-            model
-                .indices
-                .extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
-            let face = model.faces.len() as u32;
-            model.faces.push(TopologyFace {
-                first_index: base,
-                index_count: 4,
-            });
-            for _ in 0..2 {
-                model.triangles.to_face.push(face);
-                model.triangles.node.push(0);
-                model.triangles.material.push(u32::MAX);
-            }
-        }
-    }
-    model.stats = ModelStats {
-        polygon_count: model.faces.len(),
-        triangle_count: model.indices.len() / 3,
-        vertex_count: boxes.len() * 8,
-        uv_set_count: 1,
-        draw_count: 1,
-        source_unit_meters: 1.0,
-        ..ModelStats::default()
-    };
-    model.recompute_bounds();
-    model.stats.gpu_vertex_count = model.count_gpu_vertices();
-    model
 }
 
 #[test]
@@ -346,7 +220,7 @@ fn a_shell_is_closed_wherever_the_object_stands() {
         Vec3::new(-900.0, 40.0, 3000.0),
     ] {
         let half = Vec3::splat(0.15);
-        let model = boxes(&[(centre - half, centre + half)]);
+        let model = one_object_of(&[(centre - half, centre + half)]);
         let result = run(&model, &wrap_stack(ShrinkwrapParams::default()));
         let level = result.lod(0).expect("the stack produced a level");
         assert!(level.model.stats.triangle_count > 0, "at {centre}");

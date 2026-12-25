@@ -463,6 +463,15 @@ pub(crate) fn apply_op(
     // report which object through the same sink.
     run.report(OptProgress::operation(&op.kind));
 
+    // What is hidden reaches only an operation that says it reads it, so what a
+    // run does with a hidden object and when a caller has to run again for one
+    // are one answer.
+    let hidden_nodes = if op.kind.reads_visibility() {
+        hidden_nodes
+    } else {
+        &[]
+    };
+
     // Reduce runs the simplifier, whose stall diagnosis reads the whole mesh
     // rather than one submesh at a time — so it goes through the same helper the
     // LOD fan-out uses instead of the per-piece loop below. Unlike the fan-out it

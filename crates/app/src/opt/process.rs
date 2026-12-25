@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use review_model::{ModelData, SceneBvh};
 use review_optimize::{
-    CancelToken, OpKind, OptError, OptPreview, OptPreviewRequest, OptProgress, OptStack, OptStage,
+    CancelToken, OptError, OptPreview, OptPreviewRequest, OptProgress, OptStack, OptStage,
     OptWarning, ProcessInput, ProcessedResult, process_progressive,
 };
 
@@ -171,18 +171,10 @@ impl App {
     /// that never opens it.
     pub(crate) fn sync_opt(&mut self) {
         let stack_revision = self.ui.opt.stack_revision;
-        // Outliner visibility is part of the AO bake's input (a hidden mesh
-        // neither occludes nor bakes), so toggling an eye reruns the stack —
-        // but only when an enabled bake is actually reading it; no other
-        // operation consults visibility.
+        // Which objects are hidden is part of what some operations read, so
+        // toggling an eye reruns a stack that has one switched on.
         let hidden = self.ui.hidden_mesh_nodes();
-        let bake_enabled = self
-            .ui
-            .opt
-            .stack
-            .ops
-            .iter()
-            .any(|op| op.enabled && matches!(op.kind, OpKind::BakeAo(_)));
+        let reads_visibility = self.ui.opt.stack.reads_visibility();
         let opt = self.opt.get_or_insert_with(OptSubsystem::default);
 
         // First visit: adopt the current stack revision without treating it as an
@@ -196,7 +188,10 @@ impl App {
             opt.seen_hidden = hidden;
         }
 
-        if opt.needs_run(stack_revision, changed || (hidden_changed && bake_enabled)) {
+        if opt.needs_run(
+            stack_revision,
+            changed || (hidden_changed && reads_visibility),
+        ) {
             self.schedule_reprocess();
         }
 
@@ -384,7 +379,7 @@ impl App {
         // buffer the GPU actually reads rather than the optimizer's intermediate
         // layout (invariant 5: a measured figure, of the real thing).
         let render_vertex_size = review_render::scene_vertex_size();
-        // Snapshot of the Outliner-hidden nodes, read only by the AO bake.
+        // Snapshot of the Outliner-hidden nodes, for the operations that read it.
         let hidden = self.ui.hidden_mesh_nodes();
 
         let progress_proxy = proxy.clone();

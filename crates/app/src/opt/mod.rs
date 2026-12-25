@@ -133,7 +133,8 @@ pub(crate) struct OptSubsystem {
     announced_warnings: Vec<OptWarning>,
     /// The Outliner-hidden node set most recently seen (sorted). Visibility is
     /// part of the AO bake's input — a hidden mesh neither occludes nor bakes —
-    /// so toggling an eye while a bake is enabled reruns the stack.
+    /// so toggling an eye while one is enabled reruns the stack
+    /// ([`OptStack::reads_visibility`]).
     seen_hidden: Vec<u32>,
     /// What the UV view's layout half was last framed on: the set shown, and
     /// whether a processed mesh was there yet. `None` outside the UV view, so

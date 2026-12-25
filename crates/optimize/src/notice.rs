@@ -32,6 +32,9 @@ pub enum OptWarning {
     OperationFailed { operation: OpKind, detail: String },
     /// Bake AO sits above a simplifier, so it baked the pre-simplified geometry.
     BakeBeforeSimplify,
+    /// Bake Edge Wear sits above a simplifier, so it measured the edges of the
+    /// pre-simplified geometry.
+    WearBeforeSimplify,
     /// A simplifier below Remesh rebuilt the quads Remesh produced as triangles.
     QuadsLostToSimplify,
     /// Shrinkwrap sits below an operation that changes the shape, whose work it
@@ -131,6 +134,11 @@ impl fmt::Display for OptWarning {
             Self::BakeBeforeSimplify => f.write_str(
                 "Bake AO runs before a simplifier, so the baked occlusion describes the \
                  pre-simplified geometry. Move the bake below the simplifier — or below \
+                 Generate LODs to bake every level.",
+            ),
+            Self::WearBeforeSimplify => f.write_str(
+                "Bake Edge Wear runs before a simplifier, so the baked wear follows the edges \
+                 of the pre-simplified geometry. Move the bake below the simplifier — or below \
                  Generate LODs to bake every level.",
             ),
             Self::QuadsLostToSimplify => f.write_str(

@@ -6,6 +6,7 @@
 
 use std::collections::HashMap;
 
+use glam::{Vec3, Vec4};
 use review_model::ModelData;
 use review_optimize::{
     AoQuality, AoTarget, BakeAoParams, BakeSource, BakeWearParams, LodLevel, LodParams, OpKind,
@@ -118,6 +119,52 @@ fn wear_from_the_original_is_the_same_wherever_the_levels_meet() {
             .iter()
             .any(|vertex| vertex.vertex_color.z > 0.5)
     );
+}
+
+/// Hiding an object is a way to look past it, and it is exported all the same,
+/// so it wears like any other whichever mesh the wear is measured on. An AO bake
+/// is the one that reads visibility: from either mesh, what is hidden keeps the
+/// colors it came with.
+#[test]
+fn a_hidden_object_wears_and_takes_no_ao() {
+    let cube = |x: f32| (Vec3::new(x, 0.0, 0.0), Vec3::new(x + 1.0, 1.0, 1.0));
+    let mut model = common::boxes(&[("Shown", &[cube(0.0)]), ("Hidden", &[cube(3.0)])]);
+    let authored = Vec4::splat(0.25);
+    for vertex in &mut model.vertices {
+        vertex.vertex_color = authored;
+    }
+    // The hidden object's colors once `bake` has run.
+    let hidden_colors = |bake: OpKind| -> Vec<Vec4> {
+        let mut stack = OptStack::default();
+        stack.push_op(bake);
+        common::run_hiding(&model, &stack, &[1]).lods[0]
+            .model
+            .vertices
+            .iter()
+            .filter(|vertex| vertex.position.x > 2.0)
+            .map(|vertex| vertex.vertex_color)
+            .collect()
+    };
+    for source in BakeSource::ALL {
+        let worn = hidden_colors(OpKind::BakeWear(BakeWearParams {
+            source,
+            ..BakeWearParams::default()
+        }));
+        assert_eq!(worn.len(), 24, "the hidden cube is in the result");
+        assert!(
+            worn.iter().all(|color| color.z == 1.0),
+            "{source:?}: every corner of a cube wears: {worn:?}"
+        );
+        let shaded = hidden_colors(OpKind::BakeAo(BakeAoParams {
+            quality: AoQuality::Low,
+            source,
+            ..BakeAoParams::default()
+        }));
+        assert!(
+            shaded.iter().all(|&color| color == authored),
+            "{source:?}: {shaded:?}"
+        );
+    }
 }
 
 #[test]
