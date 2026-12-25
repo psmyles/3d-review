@@ -7,6 +7,7 @@
 
 mod animation;
 mod audit;
+mod cli_command;
 mod cli_install;
 mod colliders;
 mod dialog;

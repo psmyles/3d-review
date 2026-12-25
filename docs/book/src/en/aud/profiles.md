@@ -34,6 +34,10 @@ is the profile's name: it is what the Issues list shows from then on. A team tha
 checks every model against the same file gets the same findings. **Load profile**
 replaces the current profile with one from a file.
 
+To check a whole folder of models against a profile, use **Copy review3d-cli
+command** and run it from a terminal: see
+[The command line tool](../command-line.md).
+
 The file is a plain JSON document. Values outside what the editor allows are
 brought back into range when it is loaded, and checks a newer viewer added are
 simply skipped, so a profile can be edited by hand. A file written by hand needs

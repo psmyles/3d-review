@@ -90,6 +90,7 @@ One `impl App` block per concern, one file each:
 | `logging.rs` | The log from `app`'s side: where the day's file lives, the session header, the handover into the Log window |
 | `docs_dir.rs` | Where the manual's images live on this install |
 | `paths.rs` | Whether two paths name one file, and whether anybody has written one since (`FileStamp`). Where the viewer's own files live (settings, window placement, what was used last), and writing one whole; a test gets no folder, so none reaches the user's |
+| `cli_command.rs` | Copy review3d-cli command: the command that runs the Opt stack, or checks against the audit profile, on the model on screen, quoted for the system's shells. One no file holds as it stands is saved first |
 | `last_used.rs` | The documents the next launch starts with, saved or not: the audit profile and the Opt stack, each whole in a file of the config dir, written once an edit has settled and on exit |
 | `undo.rs` | The unified undo/redo snapshot stack, bounded in steps and in the memory they keep beside the state on screen. `undo/carry.rs`: what the user did, carried over to the next version of the file — a changed model, its textures landing, or a texture saved again — in every step of the history, and the card naming what had nowhere to go |
 | `rematch.rs` | Which part and which material of a model opened again is which, by path in the hierarchy and by name |
@@ -755,8 +756,8 @@ report, the focused finding (`AuditFocus`: a check, one object's failure of it,
 or one object), the chosen diagnostic view and the Issues list's grouping and
 open groups. A focused finding and a scene selection are exclusive, like the Opt
 stack pane and the Outliner: `select_audit_focus` clears the selection and
-`release_stack_selection` clears the focus. Only the file dialogs travel as an
-`AuditIntent`. The exhaustive map from every typed audit value to catalog text
+`release_stack_selection` clears the focus. Only the file dialogs and the command
+for `review3d-cli` travel as an `AuditIntent`. The exhaustive map from every typed audit value to catalog text
 (invariant 12) is `review-labels`' `audit` module, shared with `review3d-cli`, and
 the chrome reaches it as `audit_labels`; `panels/outliner/issues.rs` is the Issues
 tab and `panels/aud_inspector.rs` the finding, object, summary and profile
@@ -799,7 +800,10 @@ comparison-view settings and the last run's measured figures. Ownership follows
 the convention already used for selection and the hidden-mesh set: `UiState` owns
 it, the chrome edits it in place, and bumping `stack_revision` is what tells `app`
 to reprocess and what undo compares. Only the file-dialog actions (export, preset
-load/save) travel as an `OptIntent`.
+load/save) and the command for `review3d-cli` travel as an `OptIntent`. Both states
+keep the file they were last saved to or loaded from beside what it holds
+(`state/saved_file.rs`), so the button that copies the command knows whether a file
+has what is on screen.
 
 Three modules exist for invariant 12: `labels.rs` maps every foreign enum variant
 the chrome alone shows to a catalog message (an operation's name, a rule's, a

@@ -106,7 +106,7 @@ pub use overlay::{OptOverlayLevel, OptOverlayView, draw_overlay, split_halves};
 pub use review_render::{MsaaSamples, Selection};
 pub use state::{
     AnimationUiState, AxisGizmoAction, ChromeInsets, ColliderDisplay, FlatView, HoverTarget,
-    MenuIntent, Override, PlaybackSpeed, SelectMode, TexViewRequest, TextureBackground,
+    MenuIntent, Override, PlaybackSpeed, SavedFile, SelectMode, TexViewRequest, TextureBackground,
     TextureIntent, TexturePoolEntry, TextureSlotRef, UiOutput, UiState, ViewControl, ViewportTool,
     WorkspaceMode, apply_pick,
 };
