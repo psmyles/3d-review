@@ -194,7 +194,7 @@ fn every_node_is_written_where_it_was() {
         );
         // A camera or a light has no settings to write, so it is an empty.
         let kind = match node.kind {
-            NodeKind::Camera => NodeKind::Empty,
+            NodeKind::Camera | NodeKind::Light => NodeKind::Empty,
             kind => kind,
         };
         assert_eq!(back.kind, kind, "{what}");

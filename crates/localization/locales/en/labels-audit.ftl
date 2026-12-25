@@ -141,7 +141,13 @@ labels-audit-figure-patterns = The profile allows names matching { $patterns }.
 ## The copied summary
 
 labels-audit-text-heading = Audit of { $file } against the { $profile } profile
-labels-audit-text-counts = { $errors } errors, { $warnings } warnings, { $info } info, { $passed } passed
+labels-audit-text-counts = { $errors ->
+        [one] { $errors } error
+       *[other] { $errors } errors
+    }, { $warnings ->
+        [one] { $warnings } warning
+       *[other] { $warnings } warnings
+    }, { $info } info, { $passed } passed
 labels-audit-text-finding = { $severity }: { $rule } ({ $count })
 labels-audit-text-none = No findings.
 

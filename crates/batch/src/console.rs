@@ -1,7 +1,8 @@
-//! Everything `review3d-cli` prints, and the progress bar.
+//! Everything a run prints, and the progress bar.
 //!
-//! Lines go out whole: results on standard output, problems on standard error.
-//! A write that fails is ignored rather than allowed to end the run - a reader
+//! Lines go out whole: results on standard output, problems on standard error, or
+//! both on standard error when standard output is the report's (`--report -`). A
+//! write that fails is ignored rather than allowed to end the run - a reader
 //! that stops reading (`review3d-cli info models | head -1`, a tool that closes
 //! its end) must not cost the models still to be done, nor abort before the
 //! report is written.
@@ -20,19 +21,50 @@
 use std::cell::Cell;
 use std::io::{IsTerminal, Write};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::args::BarMode;
+/// When to show the terminal's progress bar (`--progress-bar`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum BarMode {
+    /// Where the terminal is known to show one.
+    #[default]
+    Auto,
+    On,
+    Off,
+}
+
+/// Whether standard output is the report's, which leaves it nothing else.
+static REPORT_ON_STDOUT: AtomicBool = AtomicBool::new(false);
+
+/// Keep standard output for the report: what a run says goes to standard error from
+/// here on, results, progress and all.
+pub(crate) fn leave_stdout_to_the_report() {
+    REPORT_ON_STDOUT.store(true, Ordering::Relaxed);
+}
+
+/// Where results go, and whether a terminal shows them.
+fn results() -> (Box<dyn Write>, bool) {
+    if REPORT_ON_STDOUT.load(Ordering::Relaxed) {
+        let err = std::io::stderr().lock();
+        let shown = err.is_terminal();
+        (Box::new(err), shown)
+    } else {
+        let out = std::io::stdout().lock();
+        let shown = out.is_terminal();
+        (Box::new(out), shown)
+    }
+}
 
 /// One line of results.
-pub(crate) fn say(text: &str) {
-    let mut out = std::io::stdout().lock();
+pub fn say(text: &str) {
+    let (mut out, _) = results();
     let _ = writeln!(out, "{text}");
 }
 
 /// The line that starts a model's part of the run, yellow where colour shows.
-pub(crate) fn heading(text: &str) {
-    let mut out = std::io::stdout().lock();
-    if colour() {
+pub fn heading(text: &str) {
+    let (mut out, terminal) = results();
+    if colour(terminal) {
         let _ = writeln!(out, "{YELLOW}{text}{PLAIN}");
     } else {
         let _ = writeln!(out, "{text}");
@@ -43,14 +75,10 @@ pub(crate) fn heading(text: &str) {
 const YELLOW: &str = "\x1b[33m";
 const PLAIN: &str = "\x1b[0m";
 
-/// Whether standard output shows colour, worked out once.
-fn colour() -> bool {
+/// Whether results show colour, worked out once.
+fn colour(terminal: bool) -> bool {
     static SHOWN: OnceLock<bool> = OnceLock::new();
-    *SHOWN.get_or_init(|| {
-        shows_colour(std::io::stdout().is_terminal(), cfg!(windows), |name| {
-            std::env::var(name).ok()
-        })
-    })
+    *SHOWN.get_or_init(|| shows_colour(terminal, cfg!(windows), |name| std::env::var(name).ok()))
 }
 
 /// A terminal, `NO_COLOR` not set, and one known to show colour. Windows' own
@@ -73,13 +101,13 @@ fn shows_colour(terminal: bool, windows: bool, var: impl Fn(&str) -> Option<Stri
 }
 
 /// One line about a problem.
-pub(crate) fn warn(text: &str) {
+pub fn warn(text: &str) {
     let mut err = std::io::stderr().lock();
     let _ = writeln!(err, "{text}");
 }
 
 /// The terminal's progress bar, for one run.
-pub(crate) struct Bar {
+pub struct Bar {
     shown: bool,
     /// The last whole percent sent, so a run sends a hundred updates rather
     /// than one per progress report.
@@ -87,11 +115,11 @@ pub(crate) struct Bar {
 }
 
 impl Bar {
-    pub(crate) fn new(mode: BarMode) -> Self {
+    pub fn new(mode: BarMode) -> Self {
         let shown = match mode {
             BarMode::On => true,
             BarMode::Off => false,
-            BarMode::Auto => std::io::stdout().is_terminal() && terminal_shows_progress(),
+            BarMode::Auto => results().1 && terminal_shows_progress(),
         };
         Self {
             shown,
@@ -100,7 +128,7 @@ impl Bar {
     }
 
     /// How far through the whole run, `0.0..=1.0`.
-    pub(crate) fn set(&self, fraction: f32) {
+    pub fn set(&self, fraction: f32) {
         if !self.shown {
             return;
         }
@@ -115,7 +143,7 @@ impl Bar {
     }
 
     /// Take the bar down. Every run ends with this, whatever its outcome.
-    pub(crate) fn clear(&self) {
+    pub fn clear(&self) {
         if self.shown {
             send(0, 0);
         }
@@ -125,7 +153,7 @@ impl Bar {
 /// `OSC 9 ; 4 ; state ; percent ST`. State 1 shows a bar at `percent`, 0 removes
 /// it.
 fn send(state: u32, percent: u32) {
-    let mut out = std::io::stdout().lock();
+    let (mut out, _) = results();
     let _ = write!(out, "\x1b]9;4;{state};{percent}\x1b\\");
     // No newline follows, and standard output is line-buffered.
     let _ = out.flush();

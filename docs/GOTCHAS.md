@@ -110,8 +110,8 @@ different path — turns that off for the vertices it touched. Check with
 printed through `f64` (`-0.3799999952316284`); the writer prints the shortest
 `f32` (`-0.38`). They are the same number: compare glTF JSON in `f32`.
 
-**Render checks can be scripted, headlessly.** `review-snapshot` (see
-[ARCHITECTURE](ARCHITECTURE.md#snapshot--review-snapshot)) draws through the
+**Render checks can be scripted, headlessly.** `review3d-cli render` (its engine
+is [`snapshot`](ARCHITECTURE.md#snapshot--review-snapshot)) draws through the
 real renderer on a windowless GPU and writes PNGs; `--compare` turns "the
 shading looks different" into a number — the per-pixel angle between two
 meshes' shading normals from the same cameras — and `--inspect` says what a
@@ -119,9 +119,9 @@ simplifier did to the vertices. It still needs a real GPU, so it is a tool to
 run by hand, not a test.
 
 On Linux it needs no GPU at all: Mesa's lavapipe is a Vulkan device too, and
-`VK_LOADER_DRIVERS_SELECT='*lvp*' review-snapshot ...` renders on the CPU. A debug
+`VK_LOADER_DRIVERS_SELECT='*lvp*' review3d-cli render ...` renders on the CPU. A debug
 build there loads the Khronos validation layer when `vulkan-validation-layers` is
-installed, and the snapshot tool prints its warnings and sokol's to stderr; a clean
+installed, and the engine prints its warnings and sokol's to stderr; a clean
 run says nothing (`VK_LOADER_DEBUG=layer` shows the layer was loaded).
 
 **The shaders are validated by the build, not by a test.** `fxc /WX` (or `xcrun
@@ -892,7 +892,7 @@ its vertices off the source positions, and re-derives the normals even where it
 keeps a position.
 
 `WithAttributes` now does both through `meshopt_simplifyWithUpdate`, and it is
-the default. Measured with `review-snapshot --compare` over ten assets, eight
+the default. Measured with `review3d-cli render --compare` over ten assets, eight
 views, three levels each, at equal triangle counts: survivors kept as they were,
 11.5 degrees; attributes weighed but nothing moved, 6.0; weighed and refit, 4.7,
 with the silhouette tighter too. **Refitting is most of it** — refit alone, with

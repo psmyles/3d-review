@@ -1,4 +1,4 @@
-//! `review-snapshot`: render models, their `_LOD<n>` levels or an Opt stack's
+//! `review3d-render`: render models, their `_LOD<n>` levels or an Opt stack's
 //! output to PNG without a window, through the viewer's own renderer.
 //!
 //! A developer tool. It exists so a change to the optimizer (or the renderer)

@@ -1,0 +1,40 @@
+### What a run over models prints whichever command of `review3d-cli` makes it: the
+### models it finds, the files it writes and the report.
+###
+### As in `cli.ftl`, option names and file extensions are the command line's own
+### syntax and stay as they are in every language, and a message that reports a
+### problem keeps the same wording from one release to the next, so a script or a
+### tool can match it.
+
+## The models
+
+batch-no-models = Found no models to work on.
+batch-not-there = { $file } isn't there.
+batch-folder-unreadable = Couldn't look in { $folder }: { $reason }
+batch-files-from-unreadable = Couldn't read the list { $file }: { $reason }
+batch-preset-unreadable = Couldn't read the preset { $file }: { $reason }
+
+## What a model comes to
+
+batch-warning = Warning: { $text }
+batch-note = Note: { $text }
+# One warning for all the objects it is the same for. `$text` is the warning about the
+# first of them and `$names` lists the rest, or a few of them.
+batch-same-for-more = { $count ->
+        [one] { $text } The same goes for { $names }.
+       *[other] { $text } The same goes for { $count } more: { $names }.
+    }
+# `Arm, Leg, Hand and 2 others`
+batch-and-others = { $names } and { $count } others
+# A model whose work stopped on a mistake in the program. `$fault` is what the program
+# says about it, in English, for whoever fixes it.
+batch-fault = This model runs into a bug in 3D Review ({ $fault }). Please report it.
+
+## The files a run writes
+
+batch-skipped = Skipped: { $file } is already there.
+batch-exists = { $file } is already there. Use --if-exists skip or --if-exists replace to go on.
+batch-is-a-model = { $file } is one of the models being optimized. Choose another --out folder, or add a --suffix.
+batch-is-this-model = { $file } is one of the models being optimized: this one. Choose another --out folder, add a --suffix, or replace it with --replace-models.
+batch-written-twice = { $file } is also where { $other } goes. Give the two models different names, or optimize them into different --out folders.
+batch-report-failed = Couldn't write the report { $file }: { $reason }

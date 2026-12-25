@@ -21,7 +21,8 @@ use crate::stack::{ExportFileType, HierarchyMode};
 
 use super::*;
 
-/// The glTF extension that puts lights on nodes, which import reads as empties.
+/// The glTF extension that puts lights on nodes. Import reads which nodes they are,
+/// so they are left out by name ([`Losses::plain_nodes`]) and not as an extension.
 const LIGHTS: &str = "KHR_lights_punctual";
 
 /// The glTF extensions that only store a mesh another way.
@@ -369,14 +370,8 @@ impl<'a> Losses<'a> {
     fn plain_nodes(&self, glb: bool) -> Vec<Lost> {
         let kinds = self.node_kinds();
         let plain = glb || self.extras.is_none();
-        let gltf = self.source.gltf.as_deref();
-        let gltf_lights =
-            gltf.is_some_and(|gltf| gltf.extensions_used.iter().any(|name| name == LIGHTS));
         happened([
-            (
-                gltf_lights || plain && kinds.contains(&AttributeKind::Light),
-                Lost::Lights,
-            ),
+            (plain && kinds.contains(&AttributeKind::Light), Lost::Lights),
             (
                 plain && kinds.contains(&AttributeKind::Camera),
                 Lost::Cameras,
