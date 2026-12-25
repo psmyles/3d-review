@@ -69,7 +69,8 @@ These rules hold for every command, and they are what a tool calling it can rely
   on a refused command line too. So after any run, the file is this run's or is
   not there.
 - **Plain lines.** Results go to standard output, problems to standard error,
-  each a whole line in the reader's language. A line that reports a problem keeps
+  each a whole line in the reader's language. With `--report -` standard output
+  holds the report and nothing else, and all of it goes to standard error. A line that reports a problem keeps
   its wording from one release to the next, so a tool can match on it. Writes to a
   closed pipe are ignored, never fatal. Each model's first line (`[3/12]
   chair.fbx`) is yellow in a terminal known to show colour: on macOS and Linux,
@@ -108,7 +109,7 @@ fetches it.
 |---|---|
 | `--files-from <list>` | Also work on the models and folders listed in this file, one per line. |
 | `--recurse` | Also look in the folders inside each folder. |
-| `--report <file>` | Write the run's report to this JSON file. Its folder is created if needed. |
+| `--report <file>` | Write the run's report to this JSON file. Its folder is created if needed. `-` writes it to standard output, for a pipe (a file of that name is `./-`). |
 | `--progress-bar auto\|on\|off` | `auto` (the default) shows the terminal's progress bar where it is known to be shown. |
 
 `--files-from` exists because Windows limits a command line to about 32,000

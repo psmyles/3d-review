@@ -1239,7 +1239,8 @@ GPU, for the reason in D31.
   The exit status comes from here.
 - `report.rs` — the `--report` document: flat run-wide counts for a tool's
   results, an entry per model, removed before a run and written after it.
-- `console.rs` — every line and the `OSC 9;4` bar. Writes ignore a closed pipe.
+- `console.rs` — every line and the `OSC 9;4` bar, on standard error once
+  `--report -` has given standard output to the report. Writes ignore a closed pipe.
 
 Its messages are `batch.ftl`, and the localization gate scans it as it does
 `cli`. `#![forbid(unsafe_code)]`.

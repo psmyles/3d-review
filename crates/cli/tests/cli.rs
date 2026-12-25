@@ -25,6 +25,14 @@ fn run(args: &[&str]) -> Output {
         .expect("the binary runs")
 }
 
+fn run_in(folder: &Path, args: &[&str]) -> Output {
+    Command::new(BINARY)
+        .args(args)
+        .current_dir(folder)
+        .output()
+        .expect("the binary runs")
+}
+
 fn status(output: &Output) -> i32 {
     output.status.code().expect("exited, not killed")
 }
@@ -265,6 +273,35 @@ fn a_model_that_is_not_there_fails_the_run_and_is_recorded() {
     assert_eq!(report["models"], 1);
     assert_eq!(report["failed"], 1);
     assert_eq!(report["results"][0]["status"], "failed");
+}
+
+/// `--report -` is for a pipe, so standard output holds the report and nothing else,
+/// whatever else the run has to say.
+#[test]
+fn a_report_on_standard_output_has_it_to_itself() {
+    let Some(cube) = cube() else { return };
+    let folder = scratch("report-stdout");
+    let missing = folder.join("missing.fbx");
+    let mut line = vec!["info", text(&cube), text(&missing), "--report", "-"];
+    line.extend(["--progress-bar", "on"]);
+    let output = run_in(&folder, &line);
+    assert_eq!(status(&output), 1);
+    let report: Value = serde_json::from_slice(&output.stdout).expect("only the report");
+    assert_eq!(report["models"], 2);
+    assert_eq!(report["triangles"], 12);
+    assert_eq!(report["results"][0]["status"], "failed");
+    let said = String::from_utf8_lossy(&output.stderr);
+    for line in ["[1/1] ", "triangles: 12", "Done: 1 read", "isn't there"] {
+        assert!(said.contains(line), "{line}: {said}");
+    }
+    assert!(said.contains("\x1b]9;4;"), "the progress bar: {said:?}");
+    assert!(!folder.join("-").exists(), "a file called -");
+
+    // `./-` is a file of that name, and one an earlier run left goes as any would.
+    std::fs::write(folder.join("-"), "{}").expect("a stale report");
+    let output = run_in(&folder, &["info", text(&missing), "--report", "./-"]);
+    assert!(output.stdout.is_empty());
+    assert_eq!(self::report(&folder.join("-"))["failed"], 1);
 }
 
 #[test]

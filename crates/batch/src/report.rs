@@ -1,4 +1,4 @@
-//! The run report: `--report <file.json>`.
+//! The run report: `--report <file.json>`, or `--report -` for standard output.
 //!
 //! One document for every command, shaped for a tool that turns a run into
 //! results: the counts a step shows (`models`, `done`, `skipped`, `failed`, and
@@ -14,11 +14,13 @@
 //! command line refused outright writes none, but still removes that earlier
 //! one when the path can be read off it.
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Map, Value, json};
 
+use crate::console;
 use crate::keys::batch as k;
 
 /// The report's schema id and version. Fields are only ever added within a
@@ -85,11 +87,17 @@ pub struct Report {
     totals: Map<String, Value>,
 }
 
+/// Whether `path` is what a command line calls standard output. A file of that name
+/// is `./-`.
+fn is_stdout(path: &Path) -> bool {
+    path.as_os_str() == "-"
+}
+
 /// Take away a report an earlier run left at `path`, so nobody reads it as this
 /// run's. What every run does first - and what a refused command line does
 /// instead of running, since it writes no report of its own.
 pub fn discard_stale(path: &Path) {
-    if path.is_file() {
+    if !is_stdout(path) && path.is_file() {
         let _ = std::fs::remove_file(path);
     }
 }
@@ -98,6 +106,9 @@ impl Report {
     pub fn start(path: Option<PathBuf>, generator: String, command: &'static str) -> Self {
         if let Some(path) = &path {
             discard_stale(path);
+            if is_stdout(path) {
+                console::leave_stdout_to_the_report();
+            }
         }
         Self {
             path,
@@ -180,22 +191,11 @@ impl Report {
 
         let written = serde_json::to_string_pretty(&Value::Object(document))
             .map_err(|error| error.to_string())
-            .and_then(|json| {
-                if let Some(parent) = path
-                    .parent()
-                    .filter(|parent| !parent.as_os_str().is_empty())
-                {
-                    std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-                }
-                // Replaced rather than overwritten, so a reader never sees half
-                // of one.
-                review_optimize::write_bytes_replacing(path, &json)
-                    .map_err(|error| error.to_string())
-            });
+            .and_then(|json| write(path, &json).map_err(|error| error.to_string()));
         match written {
             Ok(()) => true,
             Err(reason) => {
-                crate::console::warn(
+                console::warn(
                     &k::ReportFailed {
                         file: path.display().to_string(),
                         reason,
@@ -206,6 +206,22 @@ impl Report {
             }
         }
     }
+}
+
+fn write(path: &Path, json: &str) -> std::io::Result<()> {
+    if is_stdout(path) {
+        let mut out = std::io::stdout().lock();
+        writeln!(out, "{json}")?;
+        return out.flush();
+    }
+    if let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        std::fs::create_dir_all(parent)?;
+    }
+    // Replaced rather than overwritten, so a reader never sees half of one.
+    review_optimize::write_bytes_replacing(path, json)
 }
 
 pub fn now_unix() -> u64 {
