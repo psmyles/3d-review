@@ -6,7 +6,7 @@
 use glam::Vec3;
 use review_model::ModelData;
 
-use crate::scene::SceneVertex;
+use crate::scene::VertexList;
 
 use super::deform::corner_deform;
 use super::hidden::HiddenFilter;
@@ -22,10 +22,10 @@ pub(crate) fn face_normal_lines(
     length_scale: f32,
     color: [f32; 4],
     hidden_nodes: &[u32],
-) -> Vec<SceneVertex> {
+) -> VertexList {
     let triangle_count = model.indices.len() / 3;
     if triangle_count == 0 {
-        return Vec::new();
+        return VertexList::default();
     }
 
     // Sized by the model's own face table — never by the largest `to_face`
@@ -102,7 +102,7 @@ pub(crate) fn face_normal_lines(
         }
     }
 
-    let mut vertices = Vec::with_capacity(face_count * 2);
+    let mut vertices = VertexList::with_capacity(face_count * 2);
     for face_index in 0..face_count {
         let count = counts[face_index];
         if count == 0 {
@@ -147,10 +147,10 @@ pub(crate) fn vertex_normal_lines(
     length_scale: f32,
     color: [f32; 4],
     hidden_nodes: &[u32],
-) -> Vec<SceneVertex> {
+) -> VertexList {
     let normal_length = debug_normal_length(model, length_scale);
     let mut seen = SeenNormals::new(model);
-    let mut vertices = Vec::with_capacity(seen.line_estimate() * 2);
+    let mut vertices = VertexList::with_capacity(seen.line_estimate() * 2);
 
     // A vertex carries no node of its own, so derive a visible-vertex mask from
     // the triangles: a vertex is drawn if any non-hidden triangle references it.
@@ -375,12 +375,12 @@ mod tests {
         let lines = vertex_normal_lines(&model, &lanes, 0.1, [1.0; 4], &[]);
         // Six source vertices, not eight corners.
         assert_eq!(lines.len(), 6 * 2);
-        let mut sources: Vec<u32> = lines.iter().map(|vertex| vertex.deform[0]).collect();
+        let mut sources: Vec<u32> = (0..lines.len()).map(|end| lines.lane(end)[0]).collect();
         sources.sort_unstable();
         sources.dedup();
         assert_eq!(sources, [0, 1, 2, 3, 4, 5]);
-        for pair in lines.chunks(2) {
-            assert_eq!(pair[0].deform, pair[1].deform);
+        for start in (0..lines.len()).step_by(2) {
+            assert_eq!(lines.lane(start), lines.lane(start + 1));
         }
     }
 

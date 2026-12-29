@@ -12,9 +12,10 @@
 //! ends in. The backend leaf still speaks COM `HRESULT`s, so the `windows`
 //! conversions below stay — `cfg(windows)`, since they are that leaf's alone.
 //!
-//! The four variants are the four things a caller can actually distinguish:
+//! The variants are the things a caller can actually distinguish:
 //! creating a resource failed ([`GpuError::Resource`] — with the kind and a label
-//! saying *which* one, since an `HRESULT` alone never did), the caller handed us
+//! saying *which* one, since an `HRESULT` alone never did), it was bigger than one can
+//! be ([`GpuError::TooLarge`]), the caller handed us
 //! something unusable ([`GpuError::InvalidArg`]), the backend refused for a reason
 //! of its own ([`GpuError::Backend`]), or the device is gone
 //! ([`GpuError::DeviceLost`], which is terminal — every later frame fails too).
@@ -72,6 +73,13 @@ pub enum GpuError {
         label: String,
         detail: String,
     },
+    /// A buffer bigger than one can be ([`super::make::MAX_BUFFER_BYTES`]): the model is
+    /// too big for what `label` names.
+    #[error(
+        "the {label} needs {:.1} GB of graphics memory in one piece, and a piece has to be smaller than {:.0} GB",
+        gigabytes(*.bytes), gigabytes(super::make::MAX_BUFFER_BYTES)
+    )]
+    TooLarge { label: String, bytes: usize },
     /// The caller handed `rhi` something it cannot use — a payload larger than the
     /// buffer it is written to, a vertex layout that doesn't match the shader. A
     /// bug on our side, caught before the driver sees it.
@@ -96,6 +104,10 @@ impl GpuError {
     pub(crate) fn invalid_arg(message: impl Into<String>) -> Self {
         Self::InvalidArg(message.into())
     }
+}
+
+fn gigabytes(bytes: usize) -> f64 {
+    bytes as f64 / (1u64 << 30) as f64
 }
 
 /// Turn "sokol handed back an invalid id" into a [`GpuError::Resource`] naming the

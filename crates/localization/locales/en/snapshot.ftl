@@ -12,6 +12,8 @@ snapshot-by-hand = This is the part of review3d-cli that draws, and does nothing
 
 snapshot-no-gpu = There is no graphics device to draw with ({ $reason }). On Linux, Mesa's lavapipe is one that needs no graphics card.
 snapshot-gpu-failed = The graphics device stopped drawing: { $reason }
+# { $reason } says what of it did not fit, and how big that is.
+snapshot-model-too-big = This model is too big to draw: { $reason }
 snapshot-no-frame = The graphics device has no picture to draw on.
 
 ## A model

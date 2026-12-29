@@ -174,6 +174,8 @@ app-notifications-tracy-off-next-launch = Tracy profiling will be off from the n
 ## The graphics device
 
 app-notifications-gpu-scene-failed = Some of the view could not be drawn: { $detail }
+# { $detail } says what of it did not fit, and how big that is.
+app-notifications-gpu-model-too-big = This model is too big for all of it to be drawn: { $detail }
 app-notifications-gpu-ui-failed = UI render failed: { $detail }
 # The title of a card listing the textures the device had no room for, one per line.
 app-notifications-gpu-textures-refused = { $count ->

@@ -33,7 +33,10 @@ pub struct Capture<'a> {
 
 /// What a device that would not draw says, in words.
 fn refused(error: &GpuError) -> String {
-    k::gpu_failed(error.to_string())
+    match error {
+        GpuError::TooLarge { .. } => k::model_too_big(error.to_string()),
+        _ => k::gpu_failed(error.to_string()),
+    }
 }
 
 impl<'a> Capture<'a> {

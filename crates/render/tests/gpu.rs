@@ -14,7 +14,9 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use glam::{Mat4, Vec2, Vec3, Vec4};
 use review_model::{
     LocalTransform, MaterialImportDefaults, MaterialMap, ModelData, NodeKind, SceneNode,
-    TriangleData, Vertex, anim::NodePath, demo_skinned_cube_model,
+    TriangleData, Vertex,
+    anim::{AnimContext, DeformPose, NodePath, deform_corner},
+    demo_skinned_cube_model,
 };
 use review_render::{
     ActiveMaterial, AlphaMode, AntiAliasing, AuditOverlay, CameraProjection, ChannelSelect,
@@ -962,7 +964,7 @@ static PATHS: LazyLock<[NodePath; 1]> = LazyLock::new(|| {
 
 /// Every view that can be refused, under the name its refusal gives it.
 #[rustfmt::skip]
-const REFUSED_VIEWS: [(&str, Room, Without, View); 28] = [
+const REFUSED_VIEWS: [(&str, Room, Without, View); 31] = [
     ("wireframe", Buffers(0), Overlay, View::Look(|look| look.debug.wireframe_overlay = true)),
     ("bounding box", Buffers(0), Overlay, View::Look(|look| look.debug.show_bounding_box = true)),
     ("face normals", Buffers(0), Overlay, View::Look(|look| look.debug.face_normals = true)),
@@ -970,7 +972,9 @@ const REFUSED_VIEWS: [(&str, Room, Without, View); 28] = [
     ("UV seams", Buffers(0), Overlay, View::Look(|look| look.debug.uv_seams = true)),
     ("pivot", Buffers(0), Overlay, View::Look(|look| look.debug.show_pivot = true)),
     ("skeleton", Buffers(0), Overlay, View::Look(|look| look.debug.show_skeleton = true)),
-    ("skeleton outline", Buffers(1), Else, View::Look(|look| look.debug.show_skeleton = true)),
+    // Its vertices fit and the lanes they move by do not: neither is any use alone.
+    ("skeleton", Buffers(1), Overlay, View::Look(|look| look.debug.show_skeleton = true)),
+    ("skeleton outline", Buffers(2), Else, View::Look(|look| look.debug.show_skeleton = true)),
     ("skin weights", Buffers(0), Surface, View::Look(|look| look.debug.active_material = ActiveMaterial::SkinWeights)),
     ("heat map", Buffers(0), Surface, View::Look(|look| look.debug.heat_map = HeatMap::UvStretch { limit: 2.0 })),
     ("vertex colors", Buffers(0), Surface, View::Look(|look| {
@@ -992,7 +996,7 @@ const REFUSED_VIEWS: [(&str, Room, Without, View); 28] = [
     ("collision mesh edges", Buffers(0), Overlay, View::Scene(|scene| SceneFrame { wire_meshes: &[0], ..scene })),
     ("highlighted faces", Buffers(0), Overlay, View::Scene(|scene| SceneFrame { audit: Some(OFFENDERS), ..scene })),
     ("highlighted edges", Buffers(1), Else, View::Scene(|scene| SceneFrame { audit: Some(OFFENDERS), ..scene })),
-    ("highlight dots", Buffers(2), Else, View::Scene(|scene| SceneFrame { audit: Some(OFFENDERS), ..scene })),
+    ("highlight dots", Buffers(3), Else, View::Scene(|scene| SceneFrame { audit: Some(OFFENDERS), ..scene })),
     ("selection", Buffers(0), Overlay, View::Scene(|scene| SceneFrame {
         selection: SelectionView { selection: Selection::Node(0), ..scene.selection },
         ..scene
@@ -1000,14 +1004,16 @@ const REFUSED_VIEWS: [(&str, Room, Without, View); 28] = [
     ("hover", Buffers(0), Overlay, View::Scene(|scene| SceneFrame { hover: Some(0), ..scene })),
     ("visible parts", Buffers(0), Overlay, View::Scene(|scene| SceneFrame { hidden_meshes: &[0], ..scene })),
     ("ghost wireframe", Buffers(0), Else, View::Ghost),
-    ("UV edges", Buffers(0), Else, View::Uv(|uv| uv)),
-    ("UV edges", Buffers(0), Else, View::Split),
-    ("UV islands", Buffers(1), Else, View::Uv(|uv| uv)),
-    ("uv checker quad", Buffers(2), Else, View::Uv(|uv| UvFrame {
+    ("UV points", Buffers(0), Else, View::Uv(|uv| uv)),
+    ("UV points", Buffers(0), Else, View::Split),
+    ("UV edges", Buffers(1), Else, View::Uv(|uv| uv)),
+    ("UV edges", Buffers(1), Else, View::Split),
+    ("UV islands", Buffers(2), Else, View::Uv(|uv| uv)),
+    ("uv checker quad", Buffers(3), Else, View::Uv(|uv| UvFrame {
         background: TexBackground::Checker { cell_px: 8.0 },
         ..uv
     })),
-    ("highlighted UVs", Buffers(2), Else, View::Uv(|uv| UvFrame {
+    ("highlighted UVs", Buffers(3), Else, View::Uv(|uv| UvFrame {
         audit: Some(UvAuditOverlay { revision: 1, fills: OFFENDERS.fills, colors: OFFENDERS.colors }),
         ..uv
     })),
@@ -1222,4 +1228,188 @@ fn the_floor_grid_has_no_end() {
         let edge_on = draw(projection, Vec3::ZERO, 0.0, MsaaSamples::X4, true);
         assert!(ruled(&edge_on, &empty) >= 8, "{projection:?} edge-on");
     }
+}
+
+/// A model in a pose is drawn as one whose corners were moved there: its surface, the
+/// lines and fills that follow it, and the views that look its vertices up. Half the
+/// corners follow the bone and half the part itself, so a vertex that took another's
+/// lane would show.
+#[test]
+fn a_pose_moves_every_view_as_it_moves_the_corners() {
+    const SIZE: usize = 256;
+    let Some(mut stage) = Stage::new(SIZE as u32, SIZE as u32) else {
+        return;
+    };
+    let mut model = demo_skinned_cube_model();
+    let skin = model.skin.as_mut().expect("a skinned cube");
+    for weight in skin.weights.iter_mut().step_by(2) {
+        *weight = 0.0;
+    }
+    model.recompute_bounds();
+    let turn = |angle, offset| Mat4::from_translation(offset) * Mat4::from_rotation_y(angle);
+    let part = turn(-0.1, Vec3::new(0.05, 0.0, 0.0));
+    let bone = turn(0.4, Vec3::new(-0.1, 0.1, 0.0));
+    let pose = DeformPose {
+        palette: vec![part, Mat4::from_translation(Vec3::ONE), bone],
+        shape_weights: Vec::new(),
+    };
+    let context = AnimContext::new(&model);
+    let mut moved = ModelData {
+        skin: None,
+        ..model.clone()
+    };
+    for (corner, vertex) in moved.vertices.iter_mut().enumerate() {
+        (vertex.position, vertex.normal) = deform_corner(&model, &context, &pose, corner);
+    }
+    stage.renderer.set_camera_aspect_ratio(1.0);
+    stage.renderer.camera.yaw = 0.6;
+    stage
+        .renderer
+        .snap_camera_to_bounds(model.bounds.expect("a cube"));
+
+    type Look = (&'static str, fn(&mut SceneLook));
+    let looks: [Look; 7] = [
+        ("shaded", |look| {
+            look.debug.shading_mode = ShadingMode::Shaded
+        }),
+        ("occluded", |look| {
+            look.debug.shading_mode = ShadingMode::Shaded;
+            look.gtao.enabled = true;
+        }),
+        ("wireframe", |look| look.debug.wireframe_overlay = true),
+        ("vertex normals", |look| look.debug.vertex_normals = true),
+        ("vertex colors", |look| {
+            look.debug.active_material = ActiveMaterial::VertexColors;
+            look.debug.vertex_color_mode = VertexColorMode::Red;
+        }),
+        ("overdraw", |look| {
+            look.debug.overdraw = OverdrawView::Layered;
+        }),
+        ("quad overdraw", |look| {
+            look.debug.overdraw = OverdrawView::Quad;
+        }),
+    ];
+    for (name, edit) in looks {
+        stage.look = flat_look();
+        edit(&mut stage.look);
+        let mut draw = |model: &ModelData, revision, pose| {
+            // Selected as well, for the highlight over it.
+            stage
+                .draw(|renderer, frame, look| {
+                    let scene = SceneFrame {
+                        pose,
+                        pose_revision: 1,
+                        selection: SelectionView {
+                            selection: Selection::Node(0),
+                            ..SelectionView::default()
+                        },
+                        ..SceneFrame::new(model, revision, look)
+                    };
+                    renderer.render_scene(frame, &scene)
+                })
+                .unwrap_or_else(|error| panic!("{name}: {error}"))
+        };
+        let expected = draw(&moved, 1, None);
+        let posed = draw(&model, 2, Some(&pose));
+        let at_rest = draw(&model, 2, None);
+        // Pixels that differ by more than rounding does.
+        let apart = |a: &Picture, b: &Picture| {
+            let pairs = a.0.as_chunks::<4>().0.iter().zip(b.0.as_chunks::<4>().0);
+            pairs
+                .filter(|(a, b)| a.iter().zip(*b).any(|(a, b)| a.abs_diff(*b) > 3))
+                .count()
+        };
+        let wrong = apart(&posed, &expected);
+        assert!(wrong < SIZE * SIZE / 1000, "{name}: {wrong} pixels are off");
+        let moved = apart(&posed, &at_rest);
+        assert!(moved > SIZE * SIZE / 100, "{name}: only {moved} moved");
+    }
+}
+
+/// A flat square of `side` by `side` cells facing the camera, laid out over the whole UV
+/// square. Two triangles to a cell, a column of cells after another.
+fn fine_sheet(side: u32) -> ModelData {
+    let across = 0..=side;
+    let mut model = ModelData {
+        vertices: across
+            .clone()
+            .flat_map(|x| across.clone().map(move |y| Vec2::new(x as f32, y as f32)))
+            .map(|corner| {
+                let uv = corner / side as f32;
+                Vertex {
+                    position: uv.extend(0.0),
+                    normal: Vec3::Z,
+                    uv,
+                    tangent: Vec4::new(1.0, 0.0, 0.0, 1.0),
+                    vertex_color: Vec4::ONE,
+                }
+            })
+            .collect(),
+        indices: (0..side)
+            .flat_map(|x| (0..side).map(move |y| x * (side + 1) + y))
+            .flat_map(|low| {
+                let next = low + side + 1;
+                [low, next, next + 1, low, next + 1, low + 1]
+            })
+            .collect(),
+        ..ModelData::default()
+    };
+    model.recompute_bounds();
+    model
+}
+
+/// On a mesh whose edges are a fraction of a pixel long, the wireframe leaves most of
+/// them out and still has no holes, and the UV layout still shows what it highlights.
+#[test]
+fn a_mesh_finer_than_a_pixel_shows_its_wireframe_and_its_highlight() {
+    const SIZE: usize = 128;
+    const CELLS: u32 = 512;
+    let Some(mut stage) = Stage::new(SIZE as u32, SIZE as u32) else {
+        return;
+    };
+    let sheet = fine_sheet(CELLS);
+
+    stage.look.debug.shading_mode = ShadingMode::Wireframe;
+    let wireframe = stage.draw_flat(&sheet);
+    let (rows, _) = wireframe.0.as_chunks::<{ SIZE * 4 }>();
+    let middle: Vec<&[u8; 4]> = rows[SIZE / 4..SIZE * 3 / 4]
+        .iter()
+        .flat_map(|row| &row.as_chunks::<4>().0[SIZE / 4..SIZE * 3 / 4])
+        .collect();
+    let background = &rows[0].as_chunks::<4>().0[0];
+    assert_ne!(middle[0], background, "the sheet is drawn");
+    for pixel in &middle {
+        let off = pixel.iter().zip(middle[0]).map(|(a, b)| a.abs_diff(*b));
+        assert!(off.max() <= Some(2), "a hole: {pixel:?} in {:?}", middle[0]);
+    }
+
+    let mut layout = |audit| {
+        stage
+            .draw(|renderer, frame, _| {
+                let uv = UvFrame {
+                    shading_mode: UvShadingMode::Wire,
+                    audit,
+                    ..uv_frame(&sheet, 1)
+                };
+                renderer.render_uv_scene(frame, &uv)
+            })
+            .expect("the layout draws")
+    };
+    // The left half, whose columns come first.
+    let half: Vec<u32> = (0..CELLS * CELLS).collect();
+    let highlighted = layout(Some(UvAuditOverlay {
+        revision: 1,
+        fills: [&half, &[], &[]],
+        colors: [[1.0, 0.0, 0.0, 1.0]; 3],
+    }));
+    let plain = layout(None);
+    // The edges are blue, so red is the highlight showing through them.
+    let count = |picture: &Picture, channel: usize| {
+        let (pixels, _) = picture.0.as_chunks::<4>();
+        pixels.iter().filter(|pixel| pixel[channel] > 150).count()
+    };
+    let covered = count(&plain, 2);
+    let red = count(&highlighted, 0);
+    assert!(covered > SIZE * SIZE / 4, "the edges are drawn: {covered}");
+    assert!(red * 10 > covered * 4, "{red} of {covered} show it");
 }

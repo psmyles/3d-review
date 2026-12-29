@@ -11,7 +11,7 @@ use review_model::ModelData;
 use super::deform::{corner_deform, node_deform};
 use super::vertex::{push_line, push_line_deformed};
 use crate::AuditOverlay;
-use crate::scene::SceneVertex;
+use crate::scene::VertexList;
 
 /// The overlay's edges and its dots, each as a line list in which every colour's
 /// alpha is scaled by `alpha` — 1 for the solid pass, the overlay's hidden alpha
@@ -21,15 +21,15 @@ pub(crate) fn audit_lines(
     lanes: &[[u32; 4]],
     overlay: &AuditOverlay<'_>,
     alpha: f32,
-) -> (Vec<SceneVertex>, Vec<SceneVertex>) {
+) -> (VertexList, VertexList) {
     let position = |corner: u32| {
         model
             .vertices
             .get(corner as usize)
             .map(|vertex| vertex.position.to_array())
     };
-    let mut edges = Vec::new();
-    let mut dots = Vec::new();
+    let mut edges = VertexList::default();
+    let mut dots = VertexList::default();
     for severity in 0..3 {
         let [r, g, b, _] = overlay.colors[severity];
         let color = [r, g, b, alpha];
@@ -72,6 +72,7 @@ pub(crate) fn audit_lines(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scene::color_bytes;
 
     /// Every audit mark deforms with what it marks: an edge's and a corner
     /// dot's lanes are their corners' own, a point dot follows its node, and a
@@ -93,20 +94,20 @@ mod tests {
         };
         let (edges, dots) = audit_lines(&model, &lanes, &overlay, 0.3);
         assert_eq!(edges.len(), 2);
-        assert_eq!([edges[0].deform, edges[1].deform], [lanes[2], lanes[5]]);
+        assert_eq!([edges.lane(0), edges.lane(1)], [lanes[2], lanes[5]]);
         assert_eq!(dots.len(), 4, "a dot is a zero-length line");
-        assert_eq!(dots[0].deform, lanes[7]);
-        assert_eq!(dots[2].deform, super::super::deform::node_deform(4));
+        assert_eq!(dots.lane(0), lanes[7]);
+        assert_eq!(dots.lane(2), super::super::deform::node_deform(4));
         assert_eq!(dots[2].position, [1.0, 2.0, 3.0]);
         assert!(
             edges
                 .iter()
-                .chain(&dots)
-                .all(|vertex| vertex.vertex_color[3] == 0.3),
+                .chain(dots.iter())
+                .all(|vertex| vertex.color == color_bytes([0.1, 0.2, 0.3, 0.3])),
             "the pass's alpha replaces the fill opacity"
         );
 
         let (_, rigid_dots) = audit_lines(&model, &[], &overlay, 1.0);
-        assert_eq!(rigid_dots[2].deform, super::super::deform::NO_DEFORM);
+        assert_eq!(rigid_dots.lane(2), super::super::deform::NO_DEFORM);
     }
 }

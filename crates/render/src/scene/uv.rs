@@ -13,15 +13,23 @@ use crate::shaders::generated;
 use crate::texture::{DecodedImage, Upload};
 use crate::{TexBackground, TonemapSettings, UvCamera, UvFrame, UvTexture, ViewportBackground};
 
-use super::gpu_types::{SceneUniforms, SceneVertex};
+use super::gpu_types::SceneUniforms;
 
 use super::slot::SlotId;
 
 use super::gpu::SceneGpu;
-use super::line_views::{optional_vertex_buffer, rebuild};
+use super::line_views::{optional_storage_buffer, rebuild};
 use super::targets::{BackbufferRect, TargetSet, TargetSetId};
 use super::uniforms::{OVERLAY_LINE_WIDTH, line_uniforms, post_uniforms, uv_scene_uniforms};
-use crate::geometry::uv_highlight_triangles;
+use super::vertex::SceneVertex;
+use crate::geometry::{UV_EDGE_COLOR, uv_highlight_triangles};
+
+/// How long an edge of the layout has to be on screen, in line widths, to be drawn at its
+/// full strength over a fill, a highlight or a texture. A million triangles in view at
+/// once leave no gap between their edges, and at full strength those hid the islands'
+/// colors and the Aud workspace's highlight whole. At four widths they cover about two
+/// thirds of what is under them, and fade from there.
+const FULL_STRENGTH_EDGE: f32 = 4.0;
 
 impl SceneGpu {
     /// Render the 2D UV viewport (instead of the 3D scene): the background (a flat
@@ -82,19 +90,19 @@ impl SceneGpu {
 
     /// Build (or free) the Aud workspace's UV-space highlight.
     fn sync_uv_audit(&mut self, uv: &UvFrame<'_>) {
-        let key = uv.audit.map(|audit| (audit.revision, uv.channel));
-        let views = &mut self.active.views;
-        if views.uv_audit_baked == key {
+        let key = uv.audit.map(|audit| audit.revision);
+        let layout = &mut self.active.views.uv;
+        if layout.audit_baked == key {
             return;
         }
         let triangles = uv
             .audit
-            .map(|audit| uv_highlight_triangles(uv.model, uv.channel, audit.fills, audit.colors))
+            .map(|audit| uv_highlight_triangles(uv.model, audit.fills, audit.colors))
             .unwrap_or_default();
-        rebuild(&mut views.uv_audit_buf, &mut self.refused, || {
-            optional_vertex_buffer(&triangles, c"highlighted UVs")
+        rebuild(&mut layout.audit, &mut self.refused, || {
+            optional_storage_buffer(&triangles, c"highlighted UVs")
         });
-        views.uv_audit_baked = key;
+        layout.audit_baked = key;
     }
 
     /// Draw the UV view into `targets` and composite it into `dest`: the
@@ -157,46 +165,27 @@ impl SceneGpu {
         }
 
         // Island fill (Shaded / Islands), then the Aud highlight over it, both under
-        // the wireframe. They run `fs_main`, so they bind the full material set even
-        // though the zero-normal branch they take never uses the sampled values.
-        for fill in [
-            &self.active.views.uv_fill_buf,
-            &self.active.views.uv_audit_buf,
-        ]
-        .into_iter()
-        .flatten()
-        {
-            let material = self.materials.fallback();
-            let mut bindings = self.mesh_bindings(self.checker.texture(), material);
-            bindings.mesh_vertices(fill);
-            frame.apply_pipeline(&self.scene.uv_fill);
-            frame.apply_bindings(&bindings);
-            frame.apply_uniforms(generated::UB_SCENE_VS, &uniforms);
-            frame.apply_uniforms(generated::UB_SCENE_FS, &uniforms);
-            frame.apply_uniforms(generated::UB_MATERIAL, material.uniform());
-            frame.draw(0, fill.count());
-        }
+        // the wireframe.
+        self.draw_uv_fills(frame, &uniforms);
 
         // The model's UV edges on top: last in this pass when it is single-sample,
         // else in a single-sample pass of their own over the resolved view. Nothing
         // here is depth-tested against anything (the view is flat), so that pass's
         // depth is simply cleared.
-        let wireframe = self.active.views.uv_wireframe_buf.as_ref();
         if targets.color.sample_count() > 1 {
             frame.end_pass();
-            if let Some(wireframe) = wireframe {
-                frame.begin_resolved_pass(
-                    &[&targets.color, &targets.ambient],
-                    &targets.scratch_depth,
-                    c"uv lines",
-                );
-                self.draw_lines(frame, &self.lines.line, [wireframe], &uniforms, &line);
-                frame.end_pass();
-            }
-        } else {
-            self.draw_lines(frame, &self.lines.line, wireframe, &uniforms, &line);
-            frame.end_pass();
+            frame.begin_resolved_pass(
+                &[&targets.color, &targets.ambient],
+                &targets.scratch_depth,
+                c"uv lines",
+            );
         }
+        let layout = &self.active.views.uv;
+        let covers = layout.fill.is_some() || layout.audit.is_some() || self.uv_picture().is_some();
+        let mut line = line;
+        line.dense[0] = if covers { FULL_STRENGTH_EDGE } else { 0.0 };
+        self.draw_uv_edges(frame, &uniforms, &line, UV_EDGE_COLOR);
+        frame.end_pass();
 
         // Composite: no GTAO (the flat UV viewport has no depth to occlude) and no
         // tone map. The view is a diagram and a picture, not a lit scene: with the
@@ -235,7 +224,7 @@ impl SceneGpu {
         flat.projection_params = [1.0, 0.0, -1.0, 0.0];
         let mut bindings = self.mesh_bindings(self.checker.texture(), material);
         bindings.mesh_vertices(quad);
-        frame.apply_pipeline(&self.scene.uv_fill);
+        frame.apply_pipeline(&self.scene.uv_picture);
         frame.apply_bindings(&bindings);
         frame.apply_uniforms(generated::UB_SCENE_VS, &flat);
         frame.apply_uniforms(generated::UB_SCENE_FS, &flat);
@@ -436,12 +425,11 @@ fn unit_square() -> [SceneVertex; 6] {
 /// A vertex `draw_flat` can draw: a real normal facing the UV camera, so `fs_main`
 /// takes its surface path rather than the overlay one.
 fn flat_vertex(position: [f32; 3], uv: [f32; 2]) -> SceneVertex {
-    SceneVertex {
+    SceneVertex::surface(
         position,
-        normal: [0.0, 0.0, 1.0],
+        [0.0, 0.0, 1.0],
         uv,
-        tangent: [1.0, 0.0, 0.0, 1.0],
-        vertex_color: [1.0; 4],
-        deform: [0; 4],
-    }
+        [1.0, 0.0, 0.0, 1.0],
+        [1.0; 4],
+    )
 }

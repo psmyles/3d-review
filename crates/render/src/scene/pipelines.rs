@@ -18,13 +18,12 @@ use crate::shaders::generated;
 
 /// The `SceneVertex` attribute layout, in `layout(location=…)` order. Pinned to the
 /// struct by the test below and to the shader by `shaders::tests`.
-pub(super) const SCENE_VERTEX_LAYOUT: [VertexFormat; 6] = [
-    VertexFormat::Float3, // position
-    VertexFormat::Float3, // normal
-    VertexFormat::Float2, // uv
-    VertexFormat::Float4, // tangent
-    VertexFormat::Float4, // vertex colour
-    VertexFormat::Uint4,  // deform lane
+pub(super) const SCENE_VERTEX_LAYOUT: [VertexFormat; 5] = [
+    VertexFormat::Float3,  // position
+    VertexFormat::Uint,    // normal
+    VertexFormat::Float2,  // uv
+    VertexFormat::Uint,    // tangent and flags
+    VertexFormat::Ubyte4N, // vertex colour
 ];
 
 /// Slope-scaled depth bias for the mesh: it pushes its surface back so the coplanar
@@ -47,8 +46,11 @@ pub(super) struct ScenePipelineSet {
     pub(super) mesh_double_sided: Pipeline,
     /// The environment background, drawn first behind all geometry.
     pub(super) skybox: Pipeline,
-    /// Flat-colour triangle fill for the UV islands (`fs_main`'s zero-normal overlay
-    /// branch — the same shader as the mesh, filled rather than lined).
+    /// A picture shown as it is: the UV view's texture and checkerboard (the mesh's own
+    /// shader, unlit).
+    pub(super) uv_picture: Pipeline,
+    /// Flat-colour triangles of the UV layout: the islands' fill and the Aud highlight
+    /// (the `uv_fill` program), pulled from the layout's own points.
     pub(super) uv_fill: Pipeline,
     /// Selection-highlight fill: flat highlight colour × its opacity, depth-tested but
     /// not depth-writing, alpha-blended. Doubles as the Opt overlay's x-ray ghost.
@@ -66,8 +68,8 @@ pub(super) struct LinePipelineSet {
     /// The endless floor grid, a fullscreen triangle: tested at the floor's own depth,
     /// which its shader writes.
     pub(super) grid: Pipeline,
-    /// Line overlays (bounding box / normal and seam lines / the UV view's
-    /// edges): depth-tested against the mesh, so lines behind it are occluded.
+    /// Line overlays (bounding box / normal and seam lines): depth-tested against the
+    /// mesh, so lines behind it are occluded.
     pub(super) line: Pipeline,
     /// Always-on-top line variant: the pivot marker and the skeleton outlines, which
     /// live *inside* the mesh and would otherwise be invisible.
@@ -77,6 +79,9 @@ pub(super) struct LinePipelineSet {
     /// uniform, which is what makes a colour change free. Depth behaviour matches
     /// [`Self::line`].
     pub(super) wireframe: Pipeline,
+    /// The UV layout's edges (the `uv_wire` program): [`Self::wireframe`] over the
+    /// layout's points.
+    pub(super) uv_wireframe: Pipeline,
     /// Always-on-top triangle fill, for the skeleton overlay's octahedra. Here rather
     /// than in the scene set because it layers between the line views and the
     /// skeleton's own outlines; its edges are under those outlines, so the lost MSAA
@@ -90,10 +95,12 @@ pub(super) struct LinePipelineSet {
     pub(super) depth_prepass_double_sided: Pipeline,
 }
 
-/// The line programs take no vertex input: `vs_line` / `vs_wire` build their quads
-/// from `gl_VertexIndex` and the storage buffers, the grid its fullscreen triangle. Unculled — a quad's winding depends
-/// on which way its line runs on screen — and alpha-blended, the scene defaults.
-fn line_pipeline(
+/// A pipeline whose program takes no vertex input: `vs_line`, `vs_wire` and `vs_uv_wire`
+/// build their quads and `vs_uv_fill` its triangles from `gl_VertexIndex` and the storage
+/// buffers, the grid its fullscreen triangle. Unculled — a quad's winding depends on
+/// which way its line runs on screen, a UV triangle's on whether it is mirrored — and
+/// alpha-blended, the scene defaults.
+fn pulled_pipeline(
     desc_fn: crate::rhi::shader::ShaderDescFn,
     bytecode: &'static crate::rhi::shader::ShaderBytecode,
     depth: Depth,
@@ -160,16 +167,23 @@ pub(super) fn build_scene_pipelines(sample_count: u32) -> GpuResult<ScenePipelin
     )?;
     // Everything the UV fill draws sits at z = 0, so grid / fill / wireframe layer by
     // draw order rather than by depth.
-    let uv_fill = vertex_pipeline(
+    let uv_picture = vertex_pipeline(
         generated::mesh_shader_desc,
         shader::bytecode!("mesh"),
-        c"uv fill",
+        c"uv picture",
         Topology::Triangles,
         Cull::None,
         Depth::TEST_ONLY,
         DepthBias::default(),
         false,
         sample_count,
+    )?;
+    let uv_fill = pulled_pipeline(
+        generated::uv_fill_shader_desc,
+        shader::bytecode!("uv_fill"),
+        Depth::TEST_ONLY,
+        sample_count,
+        c"uv fill",
     )?;
     let selection = vertex_pipeline(
         generated::selection_shader_desc,
@@ -182,7 +196,7 @@ pub(super) fn build_scene_pipelines(sample_count: u32) -> GpuResult<ScenePipelin
         true,
         sample_count,
     )?;
-    let underlay_line = line_pipeline(
+    let underlay_line = pulled_pipeline(
         generated::line_shader_desc,
         shader::bytecode!("line"),
         Depth::TEST_ONLY,
@@ -207,6 +221,7 @@ pub(super) fn build_scene_pipelines(sample_count: u32) -> GpuResult<ScenePipelin
         mesh,
         mesh_double_sided,
         skybox,
+        uv_picture,
         uv_fill,
         selection,
         underlay_line,
@@ -216,33 +231,40 @@ pub(super) fn build_scene_pipelines(sample_count: u32) -> GpuResult<ScenePipelin
 /// Build every pipeline of the single-sample line pass.
 pub(super) fn build_line_pipelines() -> GpuResult<LinePipelineSet> {
     const SINGLE_SAMPLE: u32 = 1;
-    let grid = line_pipeline(
+    let grid = pulled_pipeline(
         generated::grid_shader_desc,
         shader::bytecode!("grid"),
         Depth::TEST_ONLY,
         SINGLE_SAMPLE,
         c"scene grid",
     )?;
-    let line = line_pipeline(
+    let line = pulled_pipeline(
         generated::line_shader_desc,
         shader::bytecode!("line"),
         Depth::TEST_ONLY,
         SINGLE_SAMPLE,
         c"scene line",
     )?;
-    let line_overlay = line_pipeline(
+    let line_overlay = pulled_pipeline(
         generated::line_shader_desc,
         shader::bytecode!("line"),
         Depth::ALWAYS,
         SINGLE_SAMPLE,
         c"scene line overlay",
     )?;
-    let wireframe = line_pipeline(
+    let wireframe = pulled_pipeline(
         generated::wire_shader_desc,
         shader::bytecode!("wire"),
         Depth::TEST_ONLY,
         SINGLE_SAMPLE,
         c"scene wireframe",
+    )?;
+    let uv_wireframe = pulled_pipeline(
+        generated::uv_wire_shader_desc,
+        shader::bytecode!("uv_wire"),
+        Depth::TEST_ONLY,
+        SINGLE_SAMPLE,
+        c"uv wireframe",
     )?;
     // Double-sided: an octahedron is viewed from every angle as the camera orbits.
     let fill_overlay = vertex_pipeline(
@@ -284,6 +306,7 @@ pub(super) fn build_line_pipelines() -> GpuResult<LinePipelineSet> {
         line,
         line_overlay,
         wireframe,
+        uv_wireframe,
         fill_overlay,
         depth_prepass: depth_prepass(Cull::Back, c"line pass depth")?,
         depth_prepass_double_sided: depth_prepass(Cull::None, c"line pass depth double-sided")?,
@@ -294,26 +317,18 @@ pub(super) fn build_line_pipelines() -> GpuResult<LinePipelineSet> {
 mod tests {
     use super::*;
     use crate::scene::SceneVertex;
-    use std::mem::{offset_of, size_of};
 
     /// Invariant 11: the hand-maintained attribute list must cover exactly the
     /// `#[repr(C)] SceneVertex` — a drifted field order or size would misfeed the
     /// vertex shader with no runtime error.
     ///
     /// Checked per attribute rather than by total stride: the layout is
-    /// `Float3, Float3, Float2, Float4, Float4, Uint4`, so swapping the two `[f32; 3]`
-    /// fields (or the two 16-byte ones) on either side leaves the stride at 80 while
-    /// every affected attribute reads another field's bytes.
+    /// `Float3, Uint, Float2, Uint, Ubyte4N`, so swapping two of the 4-byte fields on
+    /// either side leaves the stride at 32 while both attributes read the other field's
+    /// bytes.
     #[test]
     fn the_scene_vertex_layout_matches_the_struct_fields() {
-        let offsets = [
-            offset_of!(SceneVertex, position),
-            offset_of!(SceneVertex, normal),
-            offset_of!(SceneVertex, uv),
-            offset_of!(SceneVertex, tangent),
-            offset_of!(SceneVertex, vertex_color),
-            offset_of!(SceneVertex, deform),
-        ];
+        let offsets = SceneVertex::FIELD_OFFSETS;
         assert_eq!(
             SCENE_VERTEX_LAYOUT.len(),
             offsets.len(),

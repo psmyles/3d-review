@@ -32,6 +32,6 @@ Most overlays are thrown away the moment you switch them off. The wireframe
 is the one exception: the viewer keeps its edge list, because people flip the
 wireframe on and off constantly, and rebuilding it costs the most on exactly
 the big models where you do that. It is stored compactly, so a model of a
-quarter of a million triangles keeps about 6 MB for it.
+quarter of a million triangles keeps about 3 MB for it.
 
 See also [Shading and review modes](../shading.md).

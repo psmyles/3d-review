@@ -42,7 +42,7 @@ use review_optimize::{
     RemeshTopology, process,
 };
 
-/// A stand-in for the renderer's `SceneVertex` size.
+/// The vertex size the overfetch figure is worked out for.
 const VERTEX_SIZE: usize = 80;
 
 /// The synthetic thin shells: [`shapes::leaves`].

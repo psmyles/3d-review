@@ -23,7 +23,7 @@ use crate::rhi::{Frame, GpuResult};
 use crate::{GhostStyle, OptSceneFrame, OptView, ProcessedModelRef, SceneFrame, UvCamera, UvFrame};
 
 use super::gpu::SceneGpu;
-use super::line_views::{optional_pulled_indices, rebuild};
+use super::line_views::{optional_storage_buffer, rebuild};
 use super::slot::SlotId;
 use super::targets::{BackbufferRect, TargetSetId};
 
@@ -402,11 +402,13 @@ impl SceneGpu {
         if unchanged {
             return;
         }
-        let edges = wireframe_edge_indices(scene.model, scene.hidden_meshes);
+        // Drawn in its bind pose, but listed as the wireframe is: whether it bends is no
+        // part of the key.
+        let edges = wireframe_edge_indices(scene.model, self.active.lanes(), scene.hidden_meshes);
         rebuild(
             &mut self.active.ghost_wireframe_edges,
             &mut self.refused,
-            || optional_pulled_indices(&edges, c"ghost wireframe"),
+            || optional_storage_buffer(&edges, c"ghost wireframe"),
         );
         self.active.ghost_wireframe_baked =
             Some((scene.model_revision, scene.hidden_meshes.to_vec()));

@@ -29,12 +29,10 @@ use super::make;
 pub(crate) enum VertexFormat {
     /// Two `f32` — a position or a UV.
     Float2,
-    /// Three `f32` — a position or a normal.
+    /// Three `f32` — a position.
     Float3,
-    /// Four `f32` — a tangent or a colour.
-    Float4,
-    /// Four `u32` — the `SceneVertex` deform lane.
-    Uint4,
+    /// A `u32` — a packed normal or tangent, which the shader takes apart.
+    Uint,
     /// Four `u8` normalised to 0..1 — a packed colour.
     Ubyte4N,
 }
@@ -45,8 +43,7 @@ impl VertexFormat {
         match self {
             Self::Float2 => 8,
             Self::Float3 => 12,
-            Self::Float4 | Self::Uint4 => 16,
-            Self::Ubyte4N => 4,
+            Self::Uint | Self::Ubyte4N => 4,
         }
     }
 
@@ -54,8 +51,7 @@ impl VertexFormat {
         match self {
             Self::Float2 => sg::VertexFormat::Float2,
             Self::Float3 => sg::VertexFormat::Float3,
-            Self::Float4 => sg::VertexFormat::Float4,
-            Self::Uint4 => sg::VertexFormat::Uint4,
+            Self::Uint => sg::VertexFormat::Uint,
             Self::Ubyte4N => sg::VertexFormat::Ubyte4n,
         }
     }

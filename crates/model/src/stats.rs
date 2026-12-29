@@ -16,7 +16,8 @@ use crate::*;
 /// reports "bytes fetched / vertex buffer size", which describes the asset's
 /// real cost only when given the size an engine would fetch. Here rather than
 /// in `render` so a caller with no renderer - `review3d-cli` - measures the same
-/// figure the viewer shows; `render` pins its own vertex layout against it.
+/// figure the viewer shows. What the viewer draws from is packed smaller, and is no
+/// part of it.
 pub const ENGINE_VERTEX_BYTES: usize = 64;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]

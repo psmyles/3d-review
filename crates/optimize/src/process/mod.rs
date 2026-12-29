@@ -551,7 +551,7 @@ mod tests {
         LodLevel, LodParams, OpKind, ReduceParams, SimplifyAlgorithm, SimplifySettings, WeldParams,
     };
 
-    /// A stand-in for the renderer's `SceneVertex` size in tests.
+    /// The vertex size the overfetch figure is worked out for in tests.
     const VERTEX_SIZE: usize = 48;
 
     fn run(stack: &OptStack) -> ProcessedResult {

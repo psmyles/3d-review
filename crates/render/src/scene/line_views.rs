@@ -11,6 +11,7 @@
 
 use std::ffi::CStr;
 
+use bytemuck::Pod;
 use review_model::{Bounds, ModelData};
 
 use crate::geometry::{
@@ -20,7 +21,6 @@ use crate::geometry::{
     uv_seam_lines, vertex_color_view_vertices, vertex_normal_lines, wireframe_edge_indices,
 };
 use crate::rhi::{GpuError, GpuResult, IndexBuffer, StorageBuffer, VertexBuffer};
-use crate::scene::SceneVertex;
 use crate::selection::{Selection, selection_bounds};
 use crate::{ActiveMaterial, BoundingBoxScope, SceneDebugOptions, ShadingMode, TrajectoryOverlay};
 
@@ -29,6 +29,7 @@ use super::slot::{
     BoundingBoxParams, DerivedViews, NormalParams, PivotParams, SKELETON_FILL_ALPHA,
     SkeletonParams, SkinWeightParams, TrajectoryParams, UvSeamParams,
 };
+use super::vertex::{SceneVertex, SceneVertices, VertexList};
 
 /// Put what `build` makes in `slot`, or leave the slot empty where the device refuses
 /// it.
@@ -58,9 +59,9 @@ pub(super) fn note_refusal(refused: &mut Option<GpuError>, error: GpuError) {
 
 /// Build an optional vertex buffer from `vertices`: `None` for an empty set (sokol
 /// rejects a zero-byte buffer, and the draw is skipped anyway), else an immutable
-/// [`VertexBuffer`]. The build-on-demand fill views (the skeleton's octahedra, the
-/// skin-weight mesh, the UV islands) use this so an off / empty view holds no
-/// allocation. `label` names the view where a refusal is reported.
+/// [`VertexBuffer`]. The views drawn in the mesh's place (the heat maps, the vertex
+/// colours) use this so an off / empty view holds no allocation. `label` names the view
+/// where a refusal is reported.
 pub(super) fn optional_vertex_buffer(
     vertices: &[SceneVertex],
     label: &'static CStr,
@@ -84,39 +85,38 @@ pub(super) fn optional_index_buffer(
     }
 }
 
-/// [`optional_index_buffer`] for a list the vertex shader pulls for itself.
-pub(super) fn optional_pulled_indices(
-    indices: &[u32],
+/// [`optional_vertex_buffer`] for a list the vertex shader pulls for itself.
+pub(super) fn optional_storage_buffer<T: Pod>(
+    elements: &[T],
     label: &'static CStr,
-) -> GpuResult<Option<StorageBuffer<u32>>> {
-    if indices.is_empty() {
+) -> GpuResult<Option<StorageBuffer<T>>> {
+    if elements.is_empty() {
         Ok(None)
     } else {
-        StorageBuffer::immutable(indices, label).map(Some)
+        StorageBuffer::immutable(elements, label).map(Some)
     }
 }
 
 /// How strongly a wire-drawn mesh's edges show where something hides them.
 const WIRE_MESH_HIDDEN_ALPHA: f32 = 0.3;
 
-/// [`optional_vertex_buffer`] for a line list: built
-/// [`VertexBuffer::pullable`], because `vs_line` reads each line's two ends
-/// through a storage view rather than through the input layout.
-pub(super) fn optional_line_buffer(
-    vertices: &[SceneVertex],
+/// [`optional_vertex_buffer`] for a list with deform lanes of its own: the line views
+/// and the skeleton's octahedra.
+pub(super) fn optional_scene_vertices(
+    list: &VertexList,
     label: &'static CStr,
-) -> GpuResult<Option<VertexBuffer>> {
-    if vertices.is_empty() {
+) -> GpuResult<Option<SceneVertices>> {
+    if list.is_empty() {
         Ok(None)
     } else {
-        VertexBuffer::pullable(vertices, label).map(Some)
+        SceneVertices::new(list, list.lanes(), label).map(Some)
     }
 }
 
 /// A normal-line builder: `(model, deform lanes, length scale, color, hidden
 /// nodes)` → line vertices. The face and vertex variants share the shape.
 pub(super) type NormalLineBuilder =
-    fn(&ModelData, &[[u32; 4]], f32, [f32; 4], &[u32]) -> Vec<SceneVertex>;
+    fn(&ModelData, &[[u32; 4]], f32, [f32; 4], &[u32]) -> VertexList;
 
 /// Reconcile one normal-line view (face or vertex normals — the same shape,
 /// differing only in the toggle and `lines` builder): rebuild when on + drifted
@@ -126,7 +126,7 @@ pub(super) type NormalLineBuilder =
 pub(super) fn sync_normal_view(
     model: &ModelData,
     lanes: &[[u32; 4]],
-    buf: &mut Option<VertexBuffer>,
+    buf: &mut Option<SceneVertices>,
     baked: &mut Option<NormalParams>,
     refused: &mut Option<GpuError>,
     label: &'static CStr,
@@ -148,7 +148,7 @@ pub(super) fn sync_normal_view(
     }
     if on {
         let vertices = lines(model, lanes, length, color, hidden);
-        rebuild(buf, refused, || optional_line_buffer(&vertices, label));
+        rebuild(buf, refused, || optional_scene_vertices(&vertices, label));
     } else {
         *buf = None;
     }
@@ -206,11 +206,11 @@ impl SceneGpu {
             debug.wireframe_overlay || matches!(debug.shading_mode, ShadingMode::Wireframe);
         let wireframe_stale = self.active.views.wireframe_baked.as_deref() != Some(hidden_meshes);
         if wireframe_on && wireframe_stale {
-            let edges = wireframe_edge_indices(model, hidden_meshes);
+            let edges = wireframe_edge_indices(model, self.active.lanes(), hidden_meshes);
             rebuild(
                 &mut self.active.views.wireframe_edges,
                 &mut self.refused,
-                || optional_pulled_indices(&edges, c"wireframe"),
+                || optional_storage_buffer(&edges, c"wireframe"),
             );
             self.active.views.wireframe_baked = Some(hidden_meshes.to_vec());
         } else if !wireframe_on && self.active.views.wireframe_edges.is_none() {
@@ -278,7 +278,7 @@ impl SceneGpu {
             rebuild(
                 &mut self.active.views.bounding_box_buf,
                 &mut self.refused,
-                || optional_line_buffer(&lines, c"bounding box"),
+                || optional_scene_vertices(&lines, c"bounding box"),
             );
             self.active.views.bounding_box_baked =
                 debug.show_bounding_box.then(|| BoundingBoxParams {
@@ -348,12 +348,12 @@ impl SceneGpu {
                     hidden_meshes,
                 )
             } else {
-                Vec::new()
+                VertexList::default()
             };
             rebuild(
                 &mut self.active.views.uv_seam_buf,
                 &mut self.refused,
-                || optional_line_buffer(&lines, c"UV seams"),
+                || optional_scene_vertices(&lines, c"UV seams"),
             );
             self.active.views.uv_seam_baked = debug.uv_seams.then(|| UvSeamParams {
                 color: debug.uv_seam_color,
@@ -375,7 +375,7 @@ impl SceneGpu {
                 .map(|params| pivot_lines(params.pivot, params.half))
                 .unwrap_or_default();
             rebuild(&mut self.active.views.pivot_buf, &mut self.refused, || {
-                optional_line_buffer(&lines, c"pivot")
+                optional_scene_vertices(&lines, c"pivot")
             });
             self.active.views.pivot_baked = want_pivot;
         }
@@ -389,7 +389,7 @@ impl SceneGpu {
     /// (invariant 3), so the steady-state shaded view holds nothing.
     ///
     /// Rebuilt on every change of the selected bone set, which is what makes the
-    /// heat map follow the Outliner. That is a full vertex re-upload (~48 bytes
+    /// heat map follow the Outliner. That is a full vertex re-upload (32 bytes
     /// per render vertex); the alternative — a per-vertex weight lookup in the
     /// shader — would need a storage buffer and a capability gate (invariant 4)
     /// to save a cost only paid on an explicit click.
@@ -545,10 +545,10 @@ impl SceneGpu {
         let views = &mut self.active.views;
         let label = c"collision mesh edges";
         rebuild(&mut views.wire_mesh_edges, &mut self.refused, || {
-            optional_line_buffer(&solid, label)
+            optional_scene_vertices(&solid, label)
         });
         rebuild(&mut views.wire_mesh_edges_hidden, &mut self.refused, || {
-            optional_line_buffer(&faint, label)
+            optional_scene_vertices(&faint, label)
         });
         views.wire_mesh_baked = Some((nodes.to_vec(), color));
     }
@@ -610,7 +610,7 @@ impl SceneGpu {
             ),
         ] {
             rebuild(slot, &mut self.refused, || {
-                optional_line_buffer(lines, label)
+                optional_scene_vertices(lines, label)
             });
         }
     }
@@ -678,10 +678,10 @@ impl SceneGpu {
             let outline = skeleton_lines(model, tint, scale);
             let views = &mut self.active.views;
             rebuild(&mut views.skeleton_fill_buf, &mut self.refused, || {
-                optional_vertex_buffer(&fill, c"skeleton")
+                optional_scene_vertices(&fill, c"skeleton")
             });
             rebuild(&mut views.skeleton_line_buf, &mut self.refused, || {
-                optional_line_buffer(&outline, c"skeleton outline")
+                optional_scene_vertices(&outline, c"skeleton outline")
             });
         } else {
             self.active.views.skeleton_fill_buf = None;
@@ -726,13 +726,13 @@ impl SceneGpu {
         let views = &mut self.active.views;
         let label = c"animation curves";
         rebuild(&mut views.trajectory_line_buf, &mut self.refused, || {
-            optional_line_buffer(&geometry.lines, label)
+            optional_scene_vertices(&geometry.lines, label)
         });
         rebuild(&mut views.trajectory_dot_buf, &mut self.refused, || {
-            optional_line_buffer(&geometry.dots, label)
+            optional_scene_vertices(&geometry.dots, label)
         });
         rebuild(&mut views.trajectory_marker_buf, &mut self.refused, || {
-            optional_line_buffer(&geometry.markers, label)
+            optional_scene_vertices(&geometry.markers, label)
         });
         views.trajectory_baked = trajectories.map(TrajectoryParams::of);
     }

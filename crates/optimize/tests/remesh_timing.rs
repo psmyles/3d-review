@@ -22,7 +22,7 @@ use review_optimize::{
     OpKind, OptStack, ProcessInput, RemeshDensity, RemeshParams, RemeshTopology, process,
 };
 
-/// A stand-in for the renderer's `SceneVertex` size.
+/// The vertex size the overfetch figure is worked out for.
 const VERTEX_SIZE: usize = 80;
 
 #[test]

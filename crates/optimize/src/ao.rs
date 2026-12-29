@@ -637,7 +637,7 @@ mod tests {
         assert_eq!(origins[0], Vec3::new(9.0, 9.0, 9.0) + Vec3::Y * scene.bias);
     }
 
-    /// A stand-in for the renderer's `SceneVertex` size in tests.
+    /// The vertex size the overfetch figure is worked out for in tests.
     const VERTEX_SIZE: usize = 48;
 
     fn run_model(model: &ModelData, stack: &OptStack) -> ProcessedResult {

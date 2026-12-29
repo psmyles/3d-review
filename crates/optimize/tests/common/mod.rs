@@ -30,8 +30,8 @@ use review_model::{
 };
 use review_optimize::{OptStack, ProcessInput, ProcessedResult, process};
 
-/// Stand-in for the renderer's `SceneVertex` size (position, normal, uv,
-/// tangent, color). Only the overfetch figure depends on it.
+/// The size of an engine's vertex (position, normal, uv, tangent, color). Only the
+/// overfetch figure depends on it.
 pub const VERTEX_SIZE: usize = 64;
 
 /// A per-test temporary directory under the target dir, removed and recreated so

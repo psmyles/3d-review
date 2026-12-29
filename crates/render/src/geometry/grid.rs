@@ -1,7 +1,7 @@
 //! The 2D UV viewport's 0..1 unit-square grid, which depends on no model. The 3D
 //! view's floor has no geometry: `fs_grid` rules it per pixel.
 
-use crate::scene::SceneVertex;
+use crate::scene::VertexList;
 
 use super::deform::NO_DEFORM;
 use super::vertex::push_line;
@@ -15,9 +15,9 @@ const UV_GRID_CELL_COLOR: [f32; 4] = [0.33, 0.38, 0.42, 0.32];
 /// The 0..1 reference grid for the UV viewport, in UV-plane coordinates
 /// (positions are `(u, v, 0)`). Ten subdivisions per axis plus a stronger
 /// border at 0 and 1, in the 3D floor grid's colors.
-pub(crate) fn uv_grid_lines() -> Vec<SceneVertex> {
+pub(crate) fn uv_grid_lines() -> VertexList {
     const CELLS: i32 = 10;
-    let mut vertices = Vec::with_capacity(((CELLS + 1) * 2 * 2) as usize);
+    let mut vertices = VertexList::with_capacity(((CELLS + 1) * 2 * 2) as usize);
 
     for line in 0..=CELLS {
         let coord = line as f32 / CELLS as f32;

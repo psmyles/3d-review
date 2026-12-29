@@ -192,6 +192,7 @@ impl LineWidths {
                     trajectory.params[2],
                     style.opacity.clamp(0.0, 1.0),
                 ],
+                ..trajectory
             },
             trajectory_dot: line_uniforms(target_size, style.dot_size, scene.pixels_per_point),
             trajectory_marker: line_uniforms(
@@ -227,6 +228,8 @@ pub(super) fn line_uniforms(
             // Opaque: only the animation curves take the user's opacity.
             1.0,
         ],
+        // Only the UV layout's edges have something under them to show.
+        dense: [0.0; 4],
     }
 }
 

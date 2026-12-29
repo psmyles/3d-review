@@ -32,10 +32,28 @@
 
 use sokol::gfx as sg;
 
-use super::error::{GpuResult, ResourceKind, require_valid};
+use super::error::{GpuError, GpuResult, ResourceKind, require_valid};
+
+/// The most one buffer can hold. sokol keeps a buffer's size in a C `int`, and does not
+/// check that it fits: from 2 GB the size reads as negative, and from 4 GB it starts
+/// again from zero, which makes a buffer far shorter than what is drawn from it. Direct3D
+/// 11 stops at 2 GB as well, so a wider number would only help elsewhere.
+pub(crate) const MAX_BUFFER_BYTES: usize = i32::MAX as usize;
+
+/// Refuse a buffer of `bytes`, called `label`, where sokol could not count them.
+fn check_size(bytes: usize, label: &str) -> GpuResult<()> {
+    if bytes <= MAX_BUFFER_BYTES {
+        return Ok(());
+    }
+    Err(GpuError::TooLarge {
+        label: label.to_owned(),
+        bytes,
+    })
+}
 
 /// Create a buffer, or free the failed handle and report why.
 pub(crate) fn buffer(desc: &sg::BufferDesc, label: &str) -> GpuResult<sg::Buffer> {
+    check_size(desc.size, label)?;
     let buffer = sg::make_buffer(desc);
     if let Err(error) = require_valid(sg::query_buffer_state(buffer), ResourceKind::Buffer, label) {
         sg::destroy_buffer(buffer);
@@ -113,4 +131,23 @@ pub(crate) fn pipeline(desc: &sg::PipelineDesc, label: &str) -> GpuResult<sg::Pi
         return Err(error);
     }
     Ok(pipeline)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A size sokol cannot count is refused before sokol sees it, and says how big it is.
+    /// The second would have been made, 4 GB too short.
+    #[test]
+    fn a_buffer_sokol_cannot_count_is_refused() {
+        assert!(check_size(MAX_BUFFER_BYTES, "mesh").is_ok());
+        for (bytes, said) in [(1usize << 31, "2.0 GB"), ((1 << 32) + 4096, "4.0 GB")] {
+            let error = check_size(bytes, "mesh").expect_err("too big");
+            let words = error.to_string();
+            assert!(words.contains("mesh"), "{words}");
+            assert!(words.contains(said), "{words}");
+            assert!(words.contains("smaller than 2 GB"), "{words}");
+        }
+    }
 }

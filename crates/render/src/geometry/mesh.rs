@@ -31,13 +31,15 @@ pub(crate) fn model_mesh<'model>(
         .vertices
         .iter()
         .enumerate()
-        .map(|(index, vertex)| SceneVertex {
-            position: vertex.position.to_array(),
-            normal: vertex.normal.to_array(),
-            uv: model.uv_for_channel(index, channel).to_array(),
-            tangent: vertex.tangent.to_array(),
-            vertex_color: vertex.vertex_color.to_array(),
-            deform: corner_deform(lanes, index),
+        .map(|(index, vertex)| {
+            SceneVertex::surface(
+                vertex.position.to_array(),
+                vertex.normal.to_array(),
+                model.uv_for_channel(index, channel).to_array(),
+                vertex.tangent.to_array(),
+                vertex.vertex_color.to_array(),
+            )
+            .moving(corner_deform(lanes, index))
         })
         .collect();
     let (indices, ranges) = material_draw_ranges(model, tri_key);

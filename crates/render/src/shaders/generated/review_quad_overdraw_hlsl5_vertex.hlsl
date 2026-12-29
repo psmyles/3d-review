@@ -5,6 +5,14 @@ struct PaletteEntry
     float4 r2;
 };
 
+struct DeformLane
+{
+    uint influence_first;
+    uint influence_count;
+    uint morph_first;
+    uint morph_count;
+};
+
 struct MorphEntry
 {
     uint shape;
@@ -32,23 +40,11 @@ struct LineVertex
     float px;
     float py;
     float pz;
-    float nx;
-    float ny;
-    float nz;
+    uint normal;
     float u;
     float v;
-    float tx;
-    float ty;
-    float tz;
-    float tw;
-    float r;
-    float g;
-    float b;
-    float a;
-    uint d0;
-    uint d1;
-    uint d2;
-    uint d3;
+    uint tangent;
+    uint color;
 };
 
 struct LineIndex
@@ -56,11 +52,12 @@ struct LineIndex
     uint index;
 };
 
-ByteAddressBuffer _108 : register(t2);
-ByteAddressBuffer _141 : register(t3);
-ByteAddressBuffer _204 : register(t0);
-ByteAddressBuffer _221 : register(t1);
-ByteAddressBuffer _303 : register(t4);
+ByteAddressBuffer _47 : register(t6);
+ByteAddressBuffer _144 : register(t2);
+ByteAddressBuffer _176 : register(t3);
+ByteAddressBuffer _239 : register(t0);
+ByteAddressBuffer _256 : register(t1);
+ByteAddressBuffer _338 : register(t4);
 cbuffer scene_vs : register(b0)
 {
     row_major float4x4 su_view_projection : packoffset(c0);
@@ -73,7 +70,7 @@ cbuffer scene_vs : register(b0)
     float4 su_selection_color : packoffset(c16);
 };
 
-ByteAddressBuffer _431 : register(t5);
+ByteAddressBuffer _421 : register(t5);
 
 static float4 gl_Position;
 static int gl_VertexIndex;
@@ -94,10 +91,20 @@ struct SPIRV_Cross_Output
     float4 gl_Position : SV_Position;
 };
 
+uint4 deform_lane(uint vertex)
+{
+    DeformLane _53;
+    _53.influence_first = _47.Load(vertex * 16 + 0);
+    _53.influence_count = _47.Load(vertex * 16 + 4);
+    _53.morph_first = _47.Load(vertex * 16 + 8);
+    _53.morph_count = _47.Load(vertex * 16 + 12);
+    return uint4(_53.influence_first, _53.influence_count, _53.morph_first, _53.morph_count);
+}
+
 float3 palette_point(PaletteEntry m, float3 p)
 {
-    float4 _43 = float4(p, 1.0f);
-    return float3(dot(m.r0, _43), dot(m.r1, _43), dot(m.r2, _43));
+    float4 _83 = float4(p, 1.0f);
+    return float3(dot(m.r0, _83), dot(m.r1, _83), dot(m.r2, _83));
 }
 
 float3 palette_direction(PaletteEntry m, float3 v)
@@ -107,21 +114,21 @@ float3 palette_direction(PaletteEntry m, float3 v)
 
 void apply_deform(uint4 lane, inout float3 position, inout float3 normal, inout float3 tangent)
 {
-    bool _88 = dot(normal, normal) > 9.9999999600419720025001879548654e-13f;
+    bool _124 = dot(normal, normal) > 9.9999999600419720025001879548654e-13f;
     for (uint m = 0u; m < lane.w; m++)
     {
-        MorphEntry _116;
-        _116.shape = _108.Load((lane.z + m) * 28 + 0);
-        _116.px = asfloat(_108.Load((lane.z + m) * 28 + 4));
-        _116.py = asfloat(_108.Load((lane.z + m) * 28 + 8));
-        _116.pz = asfloat(_108.Load((lane.z + m) * 28 + 12));
-        _116.nx = asfloat(_108.Load((lane.z + m) * 28 + 16));
-        _116.ny = asfloat(_108.Load((lane.z + m) * 28 + 20));
-        _116.nz = asfloat(_108.Load((lane.z + m) * 28 + 24));
-        position += (float3(_116.px, _116.py, _116.pz) * asfloat(_141.Load(_116.shape * 4 + 0)));
-        if (_88)
+        MorphEntry _152;
+        _152.shape = _144.Load((lane.z + m) * 28 + 0);
+        _152.px = asfloat(_144.Load((lane.z + m) * 28 + 4));
+        _152.py = asfloat(_144.Load((lane.z + m) * 28 + 8));
+        _152.pz = asfloat(_144.Load((lane.z + m) * 28 + 12));
+        _152.nx = asfloat(_144.Load((lane.z + m) * 28 + 16));
+        _152.ny = asfloat(_144.Load((lane.z + m) * 28 + 20));
+        _152.nz = asfloat(_144.Load((lane.z + m) * 28 + 24));
+        position += (float3(_152.px, _152.py, _152.pz) * asfloat(_176.Load(_152.shape * 4 + 0)));
+        if (_124)
         {
-            normal += (float3(_116.nx, _116.ny, _116.nz) * asfloat(_141.Load(_116.shape * 4 + 0)));
+            normal += (float3(_152.nx, _152.ny, _152.nz) * asfloat(_176.Load(_152.shape * 4 + 0)));
         }
     }
     if (lane.y == 0u)
@@ -134,24 +141,24 @@ void apply_deform(uint4 lane, inout float3 position, inout float3 normal, inout 
     float total = 0.0f;
     for (uint i = 0u; i < lane.y; i++)
     {
-        InfluenceEntry _211;
-        _211.entry = _204.Load((lane.x + i) * 8 + 0);
-        _211.weight = asfloat(_204.Load((lane.x + i) * 8 + 4));
-        PaletteEntry _226;
-        _226.r0 = asfloat(_221.Load4(_211.entry * 48 + 0));
-        _226.r1 = asfloat(_221.Load4(_211.entry * 48 + 16));
-        _226.r2 = asfloat(_221.Load4(_211.entry * 48 + 32));
-        PaletteEntry _525 = { _226.r0, _226.r1, _226.r2 };
-        PaletteEntry param = _525;
+        InfluenceEntry _246;
+        _246.entry = _239.Load((lane.x + i) * 8 + 0);
+        _246.weight = asfloat(_239.Load((lane.x + i) * 8 + 4));
+        PaletteEntry _261;
+        _261.r0 = asfloat(_256.Load4(_246.entry * 48 + 0));
+        _261.r1 = asfloat(_256.Load4(_246.entry * 48 + 16));
+        _261.r2 = asfloat(_256.Load4(_246.entry * 48 + 32));
+        PaletteEntry _522 = { _261.r0, _261.r1, _261.r2 };
+        PaletteEntry param = _522;
         float3 param_1 = position;
-        blended_position += (palette_point(param, param_1) * _211.weight);
-        PaletteEntry param_2 = _525;
+        blended_position += (palette_point(param, param_1) * _246.weight);
+        PaletteEntry param_2 = _522;
         float3 param_3 = normal;
-        blended_normal += (palette_direction(param_2, param_3) * _211.weight);
-        PaletteEntry param_4 = _525;
+        blended_normal += (palette_direction(param_2, param_3) * _246.weight);
+        PaletteEntry param_4 = _522;
         float3 param_5 = tangent;
-        blended_tangent += (palette_direction(param_4, param_5) * _211.weight);
-        total += _211.weight;
+        blended_tangent += (palette_direction(param_4, param_5) * _246.weight);
+        total += _246.weight;
     }
     if (total <= 0.0f)
     {
@@ -159,10 +166,10 @@ void apply_deform(uint4 lane, inout float3 position, inout float3 normal, inout 
     }
     if (abs(total - 1.0f) > 9.9999999747524270787835121154785e-07f)
     {
-        float _283 = 1.0f / total;
-        blended_position *= _283;
-        blended_normal *= _283;
-        blended_tangent *= _283;
+        float _318 = 1.0f / total;
+        blended_position *= _318;
+        blended_normal *= _318;
+        blended_tangent *= _318;
     }
     position = blended_position;
     normal = blended_normal;
@@ -171,76 +178,69 @@ void apply_deform(uint4 lane, inout float3 position, inout float3 normal, inout 
 
 float3 line_corner_position(uint vertex)
 {
-    LineVertex _307;
-    _307.px = asfloat(_303.Load(vertex * 80 + 0));
-    _307.py = asfloat(_303.Load(vertex * 80 + 4));
-    _307.pz = asfloat(_303.Load(vertex * 80 + 8));
-    _307.nx = asfloat(_303.Load(vertex * 80 + 12));
-    _307.ny = asfloat(_303.Load(vertex * 80 + 16));
-    _307.nz = asfloat(_303.Load(vertex * 80 + 20));
-    _307.u = asfloat(_303.Load(vertex * 80 + 24));
-    _307.v = asfloat(_303.Load(vertex * 80 + 28));
-    _307.tx = asfloat(_303.Load(vertex * 80 + 32));
-    _307.ty = asfloat(_303.Load(vertex * 80 + 36));
-    _307.tz = asfloat(_303.Load(vertex * 80 + 40));
-    _307.tw = asfloat(_303.Load(vertex * 80 + 44));
-    _307.r = asfloat(_303.Load(vertex * 80 + 48));
-    _307.g = asfloat(_303.Load(vertex * 80 + 52));
-    _307.b = asfloat(_303.Load(vertex * 80 + 56));
-    _307.a = asfloat(_303.Load(vertex * 80 + 60));
-    _307.d0 = _303.Load(vertex * 80 + 64);
-    _307.d1 = _303.Load(vertex * 80 + 68);
-    _307.d2 = _303.Load(vertex * 80 + 72);
-    _307.d3 = _303.Load(vertex * 80 + 76);
-    float3 position = float3(_307.px, _307.py, _307.pz);
-    bool _386 = su_camera_position.w > 0.5f;
-    bool _395;
-    if (_386)
+    LineVertex _342;
+    _342.px = asfloat(_338.Load(vertex * 32 + 0));
+    _342.py = asfloat(_338.Load(vertex * 32 + 4));
+    _342.pz = asfloat(_338.Load(vertex * 32 + 8));
+    _342.normal = _338.Load(vertex * 32 + 12);
+    _342.u = asfloat(_338.Load(vertex * 32 + 16));
+    _342.v = asfloat(_338.Load(vertex * 32 + 20));
+    _342.tangent = _338.Load(vertex * 32 + 24);
+    _342.color = _338.Load(vertex * 32 + 28);
+    float3 position = float3(_342.px, _342.py, _342.pz);
+    bool _375 = su_camera_position.w > 0.5f;
+    bool _383;
+    if (_375)
     {
-        _395 = (_307.d1 | _307.d3) != 0u;
+        _383 = (_342.tangent & 536870912u) != 0u;
     }
     else
     {
-        _395 = _386;
+        _383 = _375;
     }
-    if (_395)
+    if (_383)
     {
-        uint4 param = uint4(_307.d0, _307.d1, _307.d2, _307.d3);
-        float3 param_1 = position;
-        float3 param_2 = 0.0f.xxx;
-        float3 param_3 = 0.0f.xxx;
-        apply_deform(param, param_1, param_2, param_3);
-        position = param_1;
+        float3 normal = 0.0f.xxx;
+        float3 tangent = 0.0f.xxx;
+        uint param = vertex;
+        uint4 param_1 = deform_lane(param);
+        float3 param_2 = position;
+        float3 param_3 = normal;
+        float3 param_4 = tangent;
+        apply_deform(param_1, param_2, param_3, param_4);
+        position = param_2;
+        normal = param_3;
+        tangent = param_4;
     }
     return position;
 }
 
 void vert_main()
 {
-    uint _419 = uint(gl_VertexIndex);
-    uint _422 = _419 / 3u;
-    uint _433 = 3u * _422;
-    uint param = _431.Load(_433 * 4 + 0);
-    float4 _443 = mul(float4(line_corner_position(param), 1.0f), su_view_projection);
-    uint param_1 = _431.Load((_433 + 1u) * 4 + 0);
-    float4 _458 = mul(float4(line_corner_position(param_1), 1.0f), su_view_projection);
-    uint param_2 = _431.Load((_433 + 2u) * 4 + 0);
-    float4 _473 = mul(float4(line_corner_position(param_2), 1.0f), su_view_projection);
-    uint _478 = _419 - (_422 * 3u);
-    float4 _485;
-    if (_478 == 0u)
+    uint _409 = uint(gl_VertexIndex);
+    uint _412 = _409 / 3u;
+    uint _423 = 3u * _412;
+    uint param = _421.Load(_423 * 4 + 0);
+    float4 _433 = mul(float4(line_corner_position(param), 1.0f), su_view_projection);
+    uint param_1 = _421.Load((_423 + 1u) * 4 + 0);
+    float4 _448 = mul(float4(line_corner_position(param_1), 1.0f), su_view_projection);
+    uint param_2 = _421.Load((_423 + 2u) * 4 + 0);
+    float4 _463 = mul(float4(line_corner_position(param_2), 1.0f), su_view_projection);
+    uint _468 = _409 - (_412 * 3u);
+    float4 _475;
+    if (_468 == 0u)
     {
-        _485 = _443;
+        _475 = _433;
     }
     else
     {
-        bool4 _495 = (_478 == 1u).xxxx;
-        _485 = float4(_495.x ? _458.x : _473.x, _495.y ? _458.y : _473.y, _495.z ? _458.z : _473.z, _495.w ? _458.w : _473.w);
+        bool4 _485 = (_468 == 1u).xxxx;
+        _475 = float4(_485.x ? _448.x : _463.x, _485.y ? _448.y : _463.y, _485.z ? _448.z : _463.z, _485.w ? _448.w : _463.w);
     }
-    gl_Position = _485;
-    v_corner_a = _443.xyw;
-    v_corner_b = _458.xyw;
-    v_corner_c = _473.xyw;
+    gl_Position = _475;
+    v_corner_a = _433.xyw;
+    v_corner_b = _448.xyw;
+    v_corner_c = _463.xyw;
 }
 
 SPIRV_Cross_Output main(SPIRV_Cross_Input stage_input)

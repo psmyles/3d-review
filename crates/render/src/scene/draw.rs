@@ -4,7 +4,6 @@
 use crate::material::{MaterialDrawRange, MaterialEntry};
 use crate::rhi::{
     Bindings, ColorTarget, Frame, IndexBuffer, Pipeline, StorageBuffer, SwapchainJob, Texture,
-    VertexBuffer,
 };
 use crate::shaders::generated;
 use crate::{SceneFrame, ShadingMode};
@@ -15,9 +14,12 @@ use super::gpu_types::{LineUniforms, PostUniforms, SceneUniforms};
 use super::gpu::FULLSCREEN_VERTICES;
 use super::gpu::SceneGpu;
 use super::targets::{BackbufferRect, TargetSet};
+use super::vertex::SceneVertices;
 
 /// Vertices a line program draws per line: two triangles.
 const VERTICES_PER_LINE: usize = 6;
+/// Corner indices per edge in an edge list.
+const INDICES_PER_EDGE: usize = 2;
 
 impl SceneGpu {
     /// The bindings a draw running `fs_main` needs: the checker, the four IBL maps,
@@ -71,14 +73,14 @@ impl SceneGpu {
     pub(super) fn draw_clipped_ranges(
         &self,
         frame: &mut Frame<'_>,
-        vertices: &VertexBuffer,
+        vertices: &SceneVertices,
         indices: &IndexBuffer,
         ranges: &[MaterialDrawRange],
     ) {
         for range in ranges {
             let material = self.materials.entry(range.material);
             let mut bindings = self.clip_bindings(material);
-            bindings.mesh_vertices(vertices);
+            vertices.bind(&mut bindings);
             bindings.mesh_indices(indices);
             frame.apply_bindings(&bindings);
             frame.apply_uniforms(generated::UB_MATERIAL, material.uniform());
@@ -86,8 +88,9 @@ impl SceneGpu {
         }
     }
 
-    /// Fill the four deform slots: the dummies first, then whatever real tables the
-    /// active model has over the top.
+    /// Fill the five deform slots: the dummies first, then whatever real tables the
+    /// active model has over the top. The lanes are the vertices' own, which bind them
+    /// ([`SceneVertices::bind`]).
     pub(super) fn bind_deform(&self, bindings: &mut Bindings) {
         self.dummies.bind(bindings);
         if let Some(deform) = self.active_deform() {
@@ -163,7 +166,7 @@ impl SceneGpu {
         };
         if let Some(indices) = indices {
             let mut bindings = self.line_bindings();
-            bindings.mesh_vertices(&mesh.vertices);
+            mesh.vertices.bind(&mut bindings);
             bindings.mesh_indices(indices);
             frame.apply_pipeline(&self.scene.selection);
             frame.apply_bindings(&bindings);
@@ -187,14 +190,14 @@ impl SceneGpu {
         &self,
         frame: &mut Frame<'_>,
         indices: &IndexBuffer,
-        vertices: &VertexBuffer,
+        vertices: &SceneVertices,
         uniforms: &SceneUniforms,
         color: [f32; 4],
     ) {
         let mut fill_uniforms = *uniforms;
         fill_uniforms.selection_color = color;
         let mut bindings = self.line_bindings();
-        bindings.mesh_vertices(vertices);
+        vertices.bind(&mut bindings);
         bindings.mesh_indices(indices);
         frame.apply_pipeline(&self.scene.selection);
         frame.apply_bindings(&bindings);
@@ -276,16 +279,13 @@ impl SceneGpu {
     fn draw_edges(
         &self,
         frame: &mut Frame<'_>,
-        vertices: &VertexBuffer,
+        vertices: &SceneVertices,
         edges: &StorageBuffer<u32>,
         uniforms: &SceneUniforms,
         line: &LineUniforms,
     ) {
-        /// Two corner indices per edge in the list.
-        const INDICES_PER_EDGE: usize = 2;
-
         let mut bindings = self.line_bindings();
-        if !bindings.pulled_vertices(generated::VIEW_LINE_VERTICES, vertices) {
+        if !vertices.bind_pulled(&mut bindings) {
             return;
         }
         bindings.storage(generated::VIEW_LINE_INDICES, edges);
@@ -298,13 +298,58 @@ impl SceneGpu {
         frame.draw(0, edges.capacity() / INDICES_PER_EDGE * VERTICES_PER_LINE);
     }
 
+    /// Draw the UV layout's edges: [`Self::draw_edges`] on the UV plane, their ends
+    /// pulled from the layout's own points. `uniforms` frame it.
+    pub(super) fn draw_uv_edges(
+        &self,
+        frame: &mut Frame<'_>,
+        uniforms: &SceneUniforms,
+        line: &LineUniforms,
+        color: [f32; 4],
+    ) {
+        let layout = &self.active.views.uv;
+        let (Some(points), Some(edges)) = (&layout.points, &layout.edges) else {
+            return;
+        };
+        let mut wire_scene = *uniforms;
+        wire_scene.selection_color = color;
+        let mut bindings = Bindings::new();
+        bindings.storage(generated::VIEW_UV_POINTS, points);
+        bindings.storage(generated::VIEW_LINE_INDICES, edges);
+        frame.apply_pipeline(&self.lines.uv_wireframe);
+        frame.apply_bindings(&bindings);
+        frame.apply_uniforms(generated::UB_SCENE_VS, &wire_scene);
+        frame.apply_uniforms(generated::UB_LINE_PARAMS, line);
+        frame.draw(0, edges.capacity() / INDICES_PER_EDGE * VERTICES_PER_LINE);
+    }
+
+    /// Fill the UV layout's triangles, then the Aud highlight's over them.
+    pub(super) fn draw_uv_fills(&self, frame: &mut Frame<'_>, uniforms: &SceneUniforms) {
+        /// Vertices the program draws per triangle.
+        const VERTICES_PER_TRIANGLE: usize = 3;
+
+        let layout = &self.active.views.uv;
+        let Some(points) = &layout.points else {
+            return;
+        };
+        for triangles in [&layout.fill, &layout.audit].into_iter().flatten() {
+            let mut bindings = Bindings::new();
+            bindings.storage(generated::VIEW_UV_POINTS, points);
+            bindings.storage(generated::VIEW_UV_TRIANGLES, triangles);
+            frame.apply_pipeline(&self.scene.uv_fill);
+            frame.apply_bindings(&bindings);
+            frame.apply_uniforms(generated::UB_SCENE_VS, uniforms);
+            frame.draw(0, triangles.capacity() * VERTICES_PER_TRIANGLE);
+        }
+    }
+
     /// Draw a set of line lists through one line pipeline. They share everything but
     /// the vertex buffer, so the pipeline and the uniforms are applied once.
     pub(super) fn draw_lines<'b>(
         &self,
         frame: &mut Frame<'_>,
         pipeline: &Pipeline,
-        buffers: impl IntoIterator<Item = &'b VertexBuffer>,
+        buffers: impl IntoIterator<Item = &'b SceneVertices>,
         uniforms: &SceneUniforms,
         line: &LineUniforms,
     ) {
@@ -324,7 +369,7 @@ impl SceneGpu {
         frame.apply_uniforms(generated::UB_LINE_PARAMS, line);
         for buffer in buffers {
             let mut bindings = self.line_bindings();
-            if !bindings.pulled_vertices(generated::VIEW_LINE_VERTICES, buffer) {
+            if !buffer.bind_pulled(&mut bindings) {
                 continue;
             }
             frame.apply_bindings(&bindings);

@@ -17,15 +17,16 @@
 use review_model::ModelData;
 
 use crate::geometry::deform::DeformLayout;
-use crate::geometry::{UvNodeScope, model_mesh, uv_fill_triangles, uv_wireframe_lines};
+use crate::geometry::{UvNodeScope, model_mesh, uv_edge_indices, uv_fill_triangles, uv_points};
 use crate::material::build_part_key;
-use crate::rhi::{GpuResult, IndexBuffer, VertexBuffer};
+use crate::rhi::{GpuResult, IndexBuffer};
 use crate::{MaterialMode, UvShadingMode};
 
 use super::deform_gpu::DeformGpu;
 use super::gpu::SceneGpu;
-use super::line_views::{optional_line_buffer, optional_vertex_buffer, rebuild};
-use super::slot::{MeshBuffers, NO_MODEL, UvViewParams};
+use super::line_views::{optional_storage_buffer, rebuild};
+use super::slot::{MeshBuffers, NO_MODEL, UvLayout, UvViewParams};
+use super::vertex::SceneVertices;
 
 /// How opaque the UV island fill is over a texture: enough to read the islands
 /// by, little enough to see the image they cover.
@@ -35,32 +36,26 @@ impl SceneGpu {
     /// Free both slots' UV viewport buffers (invariant 3) — this frame is a 3D one,
     /// so nothing draws them.
     ///
-    /// The pair is the counterpart to [`Self::sync_uv_view`]'s build arm, and the
-    /// only derived view whose builder is reached from a *different* entry point
-    /// than the 3D `sync_frame`: without a free arm here one visit to the UV tab
-    /// left a full-model edge list (two 64-byte vertices per UV edge — tens of
-    /// megabytes on a real asset) plus its island fill resident for the rest of the
-    /// session, since the bake keys alone are only invalidated by a model swap.
+    /// The counterpart to [`Self::sync_uv_view`]'s build arm, and the only derived view
+    /// whose builder is reached from a *different* entry point than the 3D
+    /// `sync_frame`: without a free arm here one visit to the UV tab left the whole
+    /// layout resident for the rest of the session, since the bake keys alone are only
+    /// invalidated by a model swap.
     pub(crate) fn release_uv_views(&mut self) {
         for slot in [&mut self.active, &mut self.idle] {
-            slot.views.uv_wireframe_buf = None;
-            slot.views.uv_wireframe_baked = None;
-            slot.views.uv_fill_buf = None;
-            slot.views.uv_fill_baked = None;
-            slot.views.uv_audit_buf = None;
-            slot.views.uv_audit_baked = None;
+            slot.views.uv = UvLayout::default();
         }
         // What was refused holds no memory, and is still not news on the next visit.
         self.uv_texture.take_if(|texture| !texture.is_refused());
         self.uv_checker = None;
     }
 
-    /// Build-on-demand for the UV viewport's derived buffers (invariant 3): the
-    /// wireframe is rebuilt only when the model / channel / laid-out nodes change;
-    /// the island fill when those or the shading mode change, and freed in Wire
-    /// mode — so panning/zooming rebuilds nothing. Both compare against the
-    /// borrowed inputs, so a steady frame allocates nothing. Leaving the viewport
-    /// frees both, in [`Self::release_uv_views`].
+    /// Build-on-demand for the UV viewport's layout (invariant 3): where the corners lie
+    /// is uploaded again only when the model or the channel changes; the edges when
+    /// those or the laid-out nodes do; the island fill when any of that or the shading
+    /// mode does, and freed in Wire mode — so panning/zooming rebuilds nothing. All
+    /// compare against the borrowed inputs, so a steady frame allocates nothing.
+    /// Leaving the viewport frees everything, in [`Self::release_uv_views`].
     ///
     /// `selected` is the Outliner's node selection (sorted; empty for none) and
     /// `hidden` its hidden meshes: the view lays out the selection when there is
@@ -77,12 +72,13 @@ impl SceneGpu {
         hidden: &[u32],
         dimmed: bool,
     ) {
-        let views = &mut self.active.views;
-        let wireframe_current = views
-            .uv_wireframe_baked
+        let layout = &mut self.active.views.uv;
+        let points_current = layout.points_baked == Some((model_revision, channel));
+        let edges_current = layout
+            .edges_baked
             .as_ref()
             .is_some_and(|params| params.matches(model_revision, channel, selected, hidden));
-        let fill_current = match (shading_mode, &views.uv_fill_baked) {
+        let fill_current = match (shading_mode, &layout.fill_baked) {
             (UvShadingMode::Wire, baked) => baked.is_none(),
             (mode, Some((params, baked_mode, baked_dimmed))) => {
                 *baked_mode == mode
@@ -91,7 +87,7 @@ impl SceneGpu {
             }
             (_, None) => false,
         };
-        if wireframe_current && fill_current {
+        if points_current && edges_current && fill_current {
             return;
         }
 
@@ -102,12 +98,21 @@ impl SceneGpu {
             selected: selected.to_vec(),
             hidden: hidden.to_vec(),
         };
-        if !wireframe_current {
-            let edges = uv_wireframe_lines(model, channel, &scope);
-            rebuild(&mut views.uv_wireframe_buf, &mut self.refused, || {
-                optional_line_buffer(&edges, c"UV edges")
-            });
-            views.uv_wireframe_baked = Some(params());
+        if !(points_current && edges_current) {
+            let points = uv_points(model, channel);
+            if !points_current {
+                rebuild(&mut layout.points, &mut self.refused, || {
+                    optional_storage_buffer(&points, c"UV points")
+                });
+                layout.points_baked = Some((model_revision, channel));
+            }
+            if !edges_current {
+                let edges = uv_edge_indices(model, &points, &scope);
+                rebuild(&mut layout.edges, &mut self.refused, || {
+                    optional_storage_buffer(&edges, c"UV edges")
+                });
+                layout.edges_baked = Some(params());
+            }
         }
         if !fill_current {
             let opacity = if dimmed {
@@ -120,10 +125,10 @@ impl SceneGpu {
                 UvShadingMode::Shaded => uv_fill_triangles(model, channel, false, opacity, &scope),
                 UvShadingMode::Islands => uv_fill_triangles(model, channel, true, opacity, &scope),
             };
-            rebuild(&mut views.uv_fill_buf, &mut self.refused, || {
-                optional_vertex_buffer(&fill, c"UV islands")
+            rebuild(&mut layout.fill, &mut self.refused, || {
+                optional_storage_buffer(&fill, c"UV islands")
             });
-            views.uv_fill_baked = match shading_mode {
+            layout.fill_baked = match shading_mode {
                 UvShadingMode::Wire => None,
                 mode => Some((params(), mode, dimmed)),
             };
@@ -226,8 +231,7 @@ impl SceneGpu {
         let (vertices, indices, ranges) = model_mesh(model, self.active.lanes(), uv_channel, key);
         if !indices.is_empty() {
             self.active.mesh = Some(MeshBuffers {
-                // Pullable, so the wireframe reads these bytes rather than a copy.
-                vertices: VertexBuffer::pullable(&vertices, c"mesh")?,
+                vertices: SceneVertices::new(&vertices, self.active.lanes(), c"mesh")?,
                 indices: IndexBuffer::new(&indices, c"mesh")?,
                 ranges,
             });

@@ -1,35 +1,30 @@
-//! The 3D debug line views: the wireframe traced over original polygons, the
-//! bounding box, the face/vertex normal lines and the UV-seam edges — each able
-//! to skip an Outliner-hidden mesh via the per-triangle node info.
+//! The model wireframe, and the edges of the parts drawn as nothing else.
 //!
 //! The pivot and bounding box are in [`super::markers`], the normal lines in
-//! [`super::normal_lines`] and the seam view in [`super::uv_seams`]; what is left
-//! here is the model wireframe.
+//! [`super::normal_lines`] and the seam view in [`super::uv_seams`].
 
 use review_model::ModelData;
 
 use super::deform::corner_deform;
+use super::edges::{for_each_edge, shared_edge_list};
 use super::hidden::HiddenFilter;
 use super::vertex::push_line_deformed;
-use crate::scene::SceneVertex;
+use crate::scene::VertexList;
 
 /// The model wireframe: each *original* polygon's edges (quads stay quads, n-gons
 /// stay n-gons — not the triangulated diagonals, which a viewer must not show as
-/// real edges; Maya/Blender don't), as a **`LineList` index buffer over the
-/// mesh's own vertex buffer**.
+/// real edges; Maya/Blender don't), as a **list of the mesh's own corners**, two for
+/// each edge and an edge faces share once ([`shared_edge_list`]).
 ///
-/// The import bridge lays out each face's corners as a contiguous run of
-/// vertices, so a `TopologyFace` is the closed loop over the `index_count`
-/// vertices starting at `first_index`. Faces owned by an Outliner-hidden mesh are
-/// skipped (their edges disappear with the mesh); a model that somehow arrives
-/// without face topology falls back to triangle edges.
+/// Faces owned by an Outliner-hidden mesh are skipped (their edges disappear with the
+/// mesh); a model that somehow arrives without face topology falls back to triangle
+/// edges.
 ///
-/// Indices, not a fresh vertex stream, because this is invariant 1 exactly:
-/// a derived view indexes *into* the shared geometry. Two `u32` corner indices
-/// per edge is 8 bytes where two 80-byte `SceneVertex`es were 160 — the 20×
-/// that makes the wireframe cheap enough to build without a visible hitch, and
-/// cheap enough to keep resident across a toggle (see
-/// `DerivedViews::wireframe_index`). It also drops the two things that used to be
+/// Corners, not a fresh vertex stream, because this is invariant 1 exactly:
+/// a derived view indexes *into* the shared geometry. Two `u32`s per edge is 8 bytes
+/// where two `SceneVertex`es are 64 — the 8× that makes the wireframe cheap enough to
+/// build without a visible hitch, and cheap enough to keep resident across a toggle (see
+/// `DerivedViews::wireframe_edges`). It also drops the two things that used to be
 /// baked into every vertex: the deform lane (the mesh corner already carries its
 /// own, so a skinned wireframe follows the skin for free) and the colour, which
 /// moves to the `selection_color` uniform — so dragging the wireframe colour
@@ -37,58 +32,19 @@ use crate::scene::SceneVertex;
 ///
 /// The returned indices address [`ModelData::vertices`] directly, which is
 /// exactly what the mesh vertex buffer holds (`model_mesh` maps it 1:1);
-/// out-of-range corners are dropped per edge.
-pub(crate) fn wireframe_edge_indices(model: &ModelData, hidden_nodes: &[u32]) -> Vec<u32> {
-    let vertex_count = model.vertices.len();
-    let mut indices: Vec<u32> = Vec::with_capacity(model.indices.len() * 2);
-    let mut push_edge = |a: usize, b: usize| {
-        if a < vertex_count && b < vertex_count {
-            indices.push(a as u32);
-            indices.push(b as u32);
-        }
-    };
-
-    if model.faces.is_empty() {
-        // No face table to trace, so fall back to every triangle's three edges:
-        // diagonals included, and an edge two triangles share listed twice.
-        let hidden = HiddenFilter::new(model, hidden_nodes);
-        for (triangle_index, triangle) in model.indices.as_chunks::<3>().0.iter().enumerate() {
-            if hidden.is_hidden(triangle_index) {
-                continue;
-            }
-            let [a, b, c] = [
-                triangle[0] as usize,
-                triangle[1] as usize,
-                triangle[2] as usize,
-            ];
-            push_edge(a, b);
-            push_edge(b, c);
-            push_edge(c, a);
-        }
-        return indices;
-    }
-
+/// out-of-range corners are dropped per edge. `lanes` are those corners' own: two
+/// faces whose corners deform apart each keep their edge, or one of them would lose it
+/// as the pose opens the seam between them.
+pub(crate) fn wireframe_edge_indices(
+    model: &ModelData,
+    lanes: &[[u32; 4]],
+    hidden_nodes: &[u32],
+) -> Vec<u32> {
     let hidden = HiddenFilter::new(model, hidden_nodes);
-    let face_node = hidden.is_active().then(|| model.face_nodes()).flatten();
-    for (face_index, face) in model.faces.iter().enumerate() {
-        if let Some(map) = face_node.as_ref()
-            && map
-                .get(face_index)
-                .is_some_and(|node| hidden.contains_node(*node))
-        {
-            continue;
-        }
-        let count = face.index_count as usize;
-        if count < 2 {
-            continue;
-        }
-        let first = face.first_index as usize;
-        for corner in 0..count {
-            push_edge(first + corner, first + (corner + 1) % count);
-        }
-    }
-
-    indices
+    let is_hidden = |node| hidden.contains_node(node);
+    shared_edge_list(model, hidden.is_active().then_some(&is_hidden), |a, b| {
+        corner_deform(lanes, a as usize) == corner_deform(lanes, b as usize)
+    })
 }
 
 /// The polygon edges of the mesh nodes in `nodes` (sorted), as a line list in
@@ -100,18 +56,16 @@ pub(crate) fn node_edge_lines(
     lanes: &[[u32; 4]],
     nodes: &[u32],
     color: [f32; 4],
-) -> Vec<SceneVertex> {
+) -> VertexList {
     if nodes.is_empty() || model.triangles.node.len() != model.indices.len() / 3 {
-        return Vec::new();
+        return VertexList::default();
     }
-    // Every other node is "hidden" from the edge list.
-    let others: Vec<u32> = (0..model.nodes.len() as u32)
-        .filter(|node| nodes.binary_search(node).is_err())
-        .collect();
-    let edges = wireframe_edge_indices(model, &others);
-    let mut lines = Vec::with_capacity(edges.len());
-    for pair in edges.as_chunks::<2>().0 {
-        let (a, b) = (pair[0] as usize, pair[1] as usize);
+    let mut lines = VertexList::default();
+    // Every other node is left out; a face that names none is not one of theirs.
+    let other_node =
+        |node: u32| (node as usize) < model.nodes.len() && nodes.binary_search(&node).is_err();
+    for_each_edge(model, Some(&other_node), |a, b| {
+        let (a, b) = (a as usize, b as usize);
         push_line_deformed(
             &mut lines,
             model.vertices[a].position.to_array(),
@@ -120,7 +74,7 @@ pub(crate) fn node_edge_lines(
             corner_deform(lanes, a),
             corner_deform(lanes, b),
         );
-    }
+    });
     lines
 }
 
@@ -172,13 +126,16 @@ mod tests {
         };
 
         // Nothing hidden -> all 3 faces, 3 edges each, 2 indices per edge = 18.
-        let all = wireframe_edge_indices(&model, &[]);
+        let all = wireframe_edge_indices(&model, &[], &[]);
         assert_eq!(all.len(), 18);
         // Every index addresses a real vertex of the shared mesh buffer.
         assert!(all.iter().all(|&i| (i as usize) < model.vertices.len()));
         // Hide node 0 -> only face 2 survives (6 indices), and they are its corners.
-        assert_eq!(wireframe_edge_indices(&model, &[0]), vec![6, 7, 7, 8, 8, 6]);
+        assert_eq!(
+            wireframe_edge_indices(&model, &[], &[0]),
+            vec![6, 7, 7, 8, 8, 6]
+        );
         // Hide both nodes -> no edges at all.
-        assert!(wireframe_edge_indices(&model, &[0, 1]).is_empty());
+        assert!(wireframe_edge_indices(&model, &[], &[0, 1]).is_empty());
     }
 }

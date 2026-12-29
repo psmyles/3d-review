@@ -1,11 +1,11 @@
 //! GPU-facing scene data that must stay in lockstep with the shader (invariant
-//! 11): the per-vertex [`SceneVertex`] layout + [`SceneUniforms`] (the `mesh`
-//! program), the line programs' [`LineUniforms`] (`line` / `wire`), the
-//! floor's [`GridUniforms`] (`grid`), the composite
-//! [`PostUniforms`] (`post`), the [`GtaoUniforms`] (`gtao`), and the small
-//! render-option encoders. Every program is generated
-//! from the one source, `crates/render/src/shaders/review.glsl`; the vertex
-//! layout each pipeline declares lives in [`super::pipelines`].
+//! 11): [`SceneUniforms`] (the `mesh` program), the line programs' [`LineUniforms`]
+//! (`line` / `wire` / `uv_wire`), the UV layout's [`UvTriangle`] (`uv_fill`), the
+//! floor's [`GridUniforms`] (`grid`), the composite [`PostUniforms`] (`post`), the
+//! [`GtaoUniforms`] (`gtao`), and the small render-option encoders. The vertex is
+//! [`super::vertex`]'s. Every program is generated from the one source,
+//! `crates/render/src/shaders/review.glsl`; the vertex layout each pipeline declares
+//! lives in [`super::pipelines`].
 //!
 //! Each struct below is pinned two ways: a literal `size_of` and a `size_of`
 //! against **shdc's generated struct** for the same block. The second is what
@@ -22,6 +22,8 @@
 use bytemuck::{Pod, Zeroable};
 
 use crate::shaders::assert_same_layout;
+
+use super::vertex::color_bytes;
 
 use crate::{ActiveMaterial, SceneDebugOptions, ShadingMode, VertexColorMode};
 
@@ -142,7 +144,7 @@ pub(crate) struct SceneUniforms {
     /// vector for the specular highlight / reflection. `w` flags the GPU deform path
     /// (>0.5): the vertex shader then applies the blend-shape deltas and the skinning
     /// palette (storage-buffer bindings 12..15) to every vertex carrying a non-empty
-    /// [`SceneVertex::deform`] lane.
+    /// deform lane ([`super::vertex`]).
     pub(crate) camera_position: [f32; 4],
     /// Image-based lighting: `x` = IBL enabled (>0.5), `y` = intensity, `z` =
     /// show background skybox (>0.5), `w` = prefiltered-cube max mip LOD.
@@ -196,57 +198,49 @@ assert_same_layout!(SceneUniforms => crate::shaders::generated::SceneFs, {
     selection_color => selection_color,
 });
 
-#[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
-pub(crate) struct SceneVertex {
-    pub(crate) position: [f32; 3],
-    pub(crate) normal: [f32; 3],
-    pub(crate) uv: [f32; 2],
-    /// World-space tangent (`xyz`) + handedness sign (`w`), forwarded for normal
-    /// mapping. Zeroed-but-valid (`[1,0,0,1]`) on overlay/line/UV-fill geometry,
-    /// which never samples a normal map.
-    pub(crate) tangent: [f32; 4],
-    /// The DCC vertex-color attribute on the mesh; on overlay/line/UV-fill
-    /// geometry (zero normal) it instead carries the flat color the shader's
-    /// overlay path returns. The material base color / smoothness come from the
-    /// `material` uniform block, not per vertex.
-    pub(crate) vertex_color: [f32; 4],
-    /// The deform lane (`in_deform`, attribute location 5): `x` / `y` = first index +
-    /// count of this vertex's run in the influence buffer (`deform_influences`), `z` /
-    /// `w` = first index + count of its run in the blend-shape delta buffer
-    /// (`morph_deltas`). All zero for geometry that never deforms (grid, bounding box,
-    /// UV islands); a rigid mesh vertex references its node's single-entry run. Built
-    /// by `geometry::deform`.
-    pub(crate) deform: [u32; 4],
-}
-
-// Byte-size lock against the shader's vertex input + `SCENE_VERTEX_LAYOUT` — the
-// per-field pins live in the layout test beside the pipelines.
-const _: () = assert!(std::mem::size_of::<SceneVertex>() == 80);
-// The line programs read vertex buffers a second way, as the `line_vertices` storage
-// buffer (binding 16) — the mesh's own for the wireframe, each line view's for the
-// rest — so the vertex is pinned against that struct too. The shader spells it out as
-// twenty scalars (a `vec3` member would align to 16 under std430 and stride the
-// buffer at 96), so each Rust array is pinned against the first of its scalars.
-const _: () = assert!(
-    std::mem::size_of::<SceneVertex>()
-        == std::mem::size_of::<crate::shaders::generated::Linevertex>()
-);
-assert_same_layout!(SceneVertex => crate::shaders::generated::Linevertex, {
-    position => px,
-    normal => nx,
-    uv => u,
-    tangent => tx,
-    vertex_color => r,
-    deform => d0,
-});
-
 // The wireframe's edge list (the `line_indices` storage buffer, binding 17) uploads
 // as bare `u32` corner indices, two per edge, so the shader's entry must stay one
 // scalar: a second field would stride every index after the first.
 const _: () = assert!(
     std::mem::size_of::<u32>() == std::mem::size_of::<crate::shaders::generated::Lineindex>()
 );
+
+// The UV layout's corners (the `uv_points` storage buffer, binding 18) upload as bare
+// `[u, v]` pairs, so the shader's entry must stay two scalars.
+const _: () = assert!(
+    std::mem::size_of::<[f32; 2]>() == std::mem::size_of::<crate::shaders::generated::Uvpoint>()
+);
+
+/// One filled triangle of the UV layout (the `uv_triangles` storage buffer, binding 19):
+/// its corners in the `uv_points` buffer and the flat colour it is drawn in.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable, Debug, PartialEq)]
+pub(crate) struct UvTriangle {
+    pub(crate) corners: [u32; 3],
+    /// Gamma-space RGBA. The shader reads the four bytes as one `uint`, red lowest,
+    /// which is their order here on the little-endian machines all of this runs on.
+    pub(crate) color: [u8; 4],
+}
+
+impl UvTriangle {
+    /// `color` in 0..1, as every other overlay's is given.
+    pub(crate) fn new(corners: [u32; 3], color: [f32; 4]) -> Self {
+        Self {
+            corners,
+            color: color_bytes(color),
+        }
+    }
+}
+
+const _: () = assert!(std::mem::size_of::<UvTriangle>() == 16);
+const _: () = assert!(
+    std::mem::size_of::<UvTriangle>()
+        == std::mem::size_of::<crate::shaders::generated::Uvtriangle>()
+);
+assert_same_layout!(UvTriangle => crate::shaders::generated::Uvtriangle, {
+    corners => a,
+    color => color,
+});
 
 /// The line programs' own block (`line_params` in `review.glsl`, slot 3): what
 /// widening each line into a screen-space quad needs that [`SceneUniforms`] does not
@@ -258,15 +252,20 @@ pub(crate) struct LineUniforms {
     /// have to be turned back into clip space), `z` = the line's width in pixels,
     /// `w` = its opacity, multiplying the alpha of the colour it is drawn in.
     pub(crate) params: [f32; 4],
+    /// `x` = how long an edge of a wireframe has to be on screen, in line widths, to be
+    /// drawn at its full strength; the shorter fade, for what is under them to show
+    /// through a mesh too dense to see between. 0 fades none.
+    pub(crate) dense: [f32; 4],
 }
 
-const _: () = assert!(std::mem::size_of::<LineUniforms>() == 16);
+const _: () = assert!(std::mem::size_of::<LineUniforms>() == 32);
 const _: () = assert!(
     std::mem::size_of::<LineUniforms>()
         == std::mem::size_of::<crate::shaders::generated::LineParams>()
 );
 assert_same_layout!(LineUniforms => crate::shaders::generated::LineParams, {
     params => params,
+    dense => dense,
 });
 
 /// The floor grid's block (`grid_params` in `review.glsl`, slot 4): the rays its pixels

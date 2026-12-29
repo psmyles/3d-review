@@ -23,7 +23,7 @@
 use glam::Vec3;
 
 use crate::TrajectoryOverlay;
-use crate::scene::SceneVertex;
+use crate::scene::VertexList;
 
 use super::deform::{NO_DEFORM, node_deform};
 use super::vertex::push_line;
@@ -123,11 +123,11 @@ fn node_color(ranks: &[u32], node: u32) -> [f32; 4] {
 #[derive(Default)]
 pub(crate) struct TrajectoryGeometry {
     /// Each shown path, frame to frame.
-    pub(crate) lines: Vec<SceneVertex>,
+    pub(crate) lines: VertexList,
     /// A dot on every frame of each shown path, so the spacing reads as speed.
-    pub(crate) dots: Vec<SceneVertex>,
+    pub(crate) dots: VertexList,
     /// One per shown path, riding its node to the current frame.
-    pub(crate) markers: Vec<SceneVertex>,
+    pub(crate) markers: VertexList,
 }
 
 /// Build the shown paths of `overlay`. `deforms` says whether the model has a
@@ -259,6 +259,7 @@ mod tests {
 
     use super::*;
     use crate::TrajectoryStyle;
+    use crate::scene::color_bytes;
 
     fn model() -> ModelData {
         ModelData {
@@ -326,29 +327,20 @@ mod tests {
             style: TrajectoryStyle::default(),
         };
         let geometry = trajectory_geometry(&model, &overlay, true);
-        assert!(
-            geometry
-                .lines
-                .iter()
-                .chain(&geometry.dots)
-                .all(|vertex| vertex.deform == NO_DEFORM)
-        );
+        let ride = |list: &VertexList, lane| (0..list.len()).all(|end| list.lane(end) == lane);
+        assert!(ride(&geometry.lines, NO_DEFORM));
+        assert!(ride(&geometry.dots, NO_DEFORM));
+        assert!(ride(&geometry.markers, node_deform(2)));
         assert!(
             geometry
                 .markers
                 .iter()
-                .all(|vertex| vertex.deform == node_deform(2)
-                    && vertex.position == [2.0, 0.0, 0.0])
+                .all(|vertex| vertex.position == [2.0, 0.0, 0.0])
         );
 
         // A model with no deform layout has no palette to read.
         let still = trajectory_geometry(&model, &overlay, false);
-        assert!(
-            still
-                .markers
-                .iter()
-                .all(|vertex| vertex.deform == NO_DEFORM)
-        );
+        assert!(ride(&still.markers, NO_DEFORM));
     }
 
     /// A path and its bone share a color, every vertex of the path carries it,
@@ -370,12 +362,12 @@ mod tests {
         assert_ne!(colors[1], colors[2]);
 
         let geometry = trajectory_geometry(&model, &overlay, true);
-        assert_eq!(geometry.lines[0].vertex_color, node_color(&ranks, 1));
+        assert_eq!(geometry.lines[0].color, color_bytes(node_color(&ranks, 1)));
         assert!(
             geometry
                 .lines
                 .iter()
-                .all(|vertex| vertex.normal == [0.0, 0.0, 0.0]),
+                .all(|vertex| vertex.unpacked_normal() == Vec3::ZERO),
             "the overlay sentinel: unlit, and out of the AO"
         );
     }

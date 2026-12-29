@@ -161,8 +161,8 @@ rest.
 ### Every mesh-derived overlay must copy its source corner's `deform` lane
 
 The wireframe, normal lines, heat map and selection highlight deform only because
-their builders take the slot's lanes (`geometry::deform::corner_deform`). A
-builder that pushes `NO_DEFORM` for mesh geometry silently draws the bind pose
+their builders take the slot's lanes (`geometry::deform::corner_deform`) and hand them
+to `VertexList::push`. A builder that pushes `NO_DEFORM` for mesh geometry silently draws the bind pose
 over the skinned mesh.
 
 Static geometry (UV grid, bounding box, pivot, UV) is `NO_DEFORM`; the skeleton
@@ -301,8 +301,8 @@ importer, with a meter Z-up file played on a centimeter Y-up rig.
 GPU struct field order must match the shader's uniform-block and vertex-input
 layouts (invariant 11). The one shader source is
 `crates/render/src/shaders/review.glsl`; update it in lockstep with the
-`#[repr(C)]` `SceneUniforms` / `SceneVertex` structs in `scene/gpu_types.rs`, and
-mind std140's 16-byte block packing.
+`#[repr(C)]` `SceneUniforms` in `scene/gpu_types.rs` and `SceneVertex` in
+`scene/vertex.rs`, and mind std140's 16-byte block packing.
 
 Two things catch a mistake: `fxc /WX` in `build.rs` rejects a broken shader, and
 each struct's `size_of` assertion against **shdc's generated struct** rejects a
@@ -318,11 +318,48 @@ three `vec4` rows, never a `mat3x4`, because matrix packing differs between
 uniform blocks (std140) and storage buffers (std430); `MorphEntry` spells its
 vectors out as scalars for the same reason, since a `vec3` member would pad the
 std430 entry to 48 bytes. Each has size and field-offset assertions against
-shdc's reflection.
+shdc's reflection. So does `UvTriangle` (binding 19), whose colour is four bytes the
+shader reads as one `uint`; the UV layout's points (binding 18) upload as bare
+`[f32; 2]`s against a two-scalar entry.
 
-`scene_vertex_size()` deliberately reports the 64-byte engine-equivalent vertex,
-not `SceneVertex`'s 80 bytes — the deform lane is viewer-internal and must not
-move the Opt overfetch figure.
+### The viewer's vertex is packed, and nothing may be measured from it
+
+A `SceneVertex` is 32 bytes: position and UV in full, the normal and the tangent as
+directions of two whole numbers each, the colour as a byte a channel. Its size decides
+how big a model can be shown (see [below](#one-buffer-holds-2-gb-at-most)), so a new
+field has to earn its bytes. Three things follow:
+
+- Read a normal, a tangent or a colour from `ModelData`, never back out of a vertex. The
+  Opt overfetch figure is worked out for `review_model::ENGINE_VERTEX_BYTES`, the 64
+  bytes an engine's vertex takes, and not for the viewer's.
+- The deform lanes are a buffer of their own (`deform_lanes`, binding 20), one per vertex
+  of whatever is being drawn and found by its `gl_VertexIndex`, so a draw binds the
+  lanes that belong to its vertices (`SceneVertices::bind`). They exist only where
+  something in the list moves, and `VERTEX_MOVES` in a vertex says so: read a lane
+  without that flag and it is the one-element stand-in's, or past its end.
+- A heat map or a vertex-colour view is drawn in the mesh's place, vertex for vertex, and
+  takes the mesh's lanes (`SceneVertices::bind_replaced`). One in another order would
+  move with the wrong ones.
+
+`a_pose_moves_every_view_as_it_moves_the_corners` in `render/tests/gpu.rs` draws a posed
+model against one whose corners were moved.
+
+### One buffer holds 2 GB at most
+
+sokol keeps a buffer's size in a C `int` and does not check that it fits. From 2 GB it
+reads as negative and the buffer is refused; from 4 GB it starts again from zero, and the
+buffer is made far shorter than what is then drawn from it. `rhi::make::buffer` refuses
+both first (`GpuError::TooLarge`), which the viewer and `review3d-cli render` report as a
+model that is too big rather than a device that failed.
+
+Making the `int` wider would not help where it matters. Direct3D 11 stops at 2 GB as
+well, and promises a card only a quarter of its own memory in any one buffer: 1 GB on a
+4 GB card. It may allow more, so ask and take the refusal rather than work it out first.
+
+The mesh is one vertex per face corner, so it is the first to get there, at 67 million
+corners or some 22 million triangles. Past that it would have to be drawn from several
+buffers, which imported faces allow (none shares a vertex with another) and an Opt
+level's do not without repeating some.
 
 ### The scene pass is 2-MRT; keep three things in lockstep
 
@@ -376,6 +413,31 @@ list, the culling, the alpha cut-out and the depth bias of the shaded mesh. Give
 of the two something the other does not have and lines show through a surface or
 vanish into it. It draws into `TargetSet::scratch_depth`, which the GTAO G-buffer
 pass clears and uses as well: the line pass closes before that one opens.
+
+### A view of every edge is sized for millions of them
+
+What works on an ordinary model can fail outright on one of five million triangles. Two
+things went wrong at that size, both in views that draw every edge of the mesh:
+
+- **It asked for more than [one buffer holds](#one-buffer-holds-2-gb-at-most).** The UV
+  layout's edges were two vertices each, twice over where faces shared them, which was
+  2.4 GB when a vertex was 80 bytes, and the layout came up without them. A view of the
+  whole mesh is therefore a list of corner indices that the shader looks up (`vs_wire`,
+  `vs_uv_wire`, `vs_uv_fill`), never vertices of its own.
+- **Edges shorter than a pixel cost the most and show the least.** Each is still a quad a
+  line wide, and they were stacked about forty deep over every pixel. An edge two faces
+  share is now listed once (`geometry/edges.rs`), and `thin_dense_edges` in
+  `review.glsl` leaves out a share of the edges that are shorter than about half the
+  line's width, making the rest more opaque to match. The choice depends on the edge's
+  number and its length on screen alone, so a still view does not flicker.
+
+An edge is shared only where its two faces' corners are drawn alike. The wireframe
+compares their deform lanes, since a seam that opens in a pose needs both sides, and the
+UV layout compares their UVs, since a cut edge lies in two places.
+
+The UV layout's edges also fade where they are too close together to see between
+(`FULL_STRENGTH_EDGE` in `scene/uv.rs`), but only over a fill, a highlight or a texture.
+At full strength they hid the islands' colours and the Aud workspace's highlight whole.
 
 ### The floor grid takes no derivatives and clamps its own depth
 

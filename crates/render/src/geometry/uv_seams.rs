@@ -11,7 +11,7 @@ use glam::Vec2;
 use review_model::ModelData;
 use review_model::topology::{edge_uses, group_edge_uses, logical_ids};
 
-use crate::scene::SceneVertex;
+use crate::scene::VertexList;
 
 use super::deform::corner_deform;
 use super::hidden::HiddenFilter;
@@ -39,7 +39,7 @@ pub(crate) fn uv_seam_lines(
     color: [f32; 4],
     uv_channel: u32,
     hidden_nodes: &[u32],
-) -> Vec<SceneVertex> {
+) -> VertexList {
     // Which render corners are the same point of the same surface: the file's own
     // numbering where that says so, a weld where it does not. Both only number the
     // shared buffers, neither copies geometry (invariant 1).
@@ -62,7 +62,7 @@ pub(crate) fn uv_seam_lines(
     let hidden = HiddenFilter::new(model, hidden_nodes);
     let mut edges = edge_uses(model, &logical, |node| hidden.contains_node(node));
 
-    let mut vertices = Vec::new();
+    let mut vertices = VertexList::default();
     for group in group_edge_uses(&mut edges) {
         // Every use is compared against the first rather than pairwise: a seam is
         // "not all the same", so a non-manifold edge with three faces on it is one as

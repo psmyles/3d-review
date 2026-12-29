@@ -2,15 +2,15 @@
 //! views (wireframe, face/vertex normal lines).
 //!
 //! These index *into* the shared [`ModelData`] buffers (invariant 1) and produce
-//! flat [`SceneVertex`](crate::scene::SceneVertex) arrays for upload; they never
+//! flat [`VertexList`](crate::scene::VertexList)s for upload; they never
 //! copy or re-own geometry. Each builder takes its visual parameters explicitly
 //! so the renderer can rebuild a single view live when its slider/color changes.
 //!
 //! Organized by purpose: [`vertex`] holds the shared emit helpers; [`hidden`] the
 //! Outliner hidden-mesh filter every visibility-aware builder resolves through;
 //! [`grid`] the UV view's reference grid; [`mesh`] the shaded mesh + per-material
-//! reorder; [`select`] the selection/visibility draw lists; [`wireframe`] the
-//! model wireframe; [`markers`] the pivot and bounding box; [`normal_lines`] the
+//! reorder; [`select`] the selection/visibility draw lists; [`edges`] the polygon
+//! edges [`wireframe`] and [`uv`] list; [`wireframe`] the model wireframe; [`markers`] the pivot and bounding box; [`normal_lines`] the
 //! face and vertex normals; [`uv_seams`] the seam view; [`skeleton`] the bone
 //! overlay; [`trajectory`] the animation curves; [`skin`] the weight heat map;
 //! [`uv`] the UV viewport geometry.
@@ -19,6 +19,7 @@
 
 mod audit;
 pub(crate) mod deform;
+mod edges;
 mod grid;
 mod heat;
 mod hidden;
@@ -49,6 +50,9 @@ pub use skeleton::{BONE_PICK_TOLERANCE_POINTS, pick_bone_shape, posed_joint_posi
 pub(crate) use skeleton::{BoneTint, skeleton_fill_triangles, skeleton_lines};
 pub(crate) use skin::skin_weight_vertices;
 pub(crate) use trajectory::{trajectory_geometry, trajectory_node_colors};
-pub(crate) use uv::{UvNodeScope, uv_fill_triangles, uv_highlight_triangles, uv_wireframe_lines};
+pub(crate) use uv::{
+    UV_EDGE_COLOR, UvNodeScope, uv_edge_indices, uv_fill_triangles, uv_highlight_triangles,
+    uv_points,
+};
 pub(crate) use uv_seams::uv_seam_lines;
 pub(crate) use wireframe::{node_edge_lines, wireframe_edge_indices};

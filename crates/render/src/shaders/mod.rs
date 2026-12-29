@@ -1,6 +1,6 @@
 //! The one shader source and everything sokol-shdc generates from it.
 //!
-//! `review.glsl` is the single annotated-GLSL source for all 17 programs;
+//! `review.glsl` is the single annotated-GLSL source for all 23 programs;
 //! `scripts/gen-shaders.{sh,ps1}` turns it into the checked-in `generated/`
 //! directory — the per-backend HLSL5 and MSL sources plus [`generated`], shdc's
 //! reflection (bind slots, attribute locations, and a Rust struct per uniform
@@ -87,17 +87,16 @@ mod tests {
     /// against the literal locations `review.glsl` declares — a mismatch would mean
     /// one pipeline reading the vertex stream shifted. (The line programs take no
     /// vertex input; they read the same layout as a storage buffer, pinned in
-    /// `gpu_types.rs`.)
+    /// `scene/vertex.rs`.)
     #[test]
     fn shared_vertex_attributes_agree_across_programs() {
-        let expected = [0usize, 1, 2, 3, 4, 5];
+        let expected = [0usize, 1, 2, 3, 4];
         let mesh = [
             generated::ATTR_MESH_IN_POSITION,
             generated::ATTR_MESH_IN_NORMAL,
             generated::ATTR_MESH_IN_UV,
             generated::ATTR_MESH_IN_TANGENT,
             generated::ATTR_MESH_IN_COLOR,
-            generated::ATTR_MESH_IN_DEFORM,
         ];
         let selection = [
             generated::ATTR_SELECTION_IN_POSITION,
@@ -105,7 +104,6 @@ mod tests {
             generated::ATTR_SELECTION_IN_UV,
             generated::ATTR_SELECTION_IN_TANGENT,
             generated::ATTR_SELECTION_IN_COLOR,
-            generated::ATTR_SELECTION_IN_DEFORM,
         ];
         let gbuffer = [
             generated::ATTR_GTAO_GBUFFER_IN_POSITION,
@@ -113,7 +111,6 @@ mod tests {
             generated::ATTR_GTAO_GBUFFER_IN_UV,
             generated::ATTR_GTAO_GBUFFER_IN_TANGENT,
             generated::ATTR_GTAO_GBUFFER_IN_COLOR,
-            generated::ATTR_GTAO_GBUFFER_IN_DEFORM,
         ];
         assert_eq!(mesh, expected, "mesh");
         assert_eq!(selection, expected, "selection");
@@ -146,6 +143,8 @@ mod tests {
         // The line programs' pulled vertices and the wireframe's edge list.
         assert_eq!(generated::VIEW_LINE_VERTICES, 16);
         assert_eq!(generated::VIEW_LINE_INDICES, 17);
+        // Beside the four deform tables, in every program that reads them.
+        assert_eq!(generated::VIEW_DEFORM_LANES, 20);
     }
 
     /// `SceneUniforms` is uploaded to both stages from one Rust value, so the two

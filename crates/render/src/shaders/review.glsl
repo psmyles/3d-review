@@ -31,6 +31,8 @@
 //     12..15 the VS deform storage buffers (influences / palette / morph deltas /
 //            morph weights)
 //     16..17 the line programs' pulled vertices and the wireframe's edge list (VS)
+//     18..19 the UV layout's points and its filled triangles (VS)
+//     20 the deform lanes of the vertices being drawn (VS)
 //   Samplers: 0 checker · 1 IBL · 2 material (anisotropic)
 //
 // A shader declares **only** the slots it actually uses: sokol validates that every
@@ -169,6 +171,54 @@ layout(location=3) in vec3 v_world_position;
 layout(location=4) in vec4 v_tangent;
 @end
 
+// How a `SceneVertex` spells its normal, tangent and colour: four bytes each
+// (`scene/vertex.rs`, which has the packing this undoes).
+@block vertex_packing
+// Flags in the top four bits of the tangent's word.
+const uint VERTEX_FLAT = 1u << 28;        // no normal: an overlay, drawn in its own colour
+const uint VERTEX_MOVES = 1u << 29;       // has a deform lane
+const uint VERTEX_LEFT_HANDED = 1u << 30; // the tangent's handedness is -1
+const uint VERTEX_NO_TANGENT = 1u << 31;
+
+// The unit vector at `folded` on the octahedral map: the octahedron's upper half inside
+// the diamond |x| + |y| <= 1, its lower half folded out over the corners.
+vec3 octahedral_direction(vec2 folded) {
+    vec3 v = vec3(folded, 1.0 - abs(folded.x) - abs(folded.y));
+    if (v.z < 0.0) {
+        vec2 side = vec2(folded.x >= 0.0 ? 1.0 : -1.0, folded.y >= 0.0 ? 1.0 : -1.0);
+        v.xy = (vec2(1.0) - abs(folded.yx)) * side;
+    }
+    return normalize(v);
+}
+
+// The shift up and back down again is what extends the sign.
+vec3 unpack_normal(uint normal, uint tangent) {
+    if ((tangent & VERTEX_FLAT) != 0u) {
+        return vec3(0.0);
+    }
+    ivec2 folded = ivec2(int(normal << 16), int(normal)) >> 16;
+    return octahedral_direction(vec2(folded) / 32767.0);
+}
+
+vec4 unpack_tangent(uint tangent) {
+    float handed = (tangent & VERTEX_LEFT_HANDED) != 0u ? -1.0 : 1.0;
+    if ((tangent & VERTEX_NO_TANGENT) != 0u) {
+        return vec4(0.0, 0.0, 0.0, handed);
+    }
+    ivec2 folded = ivec2(int(tangent << 18), int(tangent << 4)) >> 18;
+    return vec4(octahedral_direction(vec2(folded) / 8191.0), handed);
+}
+
+// Gamma-space RGBA, a byte each, red lowest.
+vec4 unpack_color(uint color) {
+    return vec4(
+        float(color & 255u),
+        float((color >> 8) & 255u),
+        float((color >> 16) & 255u),
+        float(color >> 24)) / 255.0;
+}
+@end
+
 // The GPU deform stage: blend shapes, then linear-blend skinning. Every geometry
 // pipeline shares `vs_main`, so the mesh, the GTAO G-buffer, the selection flash
 // and every mesh-derived overlay deform identically. The structs mirror
@@ -210,6 +260,25 @@ layout(binding=12) readonly buffer deform_influences { InfluenceEntry influences
 layout(binding=13) readonly buffer deform_palette { PaletteEntry palette[]; };
 layout(binding=14) readonly buffer morph_deltas { MorphEntry morphs[]; };
 layout(binding=15) readonly buffer morph_weights { MorphWeight weights[]; };
+
+// A vertex's deform lane: first + count of its influence run, then first + count of its
+// blend-shape delta run. One per vertex of the buffer being drawn, in its order, and
+// there only where something in that buffer moves: read it for no vertex without
+// `VERTEX_MOVES`.
+struct DeformLane {
+    uint influence_first;
+    uint influence_count;
+    uint morph_first;
+    uint morph_count;
+};
+
+layout(binding=20) readonly buffer deform_lanes { DeformLane lanes[]; };
+
+uvec4 deform_lane(uint vertex) {
+    DeformLane lane = lanes[vertex];
+    return uvec4(
+        lane.influence_first, lane.influence_count, lane.morph_first, lane.morph_count);
+}
 
 vec3 palette_point(PaletteEntry m, vec3 p) {
     vec4 h = vec4(p, 1.0);
@@ -275,24 +344,23 @@ void apply_deform(uvec4 lane, inout vec3 position, inout vec3 normal, inout vec3
 
 @vs vs_main
 @include_block scene_uniforms_vs
+@include_block vertex_packing
 @include_block deform
 @include_block scene_varyings_out
 
 layout(location=0) in vec3 in_position;
-layout(location=1) in vec3 in_normal;
+layout(location=1) in uint in_normal;
 layout(location=2) in vec2 in_uv;
-layout(location=3) in vec4 in_tangent;
+layout(location=3) in uint in_tangent;
 layout(location=4) in vec4 in_color;
-// The deform lane: xy = first + count of this vertex's influence run, zw = first +
-// count of its blend-shape delta run. All zero for geometry that never deforms.
-layout(location=5) in uvec4 in_deform;
 
 void main() {
     vec3 position = in_position;
-    vec3 normal = in_normal;
-    vec3 tangent = in_tangent.xyz;
-    if (su.camera_position.w > 0.5 && (in_deform.y | in_deform.w) != 0u) {
-        apply_deform(in_deform, position, normal, tangent);
+    vec3 normal = unpack_normal(in_normal, in_tangent);
+    vec4 packed_tangent = unpack_tangent(in_tangent);
+    vec3 tangent = packed_tangent.xyz;
+    if (su.camera_position.w > 0.5 && (in_tangent & VERTEX_MOVES) != 0u) {
+        apply_deform(deform_lane(uint(gl_VertexIndex)), position, normal, tangent);
         // Rigid bones keep the length; a blend of several can shrink it. Renormalise
         // only a real normal — the overlay sentinel must stay exactly zero.
         float normal_length_sq = dot(normal, normal);
@@ -309,7 +377,7 @@ void main() {
     v_uv = in_uv;
     v_color = in_color;
     v_world_position = position;
-    v_tangent = vec4(tangent, in_tangent.w);
+    v_tangent = vec4(tangent, packed_tangent.w);
 }
 @end
 
@@ -848,13 +916,18 @@ void main() {
 // There is no vertex input. A draw is six vertices per line, and the shader *pulls*
 // what it needs from the line's vertex buffer, bound as a storage buffer: the line's
 // two ends, both deformed through the same `apply_deform` as the mesh under them. The
-// two programs differ only in where a line's ends and colour come from:
+// programs differ only in where a line's ends and colour come from:
 //
-//   line  a line list: ends `2i` and `2i + 1`, the colour carried by the vertices
-//   wire  the model wireframe: ends named by an edge list over the *mesh's own*
-//         vertex buffer, so the geometry is read rather than copied (invariant 1),
-//         and the colour from `selection_color` — which is what lets the Opt ghost
-//         reuse it with its own tint
+//   line     a line list: ends `2i` and `2i + 1`, the colour carried by the vertices
+//   wire     the model wireframe: ends named by an edge list over the *mesh's own*
+//            vertex buffer, so the geometry is read rather than copied (invariant 1),
+//            and the colour from `selection_color` — which is what lets the Opt ghost
+//            reuse it with its own tint
+//   uv_wire  the UV layout's edges: `wire` over the corners' UVs instead (see
+//            `uv_points`), with nothing to deform
+//
+// The last two draw an edge for every one the model has, which is millions of them,
+// and leave most out where they are too short to be told apart (`thin_dense_edges`).
 
 // The line programs' own block: what widening a line needs that the scene block lacks.
 @block line_uniforms
@@ -862,38 +935,29 @@ layout(binding=3) uniform line_params {
     // x / y = the scene target's size in pixels, z = the line's width in pixels,
     // w = its opacity, multiplying the alpha of whatever colour it is drawn in.
     vec4 params;
+    // x = how long an edge has to be, in line widths, to be drawn at its full strength
+    // (`thin_dense_edges`; 0 = any is), y / z / w spare.
+    vec4 dense;
 } lu;
 @end
 
 // A mesh vertex pulled from a storage view of a vertex buffer, and its position
 // deformed exactly as `vs_main` deforms it: what every program that takes no vertex
 // input reads its geometry through (the lines, the wireframe, the overdraw views).
-// Needs `scene_uniforms_vs` and `deform` included before it.
+// Needs `scene_uniforms_vs`, `vertex_packing` and `deform` included before it.
 @block pulled_vertex
-// `SceneVertex` as a storage buffer sees it: twenty scalars, deliberately — a `vec3`
-// member would align to 16 bytes under std430 and stride the buffer at 96 rather than
-// the vertex buffer's 80. `gpu_types.rs` pins this to `SceneVertex`.
+// `SceneVertex` as a storage buffer sees it: eight scalars, deliberately - a `vec3`
+// or `vec2` member would be aligned under std430 to where the vertex buffer does not
+// have it. `scene/vertex.rs` pins this to `SceneVertex`.
 struct LineVertex {
     float px;
     float py;
     float pz;
-    float nx;
-    float ny;
-    float nz;
+    uint normal;
     float u;
     float v;
-    float tx;
-    float ty;
-    float tz;
-    float tw;
-    float r;
-    float g;
-    float b;
-    float a;
-    uint d0;
-    uint d1;
-    uint d2;
-    uint d3;
+    uint tangent;
+    uint color;
 };
 
 layout(binding=16) readonly buffer line_vertices { LineVertex line_vertex[]; };
@@ -902,27 +966,35 @@ layout(binding=16) readonly buffer line_vertices { LineVertex line_vertex[]; };
 vec3 line_corner_position(uint vertex) {
     LineVertex corner = line_vertex[vertex];
     vec3 position = vec3(corner.px, corner.py, corner.pz);
-    uvec4 lane = uvec4(corner.d0, corner.d1, corner.d2, corner.d3);
-    if (su.camera_position.w > 0.5 && (lane.y | lane.w) != 0u) {
+    if (su.camera_position.w > 0.5 && (corner.tangent & VERTEX_MOVES) != 0u) {
         // Only the position is wanted. A zero normal is the overlay sentinel, so the
         // blend-shape normal deltas are skipped rather than revived.
         vec3 normal = vec3(0.0);
         vec3 tangent = vec3(0.0);
-        apply_deform(lane, position, normal, tangent);
+        apply_deform(deform_lane(vertex), position, normal, tangent);
     }
     return position;
 }
 
 vec4 line_corner_color(uint vertex) {
-    LineVertex corner = line_vertex[vertex];
-    return vec4(corner.r, corner.g, corner.b, corner.a);
+    return unpack_color(line_vertex[vertex].color);
 }
-
 @end
 
-// What both line vertex shaders share: the quad built from a line's two clip-space
-// ends. Needs `scene_uniforms_vs`, `deform`, `pulled_vertex` and `line_uniforms`
-// included before it.
+// A list of the corners a draw is made of: two for each edge of a wireframe, three for
+// each triangle of the overdraw views.
+@block corner_indices
+// One corner index. A struct of one `uint` because a storage buffer must hold an array
+// of a struct.
+struct LineIndex {
+    uint index;
+};
+
+layout(binding=17) readonly buffer line_indices { LineIndex line_index[]; };
+@end
+
+// What every line vertex shader shares: the quad built from a line's two clip-space
+// ends. Needs `line_uniforms` included before it.
 @block line_quad
 // Across the line, along it, its on-screen length, and its half width — all in
 // pixels, and all interpolated in screen space: the quad is a rectangle on screen, so
@@ -942,7 +1014,8 @@ vec2 line_quad_corner(uint corner_index) {
 }
 
 // Write `gl_Position` and `v_line` for corner `corner_index` of the quad over the line
-// from `first` to `second`, both in clip space.
+// from `first` to `second`, both in clip space. Its length on screen, in pixels, is
+// left in `v_line.z`.
 void emit_line_quad(vec4 first, vec4 second, uint corner_index) {
     vec2 corner = line_quad_corner(corner_index);
 
@@ -993,9 +1066,55 @@ void emit_line_quad(vec4 first, vec4 second, uint corner_index) {
 }
 @end
 
+// For a program that draws every edge of a mesh. Needs `line_quad` included before it,
+// and `thin_dense_edges` called last.
+@block dense_edges
+// How short an edge is on screen, as a share of the line's width, before some are left
+// out. Edges this short overlap about twenty deep across a surface, which is solid
+// colour however many more of them there are.
+const float DENSE_EDGE = 0.54;
+// The least share of the edges kept, whatever their length. Enough that a part a pixel
+// across keeps some of its own: `picked` below puts one of any five edges listed
+// together under it.
+const float LEAST_KEPT = 0.25;
+
+// Leave edge `edge` out where the mesh is so fine on screen that its edges cannot be
+// told apart, so that a frame costs what it shows rather than what the mesh holds: a
+// five million triangle model in view of all of it blended each pixel 40 times over.
+// As many are kept as leave the surface covered some twelve deep, and each is made to
+// hide what the ones left out beside it would have, so a translucent wireframe keeps
+// its tone as it goes in and out of the distance.
+//
+// Edges with something under them to be seen fade as they close up (`lu.dense`). How
+// much of it they cover goes by the square of how close they are, so fading them by
+// the square of their length lets most of it through however fine the mesh.
+void thin_dense_edges(uint edge) {
+    float widths = v_line.z / max(lu.params.z, 1.0);
+    if (lu.dense.x > 0.0) {
+        float strength = min(widths / lu.dense.x, 1.0);
+        v_color.a *= strength * strength;
+    }
+    float share = widths / DENSE_EDGE;
+    share = clamp(share * share, LEAST_KEPT, 1.0);
+    if (share >= 1.0) {
+        return;
+    }
+    // Multiples of the golden ratio, whole turns dropped: edges listed together, which
+    // lie together, land evenly between 0 and 1 rather than in clumps. The same edges
+    // go first at every distance, so none flickers as the view moves.
+    float picked = float(edge * 2654435769u) / 4294967296.0;
+    if (picked >= share) {
+        gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+        return;
+    }
+    v_color.a = 1.0 - pow(max(1.0 - v_color.a, 0.0), 1.0 / share);
+}
+@end
+
 // A line list: line `i` runs from vertex `2i` to vertex `2i + 1`.
 @vs vs_line
 @include_block scene_uniforms_vs
+@include_block vertex_packing
 @include_block deform
 @include_block pulled_vertex
 @include_block line_uniforms
@@ -1018,18 +1137,13 @@ void main() {
 // and `2e + 1` of the edge list.
 @vs vs_wire
 @include_block scene_uniforms_vs
+@include_block vertex_packing
 @include_block deform
 @include_block pulled_vertex
+@include_block corner_indices
 @include_block line_uniforms
 @include_block line_quad
-
-// One corner index of the edge list. A struct of one `uint` because a storage buffer
-// must hold an array of a struct.
-struct LineIndex {
-    uint index;
-};
-
-layout(binding=17) readonly buffer line_indices { LineIndex line_index[]; };
+@include_block dense_edges
 
 void main() {
     uint vertex = uint(gl_VertexIndex);
@@ -1041,6 +1155,91 @@ void main() {
     emit_line_quad(first, second, vertex - edge * 6u);
     v_color = su.selection_color;
     v_color.a *= lu.params.w;
+    thin_dense_edges(edge);
+}
+@end
+
+// The UV layout of a model: where each of its corners lies in the UV set on show, eight
+// bytes a corner and all the view keeps of them. Its edges and its fill both name their
+// corners in it.
+@block uv_points
+// Two scalars rather than a `vec2`, as `SceneVertex` is spelled out above.
+struct UvPoint {
+    float u;
+    float v;
+};
+
+layout(binding=18) readonly buffer uv_points { UvPoint uv_point[]; };
+
+vec4 uv_corner_position(uint corner) {
+    UvPoint point = uv_point[corner];
+    return su.view_projection * vec4(point.u, point.v, 0.0, 1.0);
+}
+@end
+
+// The UV layout's edges: `vs_wire` on the UV plane.
+@vs vs_uv_wire
+@include_block scene_uniforms_vs
+@include_block uv_points
+@include_block corner_indices
+@include_block line_uniforms
+@include_block line_quad
+@include_block dense_edges
+
+void main() {
+    uint vertex = uint(gl_VertexIndex);
+    uint edge = vertex / 6u;
+    vec4 first = uv_corner_position(line_index[2u * edge].index);
+    vec4 second = uv_corner_position(line_index[2u * edge + 1u].index);
+    emit_line_quad(first, second, vertex - edge * 6u);
+    v_color = su.selection_color;
+    v_color.a *= lu.params.w;
+    thin_dense_edges(edge);
+}
+@end
+
+// The UV layout's triangles, each in a colour of its own: the fill under the edges and
+// the Aud workspace's highlight.
+@vs vs_uv_fill
+@include_block scene_uniforms_vs
+@include_block vertex_packing
+@include_block uv_points
+
+struct UvTriangle {
+    uint a;
+    uint b;
+    uint c;
+    uint color;    // gamma-space RGBA, a byte each, red lowest
+};
+
+layout(binding=19) readonly buffer uv_triangles { UvTriangle uv_triangle[]; };
+
+layout(location=0) out vec4 v_color;
+
+void main() {
+    uint vertex = uint(gl_VertexIndex);
+    uint index = vertex / 3u;
+    uint corner = vertex - index * 3u;
+    UvTriangle entry = uv_triangle[index];
+    gl_Position = uv_corner_position(
+        corner == 0u ? entry.a : (corner == 1u ? entry.b : entry.c));
+    v_color = unpack_color(entry.color);
+}
+@end
+
+// A flat colour, written as `fs_main` writes an overlay's: no ambient colour, and the
+// alpha over what is there.
+@fs fs_uv_fill
+@include_block srgb
+
+layout(location=0) in vec4 v_color;
+
+layout(location=0) out vec4 frag_color;
+layout(location=1) out vec4 frag_ambient;
+
+void main() {
+    frag_color = vec4(srgb_to_linear(v_color.rgb), v_color.a);
+    frag_ambient = vec4(0.0, 0.0, 0.0, v_color.a);
 }
 @end
 
@@ -2455,22 +2654,12 @@ void main() {
 //                   on helper lanes, since a quad is always shaded whole
 //   overdraw_ramp   the count, as a colour, into the view's rectangle
 
-@block overdraw_indices
-// One corner index of the triangle list. A struct of one `uint` because a storage
-// buffer must hold an array of a struct; named as the wireframe's edge list is, since
-// it is bound the same way.
-struct LineIndex {
-    uint index;
-};
-
-layout(binding=17) readonly buffer line_indices { LineIndex line_index[]; };
-@end
-
 @vs vs_overdraw
 @include_block scene_uniforms_vs
+@include_block vertex_packing
 @include_block deform
 @include_block pulled_vertex
-@include_block overdraw_indices
+@include_block corner_indices
 
 void main() {
     uint corner = line_index[uint(gl_VertexIndex)].index;
@@ -2488,9 +2677,10 @@ void main() {
 
 @vs vs_quad_overdraw
 @include_block scene_uniforms_vs
+@include_block vertex_packing
 @include_block deform
 @include_block pulled_vertex
-@include_block overdraw_indices
+@include_block corner_indices
 
 // The triangle's three corners in clip space (x, y, w), the same for every fragment
 // of it: what lets a fragment test pixels its triangle does not cover.
@@ -2600,6 +2790,8 @@ void main() {
 @program gtao_gbuffer vs_main fs_gtao_gbuffer
 @program line vs_line fs_line
 @program wire vs_wire fs_line
+@program uv_wire vs_uv_wire fs_line
+@program uv_fill vs_uv_fill fs_uv_fill
 
 @program skybox vs_skybox fs_skybox
 @program grid vs_skybox fs_grid

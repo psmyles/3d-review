@@ -234,14 +234,14 @@ impl Drop for IndexBuffer {
     }
 }
 
-/// A read-only storage buffer the vertex stage indexes into — the four deform tables
-/// at view slots 12..15.
+/// A read-only storage buffer the vertex stage indexes into: the deform tables and
+/// lanes, and the lists of corners the wireframe, the overdraw views and the UV layout
+/// are drawn from.
 ///
-/// Two flavours, because two of the tables are properties of the *model* (the
-/// influence runs and the blend-shape deltas, uploaded once with the mesh) and two
-/// are properties of the *pose* (the joint palette and the shape weights, rewritten
-/// when the pose revision moves). Both are the same sokol object; only the usage
-/// differs.
+/// Two flavours, because two of the deform tables are properties of the *pose* (the
+/// joint palette and the shape weights, rewritten when the pose revision moves) and
+/// everything else is a property of the *model*, uploaded once. Both are the same sokol
+/// object; only the usage differs.
 pub(crate) struct StorageBuffer<T> {
     buffer: sg::Buffer,
     view: sg::View,

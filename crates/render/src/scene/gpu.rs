@@ -33,9 +33,9 @@
 //! * `fs_line` reads none of the fragment-stage scene uniforms, so the line
 //!   pipelines apply only the vertex block — while `fs_selection`, which reads the
 //!   highlight colour, takes both.
-//! * `vs_main` declares all four deform tables, so every program sharing it must
-//!   bind all four. That is what [`DeformDummies`] is for: a model without a skin
-//!   has none of them.
+//! * `vs_main` declares all four deform tables and the lanes that index them, so every
+//!   program sharing it must bind all five. That is what [`DeformDummies`] is for: a
+//!   model without a skin has none of them.
 //!
 //! ## Ambient occlusion
 //!
@@ -54,13 +54,14 @@
 
 use bytemuck::Zeroable;
 
+use crate::geometry::deform::NO_DEFORM;
 use crate::geometry::uv_grid_lines;
 use crate::ibl::IblMaps;
 use crate::material::{MaterialKey, MaterialState, MaterialTable, effective_materials};
 use crate::rhi::{
     Bindings, Cull, DEPTH_MIP_COLORS, Depth, DepthBias, Frame, GBUFFER_COLORS, GpuError, GpuResult,
-    OCCLUSION_COLORS, Pipeline, PipelineDesc, Sampler, StorageBuffer, Texture, Topology,
-    VertexBuffer, Zone, shader,
+    OCCLUSION_COLORS, Pipeline, PipelineDesc, Sampler, StorageBuffer, Texture, Topology, Zone,
+    shader,
 };
 use crate::shaders::generated;
 use crate::{EnvironmentSettings, GhostStyle, OrbitCamera, SceneFrame, ShadingMode};
@@ -76,23 +77,25 @@ use super::pipelines::{
 use super::slot::{ModelSlot, SlotId};
 use super::targets::{BackbufferRect, TargetSet, TargetSetId};
 use super::uniforms::{LineWidths, flat_display, post_uniforms, scene_uniforms};
+use super::vertex::SceneVertices;
 
 /// Vertices in a fullscreen triangle — the skybox and the composite, both of which
 /// build their corners from `gl_VertexIndex`.
 pub(super) const FULLSCREEN_VERTICES: usize = 3;
 
-/// One-element stand-ins for the four deform tables.
+/// One-element stand-ins for the four deform tables and the lanes that index them.
 ///
-/// `vs_main` declares all four storage buffers, and sokol validates that a draw binds
+/// `vs_main` declares all five storage buffers, and sokol validates that a draw binds
 /// every view its shader declared — so a static model, or a skinned one whose morph
-/// table is empty, still has to bind *something*. These are that something: 4, 48, 28
-/// and 4 bytes of zeroes, never read (the uniform's deform flag is off, and an empty
-/// deform lane makes the shader skip them anyway).
+/// table is empty, still has to bind *something*. These are that something, all zeroes
+/// and never read: the uniform's deform flag is off, or no vertex is flagged as moving,
+/// or its lane has an empty run.
 pub(super) struct DeformDummies {
     pub(super) influences: StorageBuffer<InfluenceEntry>,
     pub(super) palette: StorageBuffer<PaletteEntry>,
     pub(super) morph: StorageBuffer<MorphEntry>,
     pub(super) weights: StorageBuffer<f32>,
+    pub(super) lanes: StorageBuffer<[u32; 4]>,
 }
 
 impl DeformDummies {
@@ -108,6 +111,7 @@ impl DeformDummies {
             )?,
             morph: StorageBuffer::immutable(&[MorphEntry::zeroed()], c"morph deltas (dummy)")?,
             weights: StorageBuffer::immutable(&[0.0f32], c"morph weights (dummy)")?,
+            lanes: StorageBuffer::immutable(&[NO_DEFORM], c"deform lanes (dummy)")?,
         })
     }
 
@@ -116,6 +120,7 @@ impl DeformDummies {
         bindings.storage(generated::VIEW_DEFORM_PALETTE, &self.palette);
         bindings.storage(generated::VIEW_MORPH_DELTAS, &self.morph);
         bindings.storage(generated::VIEW_MORPH_WEIGHTS, &self.weights);
+        bindings.storage(generated::VIEW_DEFORM_LANES, &self.lanes);
     }
 }
 
@@ -158,7 +163,7 @@ pub(crate) struct SceneGpu {
     /// Stand-ins for the deform tables a model doesn't have.
     pub(super) dummies: DeformDummies,
     /// The static 0..1 UV reference grid (built once; model-independent).
-    pub(super) uv_grid: VertexBuffer,
+    pub(super) uv_grid: SceneVertices,
     /// The image the UV viewport lays its islands over, uploaded while it is on
     /// screen and dropped with the other UV views (invariant 3).
     pub(super) uv_texture: Option<super::uv::UvTextureGpu>,
@@ -280,7 +285,7 @@ impl SceneGpu {
             materials: MaterialTable::new()?,
             dummies: DeformDummies::new()?,
             // Pullable: `vs_line` reads each line's ends through a storage view.
-            uv_grid: VertexBuffer::pullable(&uv_grid_lines(), c"uv grid")?,
+            uv_grid: SceneVertices::new(&uv_grid_lines(), &[], c"uv grid")?,
             uv_texture: None,
             uv_checker: None,
             targets: None,
@@ -795,19 +800,17 @@ impl SceneGpu {
         // ranges and the solo / visibility lists all stay valid. It keeps the real
         // normals (the shader Lambert-shades it) and is selected by
         // `projection_params.w`, so the material bound per range is simply ignored.
-        let vertices = self
-            .active
-            .views
-            .weights_buf
-            .as_ref()
-            .unwrap_or(&mesh.vertices);
+        let replaced = self.active.views.weights_buf.as_ref();
         frame.apply_pipeline(pipeline);
         frame.apply_uniforms(generated::UB_SCENE_VS, uniforms);
         frame.apply_uniforms(generated::UB_SCENE_FS, uniforms);
         for range in ranges {
             let material = self.materials.entry(range.material);
             let mut bindings = self.mesh_bindings(checker, material);
-            bindings.mesh_vertices(vertices);
+            match replaced {
+                Some(vertices) => mesh.vertices.bind_replaced(&mut bindings, vertices),
+                None => mesh.vertices.bind(&mut bindings),
+            }
             bindings.mesh_indices(index_buffer);
             frame.apply_bindings(&bindings);
             frame.apply_uniforms(generated::UB_MATERIAL, material.uniform());
@@ -882,7 +885,7 @@ impl SceneGpu {
         // with the per-bone selection tint already baked into the buffer.
         if let Some(fill) = &self.active.views.skeleton_fill_buf {
             let mut bindings = self.mesh_bindings(checker, self.materials.fallback());
-            bindings.mesh_vertices(fill);
+            fill.bind(&mut bindings);
             frame.apply_pipeline(&self.lines.fill_overlay);
             frame.apply_bindings(&bindings);
             frame.apply_uniforms(generated::UB_SCENE_VS, uniforms);

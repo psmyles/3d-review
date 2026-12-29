@@ -561,7 +561,9 @@ between mismatched formats is a silent no-op.
 - `geometry/` — CPU vertex generation, one file per category: `vertex`, `grid`
   (the UV view's),
   `mesh`, `select`, `uv`, the debug views one file per view (`wireframe`,
-  `markers` for the pivot and bounding box, `normal_lines`, `uv_seams`), plus
+  `markers` for the pivot and bounding box, `normal_lines`, `uv_seams`), `edges`
+  (a mesh's edge list, an edge its faces share once: the wireframe's and the UV
+  layout's), plus
   `deform.rs` (the per-model
   `DeformLayout`: each corner's 16-byte `deform` lane and the influence / morph
   tables it indexes).
@@ -617,7 +619,8 @@ between mismatched formats is a silent no-op.
   `deform_gpu.rs` (the skinning and morph tables), `targets.rs` (`TargetSet`),
   `gtao.rs` + `ao_accum.rs` (ambient occlusion and its convergence), `uv.rs`,
   `pipelines.rs`, `uniforms.rs`, `draw.rs`, `gpu_types.rs` (the `#[repr(C)]`
-  uniforms and `SceneVertex`), `opt.rs` (the Opt split and overlay views),
+  uniforms), `vertex.rs` (`SceneVertex`, packed into 32 bytes, and the deform lanes
+  kept beside the vertices of what moves), `opt.rs` (the Opt split and overlay views),
   `aud.rs` (the Aud split: the model in the left half, its UV layout with the
   offending triangles filled in the right, through `uv.rs`'s `record_uv_view`),
   `overdraw.rs` (the two overdraw views — see invariant 4), `checker.rs` (the
@@ -647,7 +650,7 @@ second set itself, so it releases only the mesh-derived half
 (`release_opt_derived`), and Opt's UV view, which draws one of the two meshes, drops
 what the other one derived.
 
-**Shaders are one source**: `src/shaders/review.glsl`, all twenty programs in
+**Shaders are one source**: `src/shaders/review.glsl`, all 23 programs in
 sokol-shdc's annotated GLSL. `scripts/gen-shaders.{sh,ps1}` turns it into the
 checked-in `src/shaders/generated/` — per-backend HLSL5 and MSL sources plus
 shdc's Rust reflection (bind slots, attribute locations, a struct per uniform
@@ -1845,7 +1848,10 @@ in the `post` program, and every line — the wireframe and every overlay —
 is a depth-tested screen-space quad, antialiased by its own shader and so drawn
 single-sample after the MSAA resolve rather than in the multisampled pass. The floor
 grid draws there too, but has no geometry: `@program grid` rules the plane y = 0 per
-pixel over a fullscreen triangle, which is how it has no end. The whole set is generated per backend by sokol-shdc and compiled
+pixel over a fullscreen triangle, which is how it has no end. The two views that draw
+every edge of a mesh, the wireframe and the UV layout, are lists of its corners that
+the shader looks up, and it leaves out most of the edges too short to be told apart
+([GOTCHAS.md](GOTCHAS.md#a-view-of-every-edge-is-sized-for-millions-of-them)). The whole set is generated per backend by sokol-shdc and compiled
 offline to committed bytecode by `build.rs`; the runtime does no shader
 compilation. The Tex image is drawn by its own minimal fullscreen-triangle
 pipeline, outside the scene MRT and tonemap path, so channel isolation is a

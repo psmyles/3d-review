@@ -18,7 +18,7 @@
 use glam::{Vec2, Vec3};
 use review_model::{DeformPose, ModelData, NodeKind, ray_triangle_t};
 
-use crate::scene::SceneVertex;
+use crate::scene::VertexList;
 
 use super::deform::node_deform;
 use super::vertex::{push_fill_vertex, push_line, push_line_deformed};
@@ -396,9 +396,9 @@ pub(crate) fn skeleton_fill_triangles(
     tint: BoneTint<'_>,
     scale: f32,
     fill_alpha: f32,
-) -> Vec<SceneVertex> {
+) -> VertexList {
     let extent = model_extent(model);
-    let mut vertices = Vec::new();
+    let mut vertices = VertexList::default();
     for segment in bone_segments(model) {
         let Some(points) = octahedron_points(segment.head, segment.tail, extent, scale) else {
             continue;
@@ -432,13 +432,9 @@ fn octahedron_deform(segment: &BoneSegment, point: usize) -> [u32; 4] {
 
 /// The octahedron outlines plus a 3-axis marker at every terminal joint. Opaque,
 /// so a bone stays legible against a busy mesh even where the fill is thin.
-pub(crate) fn skeleton_lines(
-    model: &ModelData,
-    tint: BoneTint<'_>,
-    scale: f32,
-) -> Vec<SceneVertex> {
+pub(crate) fn skeleton_lines(model: &ModelData, tint: BoneTint<'_>, scale: f32) -> VertexList {
     let extent = model_extent(model);
-    let mut vertices = Vec::new();
+    let mut vertices = VertexList::default();
 
     for segment in bone_segments(model) {
         let Some(points) = octahedron_points(segment.head, segment.tail, extent, scale) else {
@@ -492,6 +488,7 @@ mod tests {
     }
 
     use super::*;
+    use crate::scene::{SceneVertex, color_bytes};
     use glam::Mat4;
     use review_model::{BoneInfo, SceneNode};
 
@@ -600,8 +597,8 @@ mod tests {
         // Without this the shader would light the bones and they'd feed GTAO.
         assert!(
             fill.iter()
-                .chain(&lines)
-                .all(|v| v.normal == [0.0, 0.0, 0.0])
+                .chain(lines.iter())
+                .all(|v| v.unpacked_normal() == Vec3::ZERO)
         );
     }
 
@@ -612,9 +609,12 @@ mod tests {
         let selected = [1.0, 0.0, 0.0, 1.0];
         // Bone 1 (hips) selected: its segment recolors, bone 2's does not.
         let lines = skeleton_lines(&model, tint(&[1], plain, selected), 1.0);
-        let recolored = lines.iter().filter(|v| v.vertex_color == selected).count();
+        let recolored = lines
+            .iter()
+            .filter(|v| v.color == color_bytes(selected))
+            .count();
         assert_eq!(recolored, 12 * 2, "exactly one octahedron's outline");
-        assert!(lines.iter().any(|v| v.vertex_color == plain));
+        assert!(lines.iter().any(|v| v.color == color_bytes(plain)));
     }
 
     #[test]
@@ -622,10 +622,10 @@ mod tests {
         let model = chain();
         let color = [0.2, 0.4, 0.6, 0.8];
         let fill = skeleton_fill_triangles(&model, tint(&[], color, color), 1.0, 0.5);
-        assert_eq!(fill[0].vertex_color, [0.2, 0.4, 0.6, 0.4]);
+        assert_eq!(fill[0].color, color_bytes([0.2, 0.4, 0.6, 0.4]));
         // The outlines stay fully opaque at the authored alpha.
         let lines = skeleton_lines(&model, tint(&[], color, color), 1.0);
-        assert_eq!(lines[0].vertex_color, color);
+        assert_eq!(lines[0].color, color_bytes(color));
     }
 
     #[test]
@@ -694,7 +694,10 @@ mod tests {
         // Bone 1 (hips) hovered: its segment takes the hover colour.
         let lines = hovered(&[], Some(1));
         assert_eq!(
-            lines.iter().filter(|v| v.vertex_color == hover).count(),
+            lines
+                .iter()
+                .filter(|v| v.color == color_bytes(hover))
+                .count(),
             12 * 2,
             "exactly one octahedron's outline"
         );
@@ -702,9 +705,18 @@ mod tests {
         // Selection wins over hover, so a selected bone under the pointer does
         // not stop looking selected.
         let lines = hovered(&[1], Some(1));
-        assert_eq!(lines.iter().filter(|v| v.vertex_color == hover).count(), 0);
         assert_eq!(
-            lines.iter().filter(|v| v.vertex_color == selected).count(),
+            lines
+                .iter()
+                .filter(|v| v.color == color_bytes(hover))
+                .count(),
+            0
+        );
+        assert_eq!(
+            lines
+                .iter()
+                .filter(|v| v.color == color_bytes(selected))
+                .count(),
             12 * 2
         );
     }
@@ -735,7 +747,10 @@ mod tests {
             )
         };
         let count = |lines: &[SceneVertex], color: [f32; 4]| {
-            lines.iter().filter(|v| v.vertex_color == color).count()
+            lines
+                .iter()
+                .filter(|v| v.color == color_bytes(color))
+                .count()
         };
 
         // Hips (node 1) has a curve: its octahedron takes the curve's color.

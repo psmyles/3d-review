@@ -209,6 +209,7 @@ pub(crate) fn heat_vertices(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scene::color_bytes;
 
     #[test]
     fn the_ramp_runs_low_through_target_to_high() {
@@ -254,13 +255,14 @@ mod tests {
         assert!(second > first, "the second face is the denser");
 
         let vertices = heat_vertices(&model, &[], heat);
-        let color = |index: usize| {
-            let [r, g, b, _] = vertices[index].vertex_color;
-            [r, g, b]
+        let color = |index: usize| vertices[index].color;
+        let ramp = |value: f32| {
+            let [r, g, b] = heat_ramp(STOPS, value);
+            color_bytes([r, g, b, 1.0])
         };
-        assert_eq!(color(0), heat_ramp(STOPS, first), "only the first face");
-        assert_eq!(color(3), heat_ramp(STOPS, second), "only the second face");
-        let mean = heat_ramp(STOPS, (first + second) * 0.5);
+        assert_eq!(color(0), ramp(first), "only the first face");
+        assert_eq!(color(3), ramp(second), "only the second face");
+        let mean = ramp((first + second) * 0.5);
         assert_eq!(color(1), mean, "on the shared edge");
         assert_eq!(color(2), mean, "on the shared edge");
     }

@@ -354,10 +354,10 @@ impl App {
         opt.ran_without_capture = extras.is_none();
         opt.capture_owed = false;
 
-        // The renderer's own vertex size, so the reported overfetch describes the
-        // buffer the GPU actually reads rather than the optimizer's intermediate
-        // layout (invariant 5: a measured figure, of the real thing).
-        let render_vertex_size = review_render::scene_vertex_size();
+        // The vertex a game engine would fetch, so the reported overfetch is the
+        // asset's own cost there: neither the optimizer's intermediate layout nor the
+        // viewer's packed one (invariant 5).
+        let render_vertex_size = review_model::ENGINE_VERTEX_BYTES;
         // Snapshot of the Outliner-hidden nodes, for the operations that read it.
         let hidden = self.ui.hidden_mesh_nodes();
 

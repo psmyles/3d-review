@@ -92,6 +92,9 @@ impl GpuFault {
     /// What the notice says.
     fn message(&self) -> String {
         match self {
+            GpuFault::Scene(error @ GpuError::TooLarge { .. }) => {
+                keys::app_notifications::gpu_model_too_big(error.to_string())
+            }
             GpuFault::Scene(error) => keys::app_notifications::gpu_scene_failed(error.to_string()),
             GpuFault::Ui(error) => keys::app_notifications::gpu_ui_failed(error.to_string()),
             GpuFault::Textures(paths) => {
@@ -1014,6 +1017,20 @@ mod tests {
         app.notifications = Default::default();
         app.report_gpu_fault(&scene("no room for the targets"));
         assert_eq!(notices(&mut app), Vec::<String>::new());
+    }
+
+    /// A model too big for the device is told apart from a device that failed: there is
+    /// nothing wrong with the card, and trying again will not help.
+    #[test]
+    fn a_model_too_big_to_draw_is_said_to_be() {
+        let mut app = App::default();
+        app.report_gpu_fault(&GpuFault::Scene(GpuError::TooLarge {
+            label: "mesh".to_owned(),
+            bytes: 3 << 30,
+        }));
+        let shown = notices(&mut app).join("\n");
+        assert!(shown.contains("too big"), "{shown}");
+        assert!(shown.contains("3.0 GB"), "{shown}");
     }
 
     /// A lost device closes the viewer and leaves its reason for `main` to show. No

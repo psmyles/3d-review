@@ -16,6 +16,8 @@ use crate::selection::Selection;
 use crate::{BoundingBoxScope, MaterialMode, UvShadingMode};
 
 use super::deform_gpu::DeformGpu;
+use super::gpu_types::UvTriangle;
+use super::vertex::SceneVertices;
 
 /// Baked parameters for the bounding-box view. Only the inputs the chosen scope
 /// depends on are populated (the hidden set for `VisibleOnly`, the selection for
@@ -188,9 +190,9 @@ pub(super) struct VisibilityBaked {
 /// The mesh's GPU buffers + per-material draw ranges, rebuilt when the model (or UV
 /// channel / material mode) changes. `None` for an empty model (the grid still draws).
 pub(super) struct MeshBuffers {
-    /// Built [`VertexBuffer::pullable`]: the wireframe reads these same bytes
-    /// through a storage view rather than through the input layout.
-    pub(super) vertices: VertexBuffer,
+    /// The wireframe reads these same bytes, through a storage view rather than through
+    /// the input layout.
+    pub(super) vertices: SceneVertices,
     pub(super) indices: IndexBuffer,
     pub(super) ranges: Vec<MaterialDrawRange>,
 }
@@ -203,7 +205,7 @@ pub(super) struct MeshBuffers {
 #[derive(Default)]
 pub(super) struct DerivedViews {
     /// Model wireframe (original-polygon edges) as an **edge list over the mesh's
-    /// own vertex buffer** — two `u32` corner indices per edge, 8 bytes, not 160
+    /// own vertex buffer** — two `u32` corner indices per edge, 8 bytes, not 64
     /// (`wireframe_edge_indices`). A storage buffer rather than an index buffer:
     /// `vs_wire` reads both ends of an edge to widen it into a quad, so it pulls
     /// the indices itself. Its colour and width are uniforms, so the key is the
@@ -214,27 +216,27 @@ pub(super) struct DerivedViews {
     /// Shaded+Wireframe mode) is a per-second UI gesture on the very models
     /// where rebuilding it is most expensive, and re-deriving it on each flip is
     /// a visible stall. Indexing the shared vertex buffer is what makes keeping
-    /// it affordable: a 3M-corner asset retains ~24 MB rather than ~480 MB. It
+    /// it affordable: a 3M-corner asset retains ~12 MB rather than ~96 MB. It
     /// is still dropped with the rest of `DerivedViews` when the model changes
     /// (see `ModelSlot::views_revision`), so nothing outlives its mesh.
     pub(super) wireframe_edges: Option<StorageBuffer<u32>>,
     pub(super) wireframe_baked: Option<Vec<u32>>,
     /// Axis-aligned bounding box; `None` while off or when the scope wraps no
     /// geometry.
-    pub(super) bounding_box_buf: Option<VertexBuffer>,
+    pub(super) bounding_box_buf: Option<SceneVertices>,
     pub(super) bounding_box_baked: Option<BoundingBoxParams>,
     /// One line per face along its normal; `None` while off.
-    pub(super) face_normal_buf: Option<VertexBuffer>,
+    pub(super) face_normal_buf: Option<SceneVertices>,
     pub(super) face_baked: Option<NormalParams>,
     /// One line per vertex along its normal; `None` while off.
-    pub(super) vertex_normal_buf: Option<VertexBuffer>,
+    pub(super) vertex_normal_buf: Option<SceneVertices>,
     pub(super) vertex_baked: Option<NormalParams>,
     /// One line per UV-seam edge; `None` while off.
-    pub(super) uv_seam_buf: Option<VertexBuffer>,
+    pub(super) uv_seam_buf: Option<SceneVertices>,
     pub(super) uv_seam_baked: Option<UvSeamParams>,
     /// 3-axis pivot marker at the model's origin; `None` while off. The bake key
     /// is the pivot position + half-length (both model-derived).
-    pub(super) pivot_buf: Option<VertexBuffer>,
+    pub(super) pivot_buf: Option<SceneVertices>,
     pub(super) pivot_baked: Option<PivotParams>,
     /// Vertex buffer parallel to the mesh's own, colored by the selected bones'
     /// influence, drawn *in place of* the mesh while the Skin Weights material is
@@ -257,41 +259,35 @@ pub(super) struct DerivedViews {
     )>,
     /// The skeleton overlay's solid octahedron fills and their outlines; both
     /// `None` while the toggle is off. Drawn always-on-top (X-ray).
-    pub(super) skeleton_fill_buf: Option<VertexBuffer>,
-    pub(super) skeleton_line_buf: Option<VertexBuffer>,
+    pub(super) skeleton_fill_buf: Option<SceneVertices>,
+    pub(super) skeleton_line_buf: Option<SceneVertices>,
     pub(super) skeleton_baked: Option<SkeletonParams>,
     /// The animation curves: each shown path, a dot on every frame of it, and a
     /// marker per path riding its node to the current frame. Three buffers
     /// because each draws at its own width. All `None` while the transport's
     /// toggle is off (invariant 3). Drawn always-on-top, like the skeleton whose
     /// bones they colour.
-    pub(super) trajectory_line_buf: Option<VertexBuffer>,
-    pub(super) trajectory_dot_buf: Option<VertexBuffer>,
-    pub(super) trajectory_marker_buf: Option<VertexBuffer>,
+    pub(super) trajectory_line_buf: Option<SceneVertices>,
+    pub(super) trajectory_dot_buf: Option<SceneVertices>,
+    pub(super) trajectory_marker_buf: Option<SceneVertices>,
     pub(super) trajectory_baked: Option<TrajectoryParams>,
-    /// The model's UV edges for the active channel and the laid-out nodes.
-    pub(super) uv_wireframe_buf: Option<VertexBuffer>,
-    pub(super) uv_wireframe_baked: Option<UvViewParams>,
-    /// The UV island fill (Shaded / Islands modes only); `None` in Wire mode.
-    /// Built per the same parameters as the wireframe, plus the shading mode and
-    /// whether it is dimmed over a texture.
-    pub(super) uv_fill_buf: Option<VertexBuffer>,
-    pub(super) uv_fill_baked: Option<(UvViewParams, UvShadingMode, bool)>,
+    /// The UV viewport's layout.
+    pub(super) uv: UvLayout,
     /// The Aud workspace's highlighted offenders: tinted triangles per severity
     /// (index lists over the mesh's own vertices), and lines and dots, each
     /// twice — solid and depth-tested, and faint and always on top so nothing
     /// hidden is missed. All `None` while nothing is focused (invariant 3).
     pub(super) audit_fills: [Option<IndexBuffer>; 3],
-    pub(super) audit_edges: Option<VertexBuffer>,
-    pub(super) audit_edges_hidden: Option<VertexBuffer>,
-    pub(super) audit_dots: Option<VertexBuffer>,
-    pub(super) audit_dots_hidden: Option<VertexBuffer>,
+    pub(super) audit_edges: Option<SceneVertices>,
+    pub(super) audit_edges_hidden: Option<SceneVertices>,
+    pub(super) audit_dots: Option<SceneVertices>,
+    pub(super) audit_dots_hidden: Option<SceneVertices>,
     /// The overlay revision the buffers above were built for.
     pub(super) audit_baked: Option<u64>,
     /// [`crate::SceneFrame::wire_meshes`]' edges, solid and depth-tested, and
     /// faint and always on top. `None` while no mesh is drawn that way.
-    pub(super) wire_mesh_edges: Option<VertexBuffer>,
-    pub(super) wire_mesh_edges_hidden: Option<VertexBuffer>,
+    pub(super) wire_mesh_edges: Option<SceneVertices>,
+    pub(super) wire_mesh_edges_hidden: Option<SceneVertices>,
     /// The nodes and colour the two buffers above were built for.
     pub(super) wire_mesh_baked: Option<(Vec<u32>, [f32; 4])>,
     /// The overdraw views' triangle list: three corner indices per visible
@@ -301,11 +297,31 @@ pub(super) struct DerivedViews {
     /// view is on (invariant 3).
     pub(super) overdraw_indices: Option<StorageBuffer<u32>>,
     pub(super) overdraw_baked: Option<(u64, Vec<u32>)>,
-    /// The Aud workspace's offending triangles laid out in UV space, and the
-    /// overlay revision and UV set they were built for. Part of the UV view, so
-    /// freed with it (`release_uv_views`).
-    pub(super) uv_audit_buf: Option<VertexBuffer>,
-    pub(super) uv_audit_baked: Option<(u64, u32)>,
+}
+
+/// What the UV viewport draws of a model, all of it freed together when no view shows a
+/// layout (`release_uv_views`). The edges, the fill and the highlight name their corners
+/// in `points`, so without those nothing here can be drawn.
+#[derive(Default)]
+pub(super) struct UvLayout {
+    /// Where each corner of the mesh lies in the UV set on show, and the model revision
+    /// and set it was built for. Not the mesh's own vertex buffer: that holds the set
+    /// the *materials* are shown with, which the 3D view beside this one may be using,
+    /// and need not be on the device at all.
+    pub(super) points: Option<StorageBuffer<[f32; 2]>>,
+    pub(super) points_baked: Option<(u64, u32)>,
+    /// The edges of the laid-out nodes, two corners each.
+    pub(super) edges: Option<StorageBuffer<u32>>,
+    pub(super) edges_baked: Option<UvViewParams>,
+    /// The island fill (Shaded / Islands modes only); `None` in Wire mode. Built per
+    /// the same parameters as the edges, plus the shading mode and whether it is dimmed
+    /// over a texture.
+    pub(super) fill: Option<StorageBuffer<UvTriangle>>,
+    pub(super) fill_baked: Option<(UvViewParams, UvShadingMode, bool)>,
+    /// The Aud workspace's offending triangles, and the overlay revision they were
+    /// built for.
+    pub(super) audit: Option<StorageBuffer<UvTriangle>>,
+    pub(super) audit_baked: Option<u64>,
 }
 
 /// Which model a [`ModelSlot`] holds. The Opt workspace draws a source mesh and a
@@ -447,12 +463,7 @@ impl ModelSlot {
         self.views = DerivedViews {
             wireframe_edges: views.wireframe_edges,
             wireframe_baked: views.wireframe_baked,
-            uv_wireframe_buf: views.uv_wireframe_buf,
-            uv_wireframe_baked: views.uv_wireframe_baked,
-            uv_fill_buf: views.uv_fill_buf,
-            uv_fill_baked: views.uv_fill_baked,
-            uv_audit_buf: views.uv_audit_buf,
-            uv_audit_baked: views.uv_audit_baked,
+            uv: views.uv,
             ..DerivedViews::default()
         };
     }

@@ -4,7 +4,7 @@
 use glam::Vec3;
 use review_model::{Bounds, ModelData};
 
-use crate::scene::SceneVertex;
+use crate::scene::VertexList;
 
 use super::deform::NO_DEFORM;
 use super::vertex::push_line;
@@ -42,7 +42,7 @@ pub(crate) fn pivot_half_extent(model: &ModelData) -> f32 {
 /// `half` in both directions, so their intersection marks the object's pivot. Drawn
 /// with the depth-tested line pipeline like the other overlays, so it is occluded
 /// where it passes inside the mesh.
-pub(crate) fn pivot_lines(pivot: [f32; 3], half: f32) -> Vec<SceneVertex> {
+pub(crate) fn pivot_lines(pivot: [f32; 3], half: f32) -> VertexList {
     // Gamma-space axis colors (the line shader returns the vertex color directly),
     // matching the floor grid's X/Z hues with a green Y.
     const X_COLOR: [f32; 4] = [0.94, 0.23, 0.28, 1.0];
@@ -50,7 +50,7 @@ pub(crate) fn pivot_lines(pivot: [f32; 3], half: f32) -> Vec<SceneVertex> {
     const Z_COLOR: [f32; 4] = [0.18, 0.53, 1.0, 1.0];
 
     let pivot = Vec3::from_array(pivot);
-    let mut vertices = Vec::with_capacity(6);
+    let mut vertices = VertexList::with_capacity(6);
     for (axis, color) in [(Vec3::X, X_COLOR), (Vec3::Y, Y_COLOR), (Vec3::Z, Z_COLOR)] {
         push_line(
             &mut vertices,
@@ -66,7 +66,7 @@ pub(crate) fn pivot_lines(pivot: [f32; 3], half: f32) -> Vec<SceneVertex> {
 /// The 12 edges of an axis-aligned bounding box, in the given color. The caller
 /// passes whichever box it wants drawn — the whole model's bounds, or just its
 /// currently-visible geometry (see [`ModelData::visible_bounds`]).
-pub(crate) fn bounding_box_lines(bounds: Bounds, color: [f32; 4]) -> Vec<SceneVertex> {
+pub(crate) fn bounding_box_lines(bounds: Bounds, color: [f32; 4]) -> VertexList {
     let (min, max) = (bounds.min, bounds.max);
     let corners = [
         [min.x, min.y, min.z],
@@ -95,7 +95,7 @@ pub(crate) fn bounding_box_lines(bounds: Bounds, color: [f32; 4]) -> Vec<SceneVe
         (3, 7),
     ];
 
-    let mut vertices = Vec::with_capacity(EDGES.len() * 2);
+    let mut vertices = VertexList::with_capacity(EDGES.len() * 2);
     for (a, b) in EDGES {
         push_line(&mut vertices, corners[a], corners[b], color, NO_DEFORM);
     }

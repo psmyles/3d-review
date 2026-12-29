@@ -102,6 +102,7 @@ pub(crate) fn skin_weight_vertices(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scene::color_bytes;
     use glam::Vec3;
     use review_model::{SkinData, Vertex};
 
@@ -193,11 +194,11 @@ mod tests {
         let model = skinned_model();
         let vertices = skin_weight_vertices(&model, &[], &[1]);
         // Bone 1 owns 75% of logical vertex 0 -> yellow, on both its corners.
-        assert_eq!(vertices[0].vertex_color, tinted(0.75));
-        assert_eq!(vertices[1].vertex_color, tinted(0.75));
+        assert_eq!(vertices[0].color, color_bytes(tinted(0.75)));
+        assert_eq!(vertices[1].color, color_bytes(tinted(0.75)));
         // It doesn't touch logical vertex 1 at all, so that corner carries a zero
         // influence alpha and the shader leaves it on the neutral base.
-        assert_eq!(vertices[2].vertex_color, untouched());
+        assert_eq!(vertices[2].color, color_bytes(untouched()));
     }
 
     #[test]
@@ -205,8 +206,8 @@ mod tests {
         let model = skinned_model();
         // This is the multi-select payoff: overlapping regions read hotter.
         let vertices = skin_weight_vertices(&model, &[], &[1, 2]);
-        assert_eq!(vertices[0].vertex_color, tinted(1.0));
-        assert_eq!(vertices[2].vertex_color, tinted(1.0));
+        assert_eq!(vertices[0].color, color_bytes(tinted(1.0)));
+        assert_eq!(vertices[2].color, color_bytes(tinted(1.0)));
     }
 
     #[test]
@@ -215,7 +216,7 @@ mod tests {
         let vertices = skin_weight_vertices(&model, &[], &[]);
         // Every vertex reads as zero influence, so the whole mesh renders as the
         // plain shaded base rather than a wall of ramp-blue.
-        assert!(vertices.iter().all(|v| v.vertex_color == untouched()));
+        assert!(vertices.iter().all(|v| v.color == color_bytes(untouched())));
     }
 
     #[test]
@@ -232,8 +233,8 @@ mod tests {
         let vertices = skin_weight_vertices(&model, &[], &[1]);
         // The shader Lambert-shades this buffer, so a zero normal here would drop
         // it onto the flat overlay path and lose the silhouette entirely.
-        assert_eq!(vertices[0].normal, [0.0, 1.0, 0.0]);
-        assert!(vertices.iter().all(|v| v.normal != [0.0, 0.0, 0.0]));
+        assert_eq!(vertices[0].unpacked_normal(), Vec3::Y);
+        assert!(vertices.iter().all(|v| v.unpacked_normal() != Vec3::ZERO));
     }
 
     #[test]
@@ -245,7 +246,7 @@ mod tests {
         model.corner_to_logical.truncate(1);
         let vertices = skin_weight_vertices(&model, &[], &[1]);
         assert_eq!(vertices.len(), 3);
-        assert_eq!(vertices[1].vertex_color, untouched());
-        assert_eq!(vertices[2].vertex_color, untouched());
+        assert_eq!(vertices[1].color, color_bytes(untouched()));
+        assert_eq!(vertices[2].color, color_bytes(untouched()));
     }
 }

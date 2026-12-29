@@ -70,31 +70,6 @@ pub use texture::{
     in_decode, is_texture_extension, suggested_channel, texture_extensions,
 };
 
-/// Size in bytes of one *engine-equivalent* vertex: position, normal, UV,
-/// tangent and color — the tuple a game engine's vertex buffer would hold for
-/// this mesh.
-///
-/// Exposed for the Opt workspace's vertex-fetch analysis: meshoptimizer's
-/// overfetch figure is "bytes fetched / vertex buffer size", so it describes the
-/// asset's real cost only when given the size an engine would fetch. The
-/// renderer's own `scene::SceneVertex` additionally carries a 16-byte deform
-/// lane (skinning / blend-shape run references) that is a viewer-internal
-/// mechanism, not part of the asset — so that lane is deliberately excluded and
-/// this is pinned by the assertion below rather than measured from the struct.
-/// The layout itself stays private — this is a measurement input, not an
-/// invitation to build vertices elsewhere (invariant 1).
-pub const fn scene_vertex_size() -> usize {
-    ENGINE_VERTEX_SIZE
-}
-
-/// [`scene_vertex_size`]'s value: `SceneVertex` minus its deform lane, which is
-/// the model's engine-equivalent vertex.
-const ENGINE_VERTEX_SIZE: usize = review_model::ENGINE_VERTEX_BYTES;
-const _: () = assert!(
-    ENGINE_VERTEX_SIZE + size_of::<[u32; 4]>() == size_of::<scene::SceneVertex>(),
-    "SceneVertex changed size: re-derive the engine-equivalent vertex size"
-);
-
 /// Fraction of the framing area [`HOME_BOUNDS`] fills in the empty "home" view. Below
 /// 1.0 so that patch of floor sits comfortably back in the viewport rather than
 /// reaching its edges. Only affects the home/reset view — loaded models still frame

@@ -1,7 +1,7 @@
 //! The scene render.
 //!
 //! The GPU-facing `#[repr(C)]` types kept in lockstep with `review.glsl` live in
-//! [`gpu_types`] and are pinned to shdc's generated structs by size assertions
+//! [`gpu_types`] (the vertex in [`vertex`]) and are pinned to shdc's generated structs by size assertions
 //! (invariant 11). [`pipelines`] builds the programs the scene pass draws with,
 //! [`resources`] caches everything derived per model (invariant 3), [`gpu`] is the
 //! renderer itself (the offscreen 2-MRT pass, the GTAO passes and the composite job
@@ -26,6 +26,10 @@ mod slot;
 mod targets;
 mod uniforms;
 mod uv;
+mod vertex;
 
 pub(crate) use gpu::SceneGpu;
-pub(crate) use gpu_types::{InfluenceEntry, MorphEntry, SceneVertex};
+pub(crate) use gpu_types::{InfluenceEntry, MorphEntry, UvTriangle};
+#[cfg(test)]
+pub(crate) use vertex::color_bytes;
+pub(crate) use vertex::{SceneVertex, VertexList};

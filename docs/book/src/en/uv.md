@@ -29,6 +29,10 @@ fills them:
 - **Islands** - each island in its own color, so ones that overlap, or ones
   that wandered off the sheet, stand out right away.
 
+On a very dense model the outlines sit so close together that they would cover
+everything under them. There they are drawn fainter, so the fills and the picture
+still show. Zoom in and they come back to full strength.
+
 If the model has more than one UV layout, a picker in the toolbar switches
 between them.
 
